@@ -8,9 +8,9 @@
 //!   resolved once beside the process backend and read by the family's
 //!   dispatch arms instead of re-deriving the tier per call.
 //! - the row and storage implementations of the field layer's
-//!   `KernelDispatch` contract, in `gf8`, `goldilocks`, `mersenne31`,
-//!   `residue`, and `extension` (whose storages the `tower` module
-//!   serves); `fallback` holds the contract's default compositions, and
+//!   `KernelDispatch` contract, in `flat_binary`, `gf8`, `goldilocks`,
+//!   `mersenne31`, `residue`, and `extension` (whose storages the `tower`
+//!   module serves); `fallback` holds the contract's default compositions, and
 //!   the two shared impl generators below expand the prime-lane dispatch
 //!   and the portable scaled-row loops. The `internals` feature exposes
 //!   direct token-bearing architecture entries for measurement and
@@ -33,6 +33,7 @@
 #[macro_use]
 pub(crate) mod fallback;
 
+pub(crate) mod flat_binary;
 pub(crate) mod tower;
 // Reached only from the architecture kernels, which cfg away entirely on a
 // scalar-only build.

@@ -767,6 +767,39 @@ fn uncovered_presentations_reject_canonical_construction() {
     let _ = Embedding::<extension_rows::Gf8Cubic, extension_rows::Gf64Sextic>::new();
 }
 
+/// The prime-subfield inclusion needs no ladder coverage: GF(2) embeds into
+/// a flat row of any degree, including the new wide flat degrees.
+#[test]
+fn prime_subfield_embeds_into_wide_flat_rows() {
+    type Flat12 = FiniteField<2, 12, Polynomial<0x1009>>;
+    type Flat13 = FiniteField<2, 13, Polynomial<0x201B>>;
+    type Flat24 = FiniteField<2, 24, Polynomial<{ (1u128 << 24) | 0x1B }>>;
+    fn check<T: BinaryField>(tag: &str) {
+        let map = Embedding::<Gf1, T>::new();
+        for value in 0..2u64 {
+            let element = Elem::<Gf1>::from_index(u128::from(value)).unwrap();
+            let image = map.embed(element);
+            assert_eq!(image.to_index(), u128::from(value), "{tag}: image");
+            assert!(map.contains(image), "{tag}: membership");
+            assert_eq!(map.restrict(image), Some(element), "{tag}: restriction");
+        }
+        assert_eq!(map.embed(Elem::<Gf1>::ONE), Elem::<T>::ONE, "{tag}: one");
+    }
+    check::<Flat12>("GF(2^12)");
+    check::<Flat13>("GF(2^13)");
+    check::<Flat24>("GF(2^24)");
+}
+
+/// A pair of wide flat rows lies outside the frozen reference ladder, so no
+/// canonical map exists and construction panics rather than guessing one.
+#[test]
+#[should_panic(expected = "no canonical map")]
+fn wide_flat_pair_outside_the_ladder_rejects_canonical_construction() {
+    type Flat12 = FiniteField<2, 12, Polynomial<0x1009>>;
+    type Flat24 = FiniteField<2, 24, Polynomial<{ (1u128 << 24) | 0x1B }>>;
+    let _ = Embedding::<Flat12, Flat24>::new();
+}
+
 /// A covered non-quadratic relation node maps through the bounded
 /// reference like any flat presentation: equal degrees biject through
 /// the isomorphism surface, dividing degrees include, and restriction

@@ -16,6 +16,17 @@ use fgf::{Elem, FieldBuffer, FieldElem, FiniteField, ops};
 type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
 type Gf32 = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::Rijndael32, 2>>;
 type Gf64 = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::Rijndael64, 2>>;
+/// Flat polynomial rows outside the frozen small degrees, one per storage
+/// width and one padded degree per width.
+type Flat4 = FiniteField<2, 4, Polynomial<0x13>>;
+type Flat12 = FiniteField<2, 12, Polynomial<0x1009>>;
+type Flat13 = FiniteField<2, 13, Polynomial<0x201B>>;
+type Flat24 = FiniteField<2, 24, Polynomial<{ (1u128 << 24) | 0x1B }>>;
+type Flat32 = FiniteField<2, 32, Polynomial<{ (1u128 << 32) | 0xC5 }>>;
+type Flat64 = FiniteField<2, 64, Polynomial<{ (1u128 << 64) | 0x1B }>>;
+type Flat2 = FiniteField<2, 2, Polynomial<0x7>>;
+type Flat16 = FiniteField<2, 16, Polynomial<{ (1 << 16) | 0x2D }>>;
+
 type FanPaar8Field = fgf::FiniteField<2, 8, fgf::extension::Extension<fgf::binary::FanPaar8, 2>>;
 type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
 type FanPaar32Field = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::FanPaar32, 2>>;
@@ -835,6 +846,9 @@ fn matrix_scattered_matches_oracle_on_every_field() {
     check_matrix_scattered_oracle::<Mersenne31>("mersenne31", 0x5d0a);
     check_matrix_scattered_oracle::<Goldilocks>("goldilocks", 0x5d0b);
     check_matrix_scattered_oracle::<QuadMersenne31>("quad_mersenne31", 0x5d0c);
+    check_matrix_scattered_oracle::<Flat16>("flat16", 0x5d0e);
+    check_matrix_scattered_oracle::<Flat32>("flat32", 0x5d10);
+    check_matrix_scattered_oracle::<Flat64>("flat64", 0x5d11);
 }
 
 /// Scattered prepared accumulation matches the raw-term form, and scattered
@@ -1050,6 +1064,9 @@ fn matrix_scattered_with_matches_oracle_on_every_field() {
     check_matrix_scattered_at_with_oracle::<Mersenne31>("mersenne31", 0x5e1a);
     check_matrix_scattered_at_with_oracle::<Goldilocks>("goldilocks", 0x5e1b);
     check_matrix_scattered_at_with_oracle::<QuadMersenne31>("quad_mersenne31", 0x5e1c);
+    check_matrix_scattered_at_with_oracle::<Flat16>("flat16", 0x5e1e);
+    check_matrix_scattered_at_with_oracle::<Flat32>("flat32", 0x5e20);
+    check_matrix_scattered_at_with_oracle::<Flat64>("flat64", 0x5e21);
 }
 
 #[test]
@@ -1634,6 +1651,13 @@ fn blocked_prepared_shapes_match_raw_operations_across_group_boundaries() {
     // through the same group boundaries.
     assert_blocked_prepared_shapes::<FiniteField<2, 8, Polynomial<0x12D>>>(591, 0x3b0);
     assert_blocked_prepared_shapes::<FiniteField<2, 8, Polynomial<0x187>>>(591, 0x3c0);
+    // Flat polynomial rows of each storage width, including padded degrees
+    // whose lanes carry noncanonical high bits through the raw operations.
+    assert_blocked_prepared_shapes::<Flat4>(591, 0x3d0);
+    assert_blocked_prepared_shapes::<Flat12>(590, 0x3e0);
+    assert_blocked_prepared_shapes::<Flat13>(590, 0x3f0);
+    assert_blocked_prepared_shapes::<Flat24>(588, 0x400);
+    assert_blocked_prepared_shapes::<Flat64>(592, 0x410);
 }
 
 #[test]
@@ -1689,6 +1713,9 @@ fn unpack_to_vec_matches_unpack_on_every_field() {
     check::<FiniteField<2, 8, Polynomial<AES>>>(0x7701);
     check::<Gf16>(0x7702);
     check::<Mersenne31>(0x7703);
+    check::<Flat12>(0x7704);
+    check::<Flat13>(0x7705);
+    check::<Flat64>(0x7706);
 }
 
 #[test]
@@ -2536,6 +2563,30 @@ fn binary_and_wide_field_assign_scalar_ops_match_oracle() {
             Elem::<FanPaar64Field>::from_raw(0xa55a_1234_dead_beef),
         ],
     );
+    check_assign_and_broadcast_scalar::<Flat16>(
+        &ELEMS,
+        &[
+            Elem::<Flat16>::from_raw(0),
+            Elem::<Flat16>::from_raw(1),
+            Elem::<Flat16>::from_raw(0xA55A),
+        ],
+    );
+    check_assign_and_broadcast_scalar::<Flat32>(
+        &ELEMS,
+        &[
+            Elem::<Flat32>::from_raw(0),
+            Elem::<Flat32>::from_raw(1),
+            Elem::<Flat32>::from_raw(0xA55A_1234),
+        ],
+    );
+    check_assign_and_broadcast_scalar::<Flat64>(
+        &ELEMS,
+        &[
+            Elem::<Flat64>::from_raw(0),
+            Elem::<Flat64>::from_raw(1),
+            Elem::<Flat64>::from_raw(0xa55a_1234_dead_beef),
+        ],
+    );
 }
 
 /// Broadcast add/sub must equal filling a broadcast buffer with the value
@@ -2597,6 +2648,38 @@ fn binary_broadcast_scalar_matches_filled_add_assign() {
             Elem::<Gf16>::from_raw(0),
             Elem::<Gf16>::from_raw(1),
             Elem::<Gf16>::from_raw(0x53a7),
+        ],
+    );
+    check_broadcast_scalar_matches_filled_add::<Flat12>(
+        &[2, 14, 16, 18, 30, 32, 34, 50, 258],
+        &[
+            Elem::<Flat12>::from_raw(0),
+            Elem::<Flat12>::from_raw(1),
+            Elem::<Flat12>::from_raw(0x53A),
+        ],
+    );
+    check_broadcast_scalar_matches_filled_add::<Flat13>(
+        &[2, 14, 16, 18, 30, 32, 34, 50, 258],
+        &[
+            Elem::<Flat13>::from_raw(0),
+            Elem::<Flat13>::from_raw(1),
+            Elem::<Flat13>::from_raw(0x1A5B),
+        ],
+    );
+    check_broadcast_scalar_matches_filled_add::<Flat24>(
+        &[4, 16, 20, 32, 36, 48, 52, 64, 260],
+        &[
+            Elem::<Flat24>::from_raw(0),
+            Elem::<Flat24>::from_raw(1),
+            Elem::<Flat24>::from_raw(0x00A5_5A12),
+        ],
+    );
+    check_broadcast_scalar_matches_filled_add::<Flat64>(
+        &[8, 16, 24, 32, 40, 48, 56, 64, 264],
+        &[
+            Elem::<Flat64>::from_raw(0),
+            Elem::<Flat64>::from_raw(1),
+            Elem::<Flat64>::from_raw(0xa55a_1234_dead_beef),
         ],
     );
 }
@@ -3611,6 +3694,16 @@ fn gf8_add_assign_rows_matches_oracle() {
 }
 
 #[test]
+fn flat_add_assign_rows_matches_oracle() {
+    // Rows whose storage width equals their degree: every byte pattern is
+    // canonical, so the elementwise oracle applies to raw noise. The padded
+    // degrees' byte-preserving XOR contract is covered separately.
+    check_add_assign_rows::<Flat16>(0x1011);
+    check_add_assign_rows::<Flat32>(0x1012);
+    check_add_assign_rows::<Flat64>(0x1013);
+}
+
+#[test]
 fn gf16_add_assign_rows_matches_oracle() {
     check_add_assign_rows::<Gf16>(0x2002);
 }
@@ -3763,6 +3856,13 @@ fn gf8_sub_assign_rows_matches_oracle() {
 #[test]
 fn gf16_sub_assign_rows_matches_oracle() {
     check_sub_assign_rows::<Gf16>(0x2202);
+}
+
+#[test]
+fn flat_sub_assign_rows_matches_oracle() {
+    check_sub_assign_rows::<Flat16>(0x2211);
+    check_sub_assign_rows::<Flat32>(0x2212);
+    check_sub_assign_rows::<Flat64>(0x2213);
 }
 
 /// In characteristic two subtraction is addition: both row forms coincide.
@@ -3930,6 +4030,13 @@ fn gf8_add_gather_matches_oracle() {
 #[test]
 fn gf16_add_gather_matches_oracle() {
     check_add_gather::<Gf16>(0x7303);
+}
+
+#[test]
+fn flat_add_gather_matches_oracle() {
+    check_add_gather::<Flat16>(0x7311);
+    check_add_gather::<Flat32>(0x7312);
+    check_add_gather::<Flat64>(0x7313);
 }
 
 #[test]
@@ -4285,6 +4392,11 @@ fn backend_reports_match_family_routes() {
         Custom32Row,
         Custom64Row,
         NormalBase16Row,
+        Flat4,
+        Flat12,
+        Flat13,
+        Flat24,
+        Flat64,
     );
 
     // Fan–Paar towers and polynomial byte fields follow the process backend
@@ -4923,6 +5035,11 @@ fn bulk_dot_product_matches_scalar_fold_on_every_family() {
     check_bulk_dot_product::<FiniteField<1_000_000_007, 1, Residue>>("residue-u32", 0xd0d);
     check_bulk_dot_product::<FiniteField<127, 1, Residue>>("residue-u8", 0xd0e);
     check_bulk_dot_product::<FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1, Residue>>("residue-u64", 0xd0f);
+    check_bulk_dot_product::<Flat4>("flat4", 0xd10);
+    check_bulk_dot_product::<Flat12>("flat12", 0xd11);
+    check_bulk_dot_product::<Flat13>("flat13", 0xd12);
+    check_bulk_dot_product::<Flat24>("flat24", 0xd13);
+    check_bulk_dot_product::<Flat64>("flat64", 0xd14);
 }
 
 #[test]
@@ -5123,6 +5240,12 @@ fn inv_div_rows_match_scalar_oracle_on_every_family() {
     check_inv_div_rows::<FiniteField<127, 1, Residue>>("residue-u8", 0xe0e);
     check_inv_div_rows::<FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1, Residue>>("residue-u64", 0xe0f);
     check_inv_div_rows::<GoldilocksSquared>("goldilocks-squared", 0xe10);
+    check_inv_div_rows::<Flat4>("flat4", 0xe11);
+    check_inv_div_rows::<Flat12>("flat12", 0xe12);
+    check_inv_div_rows::<Flat13>("flat13", 0xe13);
+    check_inv_div_rows::<Flat24>("flat24", 0xe14);
+    check_inv_div_rows::<Flat32>("flat32", 0xe15);
+    check_inv_div_rows::<Flat64>("flat64", 0xe16);
 }
 
 #[test]
@@ -5641,4 +5764,218 @@ fn fan_paar8_multi_row_noop_shapes_leave_destinations_untouched() {
         );
         assert_eq!(rows, sentinel_rows, "zero-row matrix plan touched rows");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Flat polynomial rows outside the frozen small degrees
+// ---------------------------------------------------------------------------
+
+/// The whole public operation surface of each flat word width against the
+/// elementwise oracle, including the padded degrees whose lanes carry bits
+/// above the field degree.
+#[test]
+fn flat_binary_public_ops_match_oracle() {
+    // Rows whose storage width equals their degree accept raw noise as
+    // canonical lanes, so the elementwise oracle applies directly. The
+    // padded degrees run the same shapes over canonical lanes in
+    // `flat_padded_lanes_mask_padding_bits`.
+    check_wide_field_ops::<Flat16>(&[
+        Elem::<Flat16>::ZERO,
+        Elem::<Flat16>::ONE,
+        Elem::<Flat16>::from_raw(0xA55A),
+    ]);
+    check_wide_field_ops::<Flat32>(&[
+        Elem::<Flat32>::ZERO,
+        Elem::<Flat32>::ONE,
+        Elem::<Flat32>::from_raw(0xA55A_1234),
+    ]);
+    check_wide_field_ops::<Flat64>(&[
+        Elem::<Flat64>::ZERO,
+        Elem::<Flat64>::ONE,
+        Elem::<Flat64>::from_raw(0xA55A_1234_DEAD_BEEF),
+    ]);
+}
+
+/// Padding bits above a padded degree are accepted on every lane: decoding
+/// masks them, equality and zero tests see the masked value, and
+/// canonicalization rewrites the lane. The zero and unit coefficient
+/// shortcuts stay byte-preserving; every other coefficient emits canonical
+/// lanes.
+fn check_padded_flat_lanes<F: FieldBuffer>(tag: &str, seed: u64) {
+    assert!(
+        F::DEGREE < F::STORAGE_BITS,
+        "{tag}: a padded row has bits above its degree"
+    );
+    let lanes = 9usize;
+    let len = lanes * F::BYTES;
+    let values: Vec<Elem<F>> = (0..lanes)
+        .map(|i| {
+            let index = (i as u128 * 7 + 3) % (1u128 << F::DEGREE);
+            Elem::<F>::from_index(index).expect("index below the order")
+        })
+        .collect();
+    let mut canonical = vec![0u8; len];
+    ops::pack::<F>(&mut canonical, &values);
+
+    // The bits at and above the degree inside each lane's top byte.
+    let pad_bits = F::STORAGE_BITS - F::DEGREE;
+    let pad_mask: u8 = if pad_bits >= 8 {
+        0xFF
+    } else {
+        0xFFu8 << (8 - pad_bits)
+    };
+    assert_ne!(pad_mask, 0, "{tag}: padded rows carry padding bits");
+
+    let mut dirty = canonical.clone();
+    for lane in dirty.chunks_exact_mut(F::BYTES) {
+        lane[F::BYTES - 1] |= pad_mask;
+    }
+    assert!(ops::is_equal::<F>(&dirty, &canonical), "{tag}: equality");
+    assert!(!ops::is_zero::<F>(&dirty), "{tag}: nonzero lanes");
+    let mut fixed = dirty.clone();
+    ops::canonicalize_assign::<F>(&mut fixed);
+    assert_eq!(fixed, canonical, "{tag}: canonicalize");
+
+    // A lane holding only padding bits decodes to zero.
+    let mut padding_lanes = vec![0u8; len];
+    for lane in padding_lanes.chunks_exact_mut(F::BYTES) {
+        lane[F::BYTES - 1] = pad_mask;
+    }
+    let padding = padding_lanes;
+    assert!(ops::is_zero::<F>(&padding), "{tag}: padding is zero");
+    let mut padding_fixed = padding.clone();
+    ops::canonicalize_assign::<F>(&mut padding_fixed);
+    assert!(
+        ops::is_zero::<F>(&padding_fixed),
+        "{tag}: padding canonicalizes to zero"
+    );
+
+    let dst = noise(len, seed);
+    let src = noise(len, seed + 1);
+
+    // The zero coefficient leaves the destination untouched.
+    let mut got = dst.clone();
+    ops::mul_add::<F>(&mut got, Elem::<F>::ZERO, &src);
+    assert_eq!(got, dst, "{tag}: zero coefficient");
+
+    // The unit coefficient is a byte-preserving XOR of the source.
+    let mut got = dst.clone();
+    ops::mul_add::<F>(&mut got, Elem::<F>::ONE, &src);
+    let mut want = dst.clone();
+    for (d, s) in want.iter_mut().zip(&src) {
+        *d ^= s;
+    }
+    assert_eq!(got, want, "{tag}: unit coefficient");
+
+    // Every other coefficient decodes, multiplies, and encodes canonically.
+    let coeff = values[1];
+    assert!(!coeff.is_zero() && !coeff.is_one(), "{tag}: nontrivial");
+    let mut got = dst.clone();
+    ops::mul_add::<F>(&mut got, coeff, &src);
+    let mut want = dst.clone();
+    oracle_mul_add::<F>(&mut want, coeff, &src);
+    assert_eq!(got, want, "{tag}: nontrivial coefficient");
+
+    // mul_into: zero fills, one copies bytes verbatim, else canonical lanes.
+    let mut got = vec![0xA5u8; len];
+    ops::mul_into::<F>(&mut got, Elem::<F>::ZERO, &src);
+    assert!(got.iter().all(|&byte| byte == 0), "{tag}: mul_into zero");
+    let mut got = vec![0xA5u8; len];
+    ops::mul_into::<F>(&mut got, Elem::<F>::ONE, &src);
+    assert_eq!(got, src, "{tag}: mul_into unit copies");
+    let mut got = vec![0xA5u8; len];
+    ops::mul_into::<F>(&mut got, coeff, &src);
+    let mut want = vec![0u8; len];
+    for (d, s) in want
+        .chunks_exact_mut(F::BYTES)
+        .zip(src.chunks_exact(F::BYTES))
+    {
+        F::encode(d, F::decode(s).mul(coeff));
+    }
+    assert_eq!(got, want, "{tag}: mul_into canonical");
+
+    // Value-level shapes over canonical lanes: scatter, gather, matrix,
+    // elementwise products, and a prepared coefficient.
+    let mut src_canonical = noise(len, seed + 2);
+    ops::canonicalize_assign::<F>(&mut src_canonical);
+    let coeffs = [values[0], values[1], values[2]];
+
+    let mut rows = canonical.clone();
+    rows.extend_from_slice(&canonical);
+    rows.extend_from_slice(&canonical);
+    let mut rows_want = rows.clone();
+    for (row, &c) in rows_want.chunks_exact_mut(len).zip(&coeffs) {
+        oracle_mul_add::<F>(row, c, &src_canonical);
+    }
+    ops::mul_add_scatter::<F>(&mut rows, len, &coeffs, &src_canonical);
+    assert_eq!(rows, rows_want, "{tag}: scatter");
+
+    let sources = [src_canonical.as_slice(), canonical.as_slice()];
+    let gather_coeffs = [values[2], values[1]];
+    let mut gather = canonical.clone();
+    let mut gather_want = gather.clone();
+    for (&c, source) in gather_coeffs.iter().zip(sources) {
+        oracle_mul_add::<F>(&mut gather_want, c, source);
+    }
+    ops::mul_add_gather::<F>(&mut gather, &gather_coeffs, &sources);
+    assert_eq!(gather, gather_want, "{tag}: gather");
+
+    let nrows = 3usize;
+    let mut matrix = canonical.clone();
+    matrix.extend_from_slice(&canonical);
+    matrix.extend_from_slice(&canonical);
+    let reverse = [values[2], values[1], values[0]];
+    let terms = [
+        (&values[..nrows], src_canonical.as_slice()),
+        (&reverse[..], canonical.as_slice()),
+    ];
+    let mut matrix_want = matrix.clone();
+    for &(term_coeffs, source) in &terms {
+        for (row, &c) in matrix_want.chunks_exact_mut(len).zip(term_coeffs) {
+            oracle_mul_add::<F>(row, c, source);
+        }
+    }
+    ops::mul_add_matrix::<F>(&mut matrix, len, nrows, &terms);
+    assert_eq!(matrix, matrix_want, "{tag}: matrix");
+
+    let mut elementwise = vec![0u8; len];
+    ops::mul_elementwise_into::<F>(&mut elementwise, &canonical, &src_canonical);
+    let mut elementwise_want = vec![0u8; len];
+    for ((d, a), b) in elementwise_want
+        .chunks_exact_mut(F::BYTES)
+        .zip(canonical.chunks_exact(F::BYTES))
+        .zip(src_canonical.chunks_exact(F::BYTES))
+    {
+        F::encode(d, F::decode(a).mul(F::decode(b)));
+    }
+    assert_eq!(elementwise, elementwise_want, "{tag}: elementwise");
+
+    let prepared = ops::Coeff::<F>::new(values[1]);
+    let mut got = canonical.clone();
+    ops::mul_add_with::<F>(&mut got, &prepared, &src_canonical);
+    let mut want = canonical.clone();
+    oracle_mul_add::<F>(&mut want, values[1], &src_canonical);
+    assert_eq!(got, want, "{tag}: prepared coefficient");
+}
+
+#[test]
+fn flat_padded_lanes_mask_padding_bits() {
+    check_padded_flat_lanes::<Flat2>("flat2", 0x8101);
+    check_padded_flat_lanes::<Flat4>("flat4", 0x8102);
+    check_padded_flat_lanes::<Flat12>("flat12", 0x8103);
+    check_padded_flat_lanes::<Flat13>("flat13", 0x8104);
+    check_padded_flat_lanes::<Flat24>("flat24", 0x8105);
+}
+
+/// The new rows report the portable backend and accept empty rows.
+#[test]
+fn flat_rows_report_scalar_and_accept_empty_rows() {
+    assert_eq!(fgf::backend_for::<Flat12>(), fgf::Backend::Scalar);
+    assert_eq!(fgf::backend_for::<Flat13>(), fgf::Backend::Scalar);
+    assert_eq!(fgf::backend_for::<Flat64>(), fgf::Backend::Scalar);
+    assert!(ops::is_zero::<Flat12>(&[]));
+    assert!(ops::is_equal::<Flat13>(&[], &[]));
+    ops::canonicalize_assign::<Flat24>(&mut []);
+    ops::mul_add::<Flat64>(&mut [], Elem::<Flat64>::ONE, &[]);
+    ops::mul_into::<Flat12>(&mut [], Elem::<Flat12>::ZERO, &[]);
 }
