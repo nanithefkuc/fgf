@@ -934,3 +934,97 @@ fn inv_div_rows_steady_state_allocate_nothing() {
     });
     assert_eq!(allocations, 0, "batch reciprocal/division rows allocated");
 }
+
+/// The fused Fan-Paar byte multi-row routes keep the whole checked surface
+/// allocation-free: the dispatch resolves each coefficient against the
+/// static scale bank on access.
+#[test]
+fn fan_paar8_multi_row_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    let coeff = Elem::<FanPaar8Row>::from_raw(0x8d);
+    let row_len = 128;
+    let nrows = 8;
+    let src = noise(row_len, 0x7a1);
+    let sources = [
+        noise(row_len, 0x7a2),
+        noise(row_len, 0x7a3),
+        noise(row_len, 0x7a4),
+        noise(row_len, 0x7a5),
+    ];
+    let refs: [&[u8]; 4] = [&sources[0], &sources[1], &sources[2], &sources[3]];
+    let coeffs = [coeff; 8];
+    let ones = [Elem::<FanPaar8Row>::ONE; 8];
+    let gather_coeffs = [coeff; 4];
+    let mut scatter_rows = noise(nrows * row_len, 0x7a6);
+    let mut matrix_rows = noise(nrows * row_len, 0x7a7);
+    let mut gather_dst = noise(row_len, 0x7a8);
+    let terms = [(&coeffs[..], &src[..]), (&ones[..], refs[0])];
+
+    // Warm every fused route before counting.
+    ops::mul_add_scatter::<FanPaar8Row>(&mut scatter_rows, row_len, &coeffs, &src);
+    ops::mul_add_gather::<FanPaar8Row>(&mut gather_dst, &gather_coeffs, &refs);
+    ops::mul_add_matrix::<FanPaar8Row>(&mut matrix_rows, row_len, nrows, &terms);
+
+    let allocations = count_allocations(|| {
+        ops::mul_add_scatter::<FanPaar8Row>(&mut scatter_rows, row_len, &coeffs, &src);
+        ops::mul_add_gather::<FanPaar8Row>(&mut gather_dst, &gather_coeffs, &refs);
+        ops::mul_add_matrix::<FanPaar8Row>(&mut matrix_rows, row_len, nrows, &terms);
+    });
+    assert_eq!(
+        allocations, 0,
+        "Fan-Paar byte multi-row operations allocated"
+    );
+}
+
+/// The prepared Fan-Paar byte adapters keep the whole checked surface
+/// allocation-free: `CoeffVec` and `CoeffMatrix` are built outside the
+/// counted window, and the `_with` operations resolve each coefficient
+/// against the static scale bank on access.
+#[test]
+fn fan_paar8_prepared_multi_row_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    let coeff = Elem::<FanPaar8Row>::from_raw(0x8d);
+    let row_len = 128;
+    let nrows = 8;
+    let src = noise(row_len, 0x7b1);
+    let sources = [
+        noise(row_len, 0x7b2),
+        noise(row_len, 0x7b3),
+        noise(row_len, 0x7b4),
+    ];
+    let refs: [&[u8]; 3] = [&sources[0], &sources[1], &sources[2]];
+    let coeffs = [coeff; 8];
+    // Prepared forms: built once, outside the counted window. The gather
+    // pairs one coefficient per source, so it gets its own vector.
+    let gather_coeffs = [coeff; 3];
+    let gather_vector = ops::CoeffVec::<FanPaar8Row>::new(&gather_coeffs);
+    let vector = ops::CoeffVec::<FanPaar8Row>::new(&coeffs);
+    let flat: Vec<Elem<FanPaar8Row>> = (0..refs.len())
+        .flat_map(|_| coeffs.iter().copied())
+        .collect();
+    let matrix = ops::CoeffMatrix::<FanPaar8Row>::from_source_major(refs.len(), nrows, &flat);
+    let mut scatter_rows = noise(nrows * row_len, 0x7b5);
+    let mut matrix_rows = noise(nrows * row_len, 0x7b6);
+    let mut gather_dst = noise(row_len, 0x7b7);
+
+    // Warm every prepared route before counting.
+    ops::mul_add_scatter_with::<FanPaar8Row>(&mut scatter_rows, row_len, vector.as_ref(), &src);
+    ops::mul_add_gather_with::<FanPaar8Row>(&mut gather_dst, gather_vector.as_ref(), &refs);
+    ops::mul_add_matrix_with::<FanPaar8Row>(&mut matrix_rows, row_len, &matrix, &refs);
+
+    let allocations = count_allocations(|| {
+        ops::mul_add_scatter_with::<FanPaar8Row>(&mut scatter_rows, row_len, vector.as_ref(), &src);
+        ops::mul_add_gather_with::<FanPaar8Row>(&mut gather_dst, gather_vector.as_ref(), &refs);
+        ops::mul_add_matrix_with::<FanPaar8Row>(&mut matrix_rows, row_len, &matrix, &refs);
+    });
+    assert_eq!(
+        allocations, 0,
+        "Fan-Paar byte prepared multi-row operations allocated"
+    );
+}

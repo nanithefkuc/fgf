@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Fuse the multi-row scatter, gather, and matrix routes of the shipped
+  Fan-Paar byte field through the shared AVX2 and SSSE3 shuffle kernels, and
+  serve FanPaar2 and FanPaar4 scalar arithmetic from fixed-width lookup
+  tables instead of the descriptor interpreter.
+  [#155](https://github.com/nanithefkuc/fgf/issues/155).
 - Development tooling: the hosted coverage gate runs as sharded jobs, with the
   GFNI and AVX-512 tiers under Intel SDE, so its result no longer depends on
   the runner's CPU. [#144](https://github.com/nanithefkuc/fgf/issues/144),

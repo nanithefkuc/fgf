@@ -1756,6 +1756,14 @@
       "caller": "mul_add_gather",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::avx2::mul_add_gather_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::gf8::mul_add_gather_avx2",
+      "caller": "mul_add_gather",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx2::mul_add_gather_avx2",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
     },
@@ -1790,6 +1798,14 @@
       "entry": "fgf::kernel::x86::gf8::gfni::gather::mul_add_gather_gfni",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::mul_add_gather_ssse3",
+      "caller": "mul_add_gather",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_gather_ssse3",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
     },
     {
       "call": "x86::gf8::mul_add_gather_ssse3",
@@ -1868,8 +1884,24 @@
       "caller": "mul_add_matrix",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::avx2::mul_add_matrix_avx2_with",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::gf8::mul_add_matrix_avx2_with",
+      "caller": "mul_add_matrix",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx2::mul_add_matrix_avx2_with",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::mul_add_matrix_avx2_with",
+      "caller": "mul_add_matrix_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx2::mul_add_matrix_avx2_with",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
     },
     {
       "call": "x86::gf8::mul_add_matrix_avx2_with",
@@ -1932,6 +1964,14 @@
       "caller": "mul_add_matrix",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_matrix_ssse3_with",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::gf8::mul_add_matrix_ssse3_with",
+      "caller": "mul_add_matrix",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_matrix_ssse3_with",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
     },
@@ -1940,8 +1980,24 @@
       "caller": "mul_add_matrix_plan",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_matrix_ssse3_with",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::gf8::mul_add_matrix_ssse3_with",
+      "caller": "mul_add_matrix_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_matrix_ssse3_with",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::mul_add_scatter_avx2",
+      "caller": "mul_add_scatter",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx2::mul_add_scatter_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
     },
     {
       "call": "x86::gf8::mul_add_scatter_avx2",
@@ -1982,6 +2038,14 @@
       "entry": "fgf::kernel::x86::gf8::gfni::scatter::mul_add_scatter_gfni",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::mul_add_scatter_ssse3",
+      "caller": "mul_add_scatter",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_scatter_ssse3",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
     },
     {
       "call": "x86::gf8::mul_add_scatter_ssse3",
