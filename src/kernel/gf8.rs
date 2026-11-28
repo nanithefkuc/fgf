@@ -107,6 +107,21 @@ impl Prepared {
         }
     }
 
+    /// Resolves a Fan–Paar byte coefficient against the shared scale bank.
+    ///
+    /// The Fan–Paar byte field is a basis root, so its representation banks
+    /// are placeholders; the Fan–Paar scale bank supplies the tables, and no
+    /// affine map applies.
+    #[allow(dead_code)]
+    #[inline]
+    #[must_use]
+    pub(crate) fn fan_paar(raw: u8) -> Self {
+        Self {
+            table: crate::kernel::tables::fp_scale_table_entry(raw),
+            affine: 0,
+        }
+    }
+
     /// The raw coefficient byte this was built from.
     #[allow(dead_code)]
     #[inline]

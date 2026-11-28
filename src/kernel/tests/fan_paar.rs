@@ -129,3 +129,191 @@ fn fan_paar_byte_shuffle_matches_descriptor() {
         check_assign(|dst, table| entry(token, dst, table));
     });
 }
+
+// The fused multi-row shuffle entries over the Fan-Paar byte field: the
+// bank entry is one coefficient's tables, and the kernels consume it
+// through the same `Coeffs` and `Matrix` providers as the Rijndael rows.
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn fan_paar_scatter_matches_descriptor_on_avx2() {
+    use super::*;
+    use crate::field::binary::tower::FANPAAR8_DESC;
+    use crate::kernel::x86;
+
+    const FP_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let prepared_at = |j: usize| Prepared::fan_paar(FP_COEFFS[j % FP_COEFFS.len()]);
+    let reference = |row: &mut [u8], coeff: Prepared, src: &[u8]| {
+        let byte = u64::from(coeff.byte());
+        for (d, &s) in row.iter_mut().zip(src) {
+            *d ^= FANPAAR8_DESC.mul(byte, u64::from(s)).to_le_bytes()[0];
+        }
+    };
+    tier_gate::run_entry(x86::gf8::mul_add_scatter_avx2, |token, entry| {
+        check_scatter(
+            "fan-paar8 avx2 scatter",
+            prepared_at,
+            reference,
+            |rows, row_len, coeffs, src| entry(token, rows, row_len, coeffs, src),
+        );
+    });
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn fan_paar_scatter_matches_descriptor_on_ssse3() {
+    use super::*;
+    use crate::field::binary::tower::FANPAAR8_DESC;
+    use crate::kernel::x86;
+
+    const FP_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let prepared_at = |j: usize| Prepared::fan_paar(FP_COEFFS[j % FP_COEFFS.len()]);
+    let reference = |row: &mut [u8], coeff: Prepared, src: &[u8]| {
+        let byte = u64::from(coeff.byte());
+        for (d, &s) in row.iter_mut().zip(src) {
+            *d ^= FANPAAR8_DESC.mul(byte, u64::from(s)).to_le_bytes()[0];
+        }
+    };
+    tier_gate::run_entry(x86::gf8::mul_add_scatter_ssse3, |token, entry| {
+        check_scatter(
+            "fan-paar8 ssse3 scatter",
+            prepared_at,
+            reference,
+            |rows, row_len, coeffs, src| entry(token, rows, row_len, coeffs, src),
+        );
+    });
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn fan_paar_gather_matches_descriptor_on_avx2() {
+    use super::*;
+    use crate::field::binary::tower::FANPAAR8_DESC;
+    use crate::kernel::x86;
+
+    const FP_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let prepared_at = |j: usize| Prepared::fan_paar(FP_COEFFS[j % FP_COEFFS.len()]);
+    let reference = |row: &mut [u8], coeff: Prepared, src: &[u8]| {
+        let byte = u64::from(coeff.byte());
+        for (d, &s) in row.iter_mut().zip(src) {
+            *d ^= FANPAAR8_DESC.mul(byte, u64::from(s)).to_le_bytes()[0];
+        }
+    };
+    tier_gate::run_entry(x86::gf8::mul_add_gather_avx2, |token, entry| {
+        check_gather(
+            "fan-paar8 avx2 gather",
+            prepared_at,
+            reference,
+            |dst, coeffs, srcs| entry(token, dst, coeffs, srcs),
+        );
+    });
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn fan_paar_gather_matches_descriptor_on_ssse3() {
+    use super::*;
+    use crate::field::binary::tower::FANPAAR8_DESC;
+    use crate::kernel::x86;
+
+    const FP_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let prepared_at = |j: usize| Prepared::fan_paar(FP_COEFFS[j % FP_COEFFS.len()]);
+    let reference = |row: &mut [u8], coeff: Prepared, src: &[u8]| {
+        let byte = u64::from(coeff.byte());
+        for (d, &s) in row.iter_mut().zip(src) {
+            *d ^= FANPAAR8_DESC.mul(byte, u64::from(s)).to_le_bytes()[0];
+        }
+    };
+    tier_gate::run_entry(x86::gf8::mul_add_gather_ssse3, |token, entry| {
+        check_gather(
+            "fan-paar8 ssse3 gather",
+            prepared_at,
+            reference,
+            |dst, coeffs, srcs| entry(token, dst, coeffs, srcs),
+        );
+    });
+}
+
+// The matrix entries run inside the per-case closure so the borrowed term
+// view stays alive across the receipt: the same shape
+// `check_prepared_matrix!` uses for the Rijndael rows.
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn fan_paar_matrix_matches_descriptor_on_avx2() {
+    use super::*;
+    use crate::field::binary::tower::FANPAAR8_DESC;
+    use crate::kernel::x86;
+
+    const FP_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let coeff_at = |t: usize, j: usize| FP_COEFFS[(t * 7 + j) % FP_COEFFS.len()];
+    let reference = |row: &mut [u8], coeff: u8, src: &[u8]| {
+        let byte = u64::from(coeff);
+        for (d, &s) in row.iter_mut().zip(src) {
+            *d ^= FANPAAR8_DESC.mul(byte, u64::from(s)).to_le_bytes()[0];
+        }
+    };
+    if tier_gate::summon::<X64V3Token>().is_none() {
+        return;
+    }
+    check_matrix(
+        "fan-paar8 avx2 matrix",
+        coeff_at,
+        reference,
+        |rows, row_len, nrows, terms, want| {
+            let sets: Vec<Vec<Prepared>> = terms
+                .iter()
+                .map(|(coeffs, _)| coeffs.iter().map(|&c| Prepared::fan_paar(c)).collect())
+                .collect();
+            let pairs: Vec<(&[Prepared], &[u8])> = sets
+                .iter()
+                .zip(terms.iter().map(|&(_, src)| src))
+                .map(|(set, src)| (set.as_slice(), src))
+                .collect();
+            tier_gate::run_entry(x86::gf8::mul_add_matrix_avx2_with, |token, entry| {
+                entry(token, rows, row_len, nrows, &pairs[..]);
+                assert_eq!(rows, want, "fan-paar8 avx2 matrix");
+            });
+        },
+    );
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn fan_paar_matrix_matches_descriptor_on_ssse3() {
+    use super::*;
+    use crate::field::binary::tower::FANPAAR8_DESC;
+    use crate::kernel::x86;
+
+    const FP_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let coeff_at = |t: usize, j: usize| FP_COEFFS[(t * 7 + j) % FP_COEFFS.len()];
+    let reference = |row: &mut [u8], coeff: u8, src: &[u8]| {
+        let byte = u64::from(coeff);
+        for (d, &s) in row.iter_mut().zip(src) {
+            *d ^= FANPAAR8_DESC.mul(byte, u64::from(s)).to_le_bytes()[0];
+        }
+    };
+    if tier_gate::summon::<X64V2Token>().is_none() {
+        return;
+    }
+    check_matrix(
+        "fan-paar8 ssse3 matrix",
+        coeff_at,
+        reference,
+        |rows, row_len, nrows, terms, want| {
+            let sets: Vec<Vec<Prepared>> = terms
+                .iter()
+                .map(|(coeffs, _)| coeffs.iter().map(|&c| Prepared::fan_paar(c)).collect())
+                .collect();
+            let pairs: Vec<(&[Prepared], &[u8])> = sets
+                .iter()
+                .zip(terms.iter().map(|&(_, src)| src))
+                .map(|(set, src)| (set.as_slice(), src))
+                .collect();
+            tier_gate::run_entry(x86::gf8::mul_add_matrix_ssse3_with, |token, entry| {
+                entry(token, rows, row_len, nrows, &pairs[..]);
+                assert_eq!(rows, want, "fan-paar8 ssse3 matrix");
+            });
+        },
+    );
+}

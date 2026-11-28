@@ -18,6 +18,8 @@
 //! A row outside the shipped instances reports [`Backend::Scalar`], no
 //! vector elementwise capability, and a zero vector-elementwise threshold.
 
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::field::binary::byte::ScaleTable;
 use crate::field::binary::tower::FanPaar8Field;
 use crate::field::dispatch::{KernelDispatch, RawDispatch};
 use crate::field::extension::pinned::{self, Instance};
@@ -27,6 +29,8 @@ use crate::field::finite_field::FiniteField;
 use crate::field::quad_mersenne31::QuadMersenne31;
 use crate::field::{Elem, Field, FieldBuffer};
 use crate::kernel::tables::fp_scale_table;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::kernel::tables::fp_scale_table_entry;
 use crate::kernel::{Backend, Gf8Strategy, gf8, gf8_strategy, prime, quad_mersenne31, scalar};
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -413,6 +417,89 @@ fn fan_paar_byte_backend() -> Backend {
     }
 }
 
+/// Raw Fan-Paar byte coefficients resolved against the shared scale bank on
+/// access: the `Coeffs` provider the fused multi-row scatter and gather
+/// entries receive. A Fan-Paar byte row's raw word is one byte, so every
+/// facet reads a single bank entry - no preparation, no allocation.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct FanPaarResolved<'a, F: Field<Raw = u8>>(&'a [Elem<F>]);
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F: Field<Raw = u8>> gf8::Coeffs for FanPaarResolved<'_, F> {
+    #[inline]
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn resolved(&self, index: usize) -> gf8::Prepared {
+        gf8::Prepared::fan_paar(self.0[index].raw)
+    }
+
+    #[inline]
+    fn table(&self, index: usize) -> &'static ScaleTable {
+        fp_scale_table_entry(self.0[index].raw)
+    }
+}
+
+/// Raw Fan-Paar byte terms as a [`Matrix`](crate::kernel::Matrix) of
+/// prepared coefficients, resolved on access.
+///
+/// The public operation has already checked that every term supplies one
+/// coefficient per destination row; an out-of-range access still panics
+/// through slice indexing.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct FanPaarTerms<'a, F: Field<Raw = u8>>(&'a [(&'a [Elem<F>], &'a [u8])]);
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F: Field<Raw = u8>> crate::kernel::Matrix<gf8::Prepared> for FanPaarTerms<'_, F> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    fn coefficient(&self, term: usize, row: usize) -> gf8::Prepared {
+        gf8::Prepared::fan_paar(self.0[term].0[row].raw)
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.0[term].1
+    }
+}
+
+/// Raw source-major flat Fan-Paar byte coefficients as a
+/// [`Matrix`](crate::kernel::Matrix) of prepared coefficients, resolved on
+/// access: the prepared-plan form.
+///
+/// The flat array is source-major, indexed as `term * nrows + row`: term
+/// `t`'s block of `nrows` coefficients precedes term `t + 1`'s.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct FanPaarFlat<'a, F: Field<Raw = u8>> {
+    values: &'a [Elem<F>],
+    nrows: usize,
+    sources: &'a [&'a [u8]],
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F: Field<Raw = u8>> crate::kernel::Matrix<gf8::Prepared> for FanPaarFlat<'_, F> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.sources.len()
+    }
+
+    #[inline]
+    fn coefficient(&self, term: usize, row: usize) -> gf8::Prepared {
+        gf8::Prepared::fan_paar(self.values[term * self.nrows + row].raw)
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.sources[term]
+    }
+}
+
 /// Packed byte rows prepare only the raw coefficient, which indexes the
 /// static scale bank for Fan-Paar and multiplies directly for other rows.
 impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Packed<u8> {
@@ -528,10 +615,43 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
         src: &[u8],
     ) {
         if is_fan_paar_byte::<F>() {
-            for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
-                F::mul_add(RawDispatch, row, &coeff.raw, src);
+            // An all-zero coefficient set contributes nothing, and the fused
+            // multi-row kernels would otherwise still read the source and
+            // rewrite every destination row.
+            if coeffs.iter().all(|c| c.raw == 0) {
+                return;
             }
-            return;
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                return match fan_paar_byte_backend() {
+                    Backend::V3 => x86::gf8::mul_add_scatter_avx2(
+                        x86_v3_token(),
+                        rows,
+                        row_len,
+                        &FanPaarResolved(coeffs),
+                        src,
+                    ),
+                    Backend::V2 => x86::gf8::mul_add_scatter_ssse3(
+                        x86_v2_token(),
+                        rows,
+                        row_len,
+                        &FanPaarResolved(coeffs),
+                        src,
+                    ),
+                    _ => {
+                        for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
+                            F::mul_add(RawDispatch, row, &coeff.raw, src);
+                        }
+                    }
+                };
+            }
+            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+            {
+                for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
+                    F::mul_add(RawDispatch, row, &coeff.raw, src);
+                }
+                return;
+            }
         }
         scalar::mul_add_scatter::<F>(rows, row_len, coeffs, src);
     }
@@ -543,10 +663,40 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
         srcs: &[&[u8]],
     ) {
         if is_fan_paar_byte::<F>() {
-            for (coeff, &src) in coeffs.iter().zip(srcs) {
-                F::mul_add(RawDispatch, dst, &coeff.raw, src);
+            // As in the scatter arm: an all-zero coefficient set must leave
+            // the destination untouched instead of running the fused kernel.
+            if coeffs.iter().all(|c| c.raw == 0) {
+                return;
             }
-            return;
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                return match fan_paar_byte_backend() {
+                    Backend::V3 => x86::gf8::mul_add_gather_avx2(
+                        x86_v3_token(),
+                        dst,
+                        &FanPaarResolved(coeffs),
+                        srcs,
+                    ),
+                    Backend::V2 => x86::gf8::mul_add_gather_ssse3(
+                        x86_v2_token(),
+                        dst,
+                        &FanPaarResolved(coeffs),
+                        srcs,
+                    ),
+                    _ => {
+                        for (coeff, &src) in coeffs.iter().zip(srcs) {
+                            F::mul_add(RawDispatch, dst, &coeff.raw, src);
+                        }
+                    }
+                };
+            }
+            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+            {
+                for (coeff, &src) in coeffs.iter().zip(srcs) {
+                    F::mul_add(RawDispatch, dst, &coeff.raw, src);
+                }
+                return;
+            }
         }
         scalar::mul_add_gather::<F>(dst, coeffs, srcs);
     }
@@ -559,12 +709,51 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
         terms: &[(&[Elem<F>], &[u8])],
     ) {
         if is_fan_paar_byte::<F>() {
-            for &(coeffs, src) in terms {
-                for (row, coeff) in rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs) {
-                    F::mul_add(RawDispatch, row, &coeff.raw, src);
-                }
+            // An all-zero matrix contributes nothing; the fused kernels would
+            // otherwise still read every source and rewrite every row.
+            if terms
+                .iter()
+                .all(|(coeffs, _)| coeffs.iter().all(|c| c.raw == 0))
+            {
+                return;
             }
-            return;
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                return match fan_paar_byte_backend() {
+                    Backend::V3 => x86::gf8::mul_add_matrix_avx2_with(
+                        x86_v3_token(),
+                        rows,
+                        row_len,
+                        nrows,
+                        &FanPaarTerms(terms),
+                    ),
+                    Backend::V2 => x86::gf8::mul_add_matrix_ssse3_with(
+                        x86_v2_token(),
+                        rows,
+                        row_len,
+                        nrows,
+                        &FanPaarTerms(terms),
+                    ),
+                    _ => {
+                        for &(coeffs, src) in terms {
+                            for (row, coeff) in
+                                rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs)
+                            {
+                                F::mul_add(RawDispatch, row, &coeff.raw, src);
+                            }
+                        }
+                    }
+                };
+            }
+            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+            {
+                for &(coeffs, src) in terms {
+                    for (row, coeff) in rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs) {
+                        F::mul_add(RawDispatch, row, &coeff.raw, src);
+                    }
+                }
+                return;
+            }
         }
         scalar::mul_add_matrix::<F>(rows, row_len, nrows, terms);
     }
@@ -578,9 +767,97 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
         scalar::mul_elementwise::<F>(dst, a, b);
     }
 
+    #[cfg(feature = "alloc")]
+    fn mul_add_scatter_plan<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        values: &[Elem<F>],
+        coeffs: &[u8],
+        src: &[u8],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            // The prepared byte is the raw coefficient, so the plan runs the
+            // same fused route as the raw form, whose all-zero guard applies.
+            return Self::mul_add_scatter(RawDispatch, rows, row_len, values, src);
+        }
+        crate::kernel::fallback::mul_add_scatter_plan::<F>(rows, row_len, values, coeffs, src);
+    }
+
+    #[cfg(feature = "alloc")]
+    fn mul_add_gather_plan<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        values: &[Elem<F>],
+        coeffs: &[u8],
+        srcs: &[&[u8]],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            // The prepared values are the raw coefficients, so the plan runs
+            // the same fused route as the raw form, whose all-zero guard applies.
+            return Self::mul_add_gather(RawDispatch, dst, values, srcs);
+        }
+        crate::kernel::fallback::mul_add_gather_plan::<F>(dst, values, coeffs, srcs);
+    }
+
+    #[cfg(feature = "alloc")]
+    fn mul_add_matrix_plan<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        nrows: usize,
+        values: &[Elem<F>],
+        coeffs: &[u8],
+        srcs: &[&[u8]],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            // An all-zero flat matrix contributes nothing; the fused kernels
+            // would otherwise still read every source and rewrite every row.
+            if values.iter().all(|c| c.raw == 0) {
+                return;
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                let terms = FanPaarFlat {
+                    values,
+                    nrows,
+                    sources: srcs,
+                };
+                return match fan_paar_byte_backend() {
+                    Backend::V3 => x86::gf8::mul_add_matrix_avx2_with(
+                        x86_v3_token(),
+                        rows,
+                        row_len,
+                        nrows,
+                        &terms,
+                    ),
+                    Backend::V2 => x86::gf8::mul_add_matrix_ssse3_with(
+                        x86_v2_token(),
+                        rows,
+                        row_len,
+                        nrows,
+                        &terms,
+                    ),
+                    _ => crate::kernel::fallback::mul_add_matrix_plan::<F>(
+                        rows, row_len, nrows, values, coeffs, srcs,
+                    ),
+                };
+            }
+            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+            {
+                crate::kernel::fallback::mul_add_matrix_plan::<F>(
+                    rows, row_len, nrows, values, coeffs, srcs,
+                );
+                return;
+            }
+        }
+        crate::kernel::fallback::mul_add_matrix_plan::<F>(
+            rows, row_len, nrows, values, coeffs, srcs,
+        );
+    }
+
     fallback_defaults!(
-        storage: mul_add_scatter_plan, mul_add_gather_plan,
-        mul_add_matrix_plan, mul_elementwise_assign, add_assign_scalar,
+        storage: mul_elementwise_assign, add_assign_scalar,
         sub_assign_scalar,
     );
 }

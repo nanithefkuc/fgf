@@ -299,8 +299,12 @@ pub(crate) const RIJNDAEL32_DESC: &BinaryDescription =
     <Rijndael32Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
 pub(crate) const RIJNDAEL64_DESC: &BinaryDescription =
     <Rijndael64Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
+// Test-only once the small Fan-Paar levels run their fixed-width tables:
+// the differential suites read the interpreter bodies as their oracle.
+#[cfg(test)]
 pub(crate) const FANPAAR2_DESC: &BinaryDescription =
     <FanPaar2Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
+#[cfg(test)]
 pub(crate) const FANPAAR4_DESC: &BinaryDescription =
     <FanPaar4Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
 #[cfg(test)]
@@ -593,26 +597,120 @@ fan_paar_level!(
     fanpaar32_inv
 );
 
-macro_rules! fan_paar_bodies {
-    ($mul:ident, $square:ident, $inv:ident, description: $description:ident) => {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-        pub(crate) const fn $mul(a: u8, b: u8) -> u8 {
-            $description.mul(a as u64, b as u64) as u8
+// The two smallest Fan-Paar levels are complete tables: GF(2^2) holds four
+// elements and GF(2^4) sixteen, so the compile-time recursion turns into a
+// direct byte lookup, and the descriptor interpreter drops out of the hot
+// path. The masks keep dirty high bits out of the indexing, matching
+// `canonical`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP2_MUL: [[u8; 4]; 4] = {
+    let mut table = [[0u8; 4]; 4];
+    let mut a = 0;
+    while a < 4 {
+        let mut b = 0;
+        while b < 4 {
+            table[a][b] = fp_multiply_rec(a as u64, b as u64, 2) as u8;
+            b += 1;
         }
+        a += 1;
+    }
+    table
+};
 
-        pub(crate) const fn $square(a: u8) -> u8 {
-            $mul(a, a)
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP2_INV: [u8; 4] = {
+    let mut table = [0u8; 4];
+    let mut a = 1;
+    while a < 4 {
+        let mut b = 1;
+        while b < 4 {
+            if fp_multiply_rec(a as u64, b as u64, 2) == 1 {
+                table[a] = b as u8;
+            }
+            b += 1;
         }
+        a += 1;
+    }
+    table
+};
 
-        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-        pub(crate) const fn $inv(a: u8) -> u8 {
-            $description.inv(a as u64) as u8
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP4_MUL: [[u8; 16]; 16] = {
+    let mut table = [[0u8; 16]; 16];
+    let mut a = 0;
+    while a < 16 {
+        let mut b = 0;
+        while b < 16 {
+            table[a][b] = fp_multiply_rec(a as u64, b as u64, 4) as u8;
+            b += 1;
         }
-    };
+        a += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP4_INV: [u8; 16] = {
+    let mut table = [0u8; 16];
+    let mut a = 1;
+    while a < 16 {
+        let mut b = 1;
+        while b < 16 {
+            if fp_multiply_rec(a as u64, b as u64, 4) == 1 {
+                table[a] = b as u8;
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+    table
+};
+
+#[inline(always)]
+pub(crate) const fn fanpaar2_mul(a: u8, b: u8) -> u8 {
+    FP2_MUL[(a & 0x3) as usize][(b & 0x3) as usize]
 }
 
-fan_paar_bodies!(fanpaar2_mul, fanpaar2_square, fanpaar2_inv, description: FANPAAR2_DESC);
-fan_paar_bodies!(fanpaar4_mul, fanpaar4_square, fanpaar4_inv, description: FANPAAR4_DESC);
+#[inline(always)]
+pub(crate) const fn fanpaar2_square(a: u8) -> u8 {
+    fanpaar2_mul(a, a)
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar2_inv(a: u8) -> u8 {
+    FP2_INV[(a & 0x3) as usize]
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar4_mul(a: u8, b: u8) -> u8 {
+    FP4_MUL[(a & 0xF) as usize][(b & 0xF) as usize]
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar4_square(a: u8) -> u8 {
+    fanpaar4_mul(a, a)
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar4_inv(a: u8) -> u8 {
+    FP4_INV[(a & 0xF) as usize]
+}
 
 // ---------------------------------------------------------------------------
 // Instance const surfaces and generators.
@@ -1108,6 +1206,76 @@ mod tests {
         assert_eq!(g4.pow(15), Elem::<FanPaar4Field>::ONE);
         let g8 = Elem::<FanPaar8Field>::GENERATOR;
         assert_eq!(g8.pow(255), Elem::<FanPaar8Field>::ONE);
+    }
+
+    #[test]
+    fn fanpaar2_fixed_tables_match_the_interpreter() {
+        for x in 0..4u8 {
+            for y in 0..4u8 {
+                let want = wiedemann_schoolbook(u64::from(x), u64::from(y), 2);
+                assert_eq!(u64::from(fanpaar2_mul(x, y)), want, "{x} * {y}");
+                assert_eq!(
+                    u64::from(fanpaar2_mul(x, y)),
+                    FANPAAR2_DESC.mul(u64::from(x), u64::from(y)),
+                    "{x} * {y}"
+                );
+            }
+            assert_eq!(
+                u64::from(fanpaar2_inv(x)),
+                FANPAAR2_DESC.inv(u64::from(x)),
+                "inv {x}"
+            );
+            assert_eq!(
+                u64::from(fanpaar2_square(x)),
+                wiedemann_schoolbook(u64::from(x), u64::from(x), 2),
+                "square {x}"
+            );
+        }
+        // Dirty high bits are masked away before indexing, so they cannot
+        // panic and act on the canonical coordinate.
+        for dirty in [0x40u8, 0x83, 0xFC, 0xFF] {
+            let canonical = dirty & 0x3;
+            assert_eq!(
+                fanpaar2_mul(dirty, dirty),
+                fanpaar2_mul(canonical, canonical)
+            );
+            assert_eq!(fanpaar2_inv(dirty), fanpaar2_inv(canonical));
+            assert_eq!(fanpaar2_square(dirty), fanpaar2_square(canonical));
+        }
+    }
+
+    #[test]
+    fn fanpaar4_fixed_tables_match_the_interpreter() {
+        for x in 0..16u8 {
+            for y in 0..16u8 {
+                let want = wiedemann_schoolbook(u64::from(x), u64::from(y), 4);
+                assert_eq!(u64::from(fanpaar4_mul(x, y)), want, "{x} * {y}");
+                assert_eq!(
+                    u64::from(fanpaar4_mul(x, y)),
+                    FANPAAR4_DESC.mul(u64::from(x), u64::from(y)),
+                    "{x} * {y}"
+                );
+            }
+            assert_eq!(
+                u64::from(fanpaar4_inv(x)),
+                FANPAAR4_DESC.inv(u64::from(x)),
+                "inv {x}"
+            );
+            assert_eq!(
+                u64::from(fanpaar4_square(x)),
+                wiedemann_schoolbook(u64::from(x), u64::from(x), 4),
+                "square {x}"
+            );
+        }
+        for dirty in [0xF0u8, 0xFF, 0x19, 0x7C] {
+            let canonical = dirty & 0xF;
+            assert_eq!(
+                fanpaar4_mul(dirty, dirty),
+                fanpaar4_mul(canonical, canonical)
+            );
+            assert_eq!(fanpaar4_inv(dirty), fanpaar4_inv(canonical));
+            assert_eq!(fanpaar4_square(dirty), fanpaar4_square(canonical));
+        }
     }
 
     #[test]

@@ -5423,3 +5423,222 @@ fn unit_overwrite_scatter_preserves_noncanonical_source_bytes() {
     check_unit_overwrite_scatter_copies_source::<MersenneResidue>();
     check_unit_overwrite_scatter_copies_source::<GoldilocksResidue>();
 }
+
+/// The fused multi-row routes for the shipped Fan-Paar byte field: scatter,
+/// gather, and matrix over one source, many sources, and many terms, across
+/// every lane boundary and row-group size the other byte fields sweep.
+#[test]
+fn fan_paar8_multi_row_ops_match_oracle() {
+    const FP8_COEFFS: [u8; 10] = [0, 1, 2, 3, 0x10, 0x53, 0x8d, 0xa5, 0xd3, 0xff];
+    let coeff_at = |j: usize| Elem::<FanPaar8Field>::from_raw(FP8_COEFFS[j % FP8_COEFFS.len()]);
+
+    for &len in &[1usize, 16, 17, 32, 33, 64, 65, 128, 129] {
+        let src = noise(len, 0x5f11);
+
+        // Scatter: one source into a flat row buffer.
+        for &nrows in &[1usize, 3, 8, 9, 13] {
+            let coeffs: Vec<Elem<FanPaar8Field>> = (0..nrows).map(coeff_at).collect();
+            let initial_rows = noise(len * nrows, 0x5f12);
+            let mut rows = initial_rows.clone();
+            let mut want = rows.clone();
+            ops::mul_add_scatter::<FanPaar8Field>(&mut rows, len, &coeffs, &src);
+            for (row, &coeff) in want.chunks_exact_mut(len).zip(&coeffs) {
+                oracle_mul_add::<FanPaar8Field>(row, coeff, &src);
+            }
+            assert_eq!(rows, want, "scatter: len {len} nrows {nrows}");
+
+            // Prepared plan: the prepared byte is the raw coefficient.
+            #[cfg(feature = "alloc")]
+            {
+                let vector = ops::CoeffVec::<FanPaar8Field>::new(&coeffs);
+                let mut plan_rows = initial_rows.clone();
+                ops::mul_add_scatter_with::<FanPaar8Field>(
+                    &mut plan_rows,
+                    len,
+                    vector.as_ref(),
+                    &src,
+                );
+                assert_eq!(plan_rows, want, "scatter plan: len {len} nrows {nrows}");
+            }
+        }
+
+        // Gather: many sources folded into one row.
+        for &nterms in &[0usize, 1, 2, 3, 4, 8, 9, 17] {
+            let sources: Vec<Vec<u8>> =
+                (0..nterms).map(|t| noise(len, 0x5f13 + t as u64)).collect();
+            let srcs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+            let coeffs: Vec<Elem<FanPaar8Field>> = (0..nterms).map(coeff_at).collect();
+            let initial = noise(len, 0x5f14);
+            let mut dst = initial.clone();
+            let mut want = dst.clone();
+            ops::mul_add_gather::<FanPaar8Field>(&mut dst, &coeffs, &srcs);
+            for (&coeff, &src) in coeffs.iter().zip(&srcs) {
+                oracle_mul_add::<FanPaar8Field>(&mut want, coeff, src);
+            }
+            assert_eq!(dst, want, "gather: len {len} nterms {nterms}");
+
+            // Prepared plan: same fixture set, prepared once.
+            #[cfg(feature = "alloc")]
+            if nterms > 0 {
+                let vector = ops::CoeffVec::<FanPaar8Field>::new(&coeffs);
+                let mut plan_dst = initial.clone();
+                ops::mul_add_gather_with::<FanPaar8Field>(&mut plan_dst, vector.as_ref(), &srcs);
+                assert_eq!(plan_dst, want, "gather plan: len {len} nterms {nterms}");
+            }
+        }
+
+        // Matrix: many terms over many destination rows.
+        for &nrows in &[1usize, 2, 4, 8, 9] {
+            for &nterms in &[1usize, 2, 3, 8, 9] {
+                let sources: Vec<Vec<u8>> =
+                    (0..nterms).map(|t| noise(len, 0x5f15 + t as u64)).collect();
+                let coeff_sets: Vec<Vec<Elem<FanPaar8Field>>> = (0..nterms)
+                    .map(|t| (0..nrows).map(|j| coeff_at(t * 7 + j)).collect())
+                    .collect();
+                let terms: Vec<(&[Elem<FanPaar8Field>], &[u8])> = coeff_sets
+                    .iter()
+                    .zip(&sources)
+                    .map(|(c, s)| (c.as_slice(), s.as_slice()))
+                    .collect();
+                let initial_rows = noise(len * nrows, 0x5f16);
+                let mut rows = initial_rows.clone();
+                let mut want = rows.clone();
+                ops::mul_add_matrix::<FanPaar8Field>(&mut rows, len, nrows, &terms);
+                for &(coeffs, src) in &terms {
+                    for (row, &coeff) in want.chunks_exact_mut(len).zip(coeffs) {
+                        oracle_mul_add::<FanPaar8Field>(row, coeff, src);
+                    }
+                }
+                assert_eq!(
+                    rows, want,
+                    "matrix: len {len} nrows {nrows} nterms {nterms}"
+                );
+
+                // Prepared flat plan over the same source-major
+                // coefficients (term t's nrows coefficients precede
+                // term t + 1's).
+                #[cfg(feature = "alloc")]
+                if nterms > 0 {
+                    let flat: Vec<Elem<FanPaar8Field>> =
+                        coeff_sets.iter().flat_map(|c| c.iter().copied()).collect();
+                    let src_refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+                    let matrix =
+                        ops::CoeffMatrix::<FanPaar8Field>::from_source_major(nterms, nrows, &flat);
+                    let mut plan_rows = initial_rows.clone();
+                    ops::mul_add_matrix_with::<FanPaar8Field>(
+                        &mut plan_rows,
+                        len,
+                        &matrix,
+                        &src_refs,
+                    );
+                    assert_eq!(
+                        plan_rows, want,
+                        "matrix plan: len {len} nrows {nrows} nterms {nterms}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// No-op Fan-Paar byte multi-row shapes leave every destination byte
+/// untouched: empty and zero-length inputs, zero-row and zero-term matrices,
+/// and all-zero coefficient sets, in both the raw and prepared forms.
+#[test]
+fn fan_paar8_multi_row_noop_shapes_leave_destinations_untouched() {
+    let len = 64;
+    let nrows = 4;
+    let src = noise(len, 0x5f21);
+    let source = noise(len, 0x5f22);
+    let zeros = [Elem::<FanPaar8Field>::ZERO; 4];
+    let zero_refs: [&[u8]; 4] = [&source; 4];
+    let sentinel_rows = vec![0xA5u8; len * nrows];
+    let sentinel_row = vec![0x5Au8; len];
+    let mut rows;
+    let mut dst;
+
+    // Zero-length scatter: no row bytes exist to touch.
+    let mut empty_rows: Vec<u8> = Vec::new();
+    ops::mul_add_scatter::<FanPaar8Field>(&mut empty_rows, 0, &zeros, &[]);
+    assert!(empty_rows.is_empty(), "zero-length scatter wrote rows");
+
+    // All-zero scatter, raw and prepared.
+    rows = sentinel_rows.clone();
+    ops::mul_add_scatter::<FanPaar8Field>(&mut rows, len, &zeros, &src);
+    assert_eq!(rows, sentinel_rows, "all-zero scatter touched rows");
+    #[cfg(feature = "alloc")]
+    {
+        let zero_vector = ops::CoeffVec::<FanPaar8Field>::new(&zeros);
+        rows = sentinel_rows.clone();
+        ops::mul_add_scatter_with::<FanPaar8Field>(&mut rows, len, zero_vector.as_ref(), &src);
+        assert_eq!(rows, sentinel_rows, "all-zero scatter plan touched rows");
+    }
+
+    // All-zero gather, raw and prepared.
+    dst = sentinel_row.clone();
+    ops::mul_add_gather::<FanPaar8Field>(&mut dst, &zeros, &zero_refs);
+    assert_eq!(dst, sentinel_row, "all-zero gather touched dst");
+    #[cfg(feature = "alloc")]
+    {
+        let zero_vector = ops::CoeffVec::<FanPaar8Field>::new(&zeros);
+        dst = sentinel_row.clone();
+        ops::mul_add_gather_with::<FanPaar8Field>(&mut dst, zero_vector.as_ref(), &zero_refs);
+        assert_eq!(dst, sentinel_row, "all-zero gather plan touched dst");
+    }
+
+    // Empty gather, raw and prepared: no terms at all.
+    dst = sentinel_row.clone();
+    ops::mul_add_gather::<FanPaar8Field>(&mut dst, &[], &[]);
+    assert_eq!(dst, sentinel_row, "empty gather touched dst");
+    #[cfg(feature = "alloc")]
+    {
+        let empty_vector = ops::CoeffVec::<FanPaar8Field>::new(&[]);
+        dst = sentinel_row.clone();
+        ops::mul_add_gather_with::<FanPaar8Field>(&mut dst, empty_vector.as_ref(), &[]);
+        assert_eq!(dst, sentinel_row, "empty gather plan touched dst");
+    }
+
+    // All-zero matrix, raw and prepared.
+    let zero_terms: [(&[Elem<FanPaar8Field>], &[u8]); 1] = [(&zeros[..], &source[..])];
+    rows = sentinel_rows.clone();
+    ops::mul_add_matrix::<FanPaar8Field>(&mut rows, len, nrows, &zero_terms);
+    assert_eq!(rows, sentinel_rows, "all-zero matrix touched rows");
+    #[cfg(feature = "alloc")]
+    {
+        let zero_matrix = ops::CoeffMatrix::<FanPaar8Field>::from_source_major(1, nrows, &zeros);
+        rows = sentinel_rows.clone();
+        ops::mul_add_matrix_with::<FanPaar8Field>(&mut rows, len, &zero_matrix, &zero_refs[..1]);
+        assert_eq!(rows, sentinel_rows, "all-zero matrix plan touched rows");
+    }
+
+    // Zero-term matrix, raw and prepared.
+    rows = sentinel_rows.clone();
+    ops::mul_add_matrix::<FanPaar8Field>(&mut rows, len, nrows, &[]);
+    assert_eq!(rows, sentinel_rows, "zero-term matrix touched rows");
+    #[cfg(feature = "alloc")]
+    {
+        let empty_matrix = ops::CoeffMatrix::<FanPaar8Field>::from_source_major(0, nrows, &[]);
+        rows = sentinel_rows.clone();
+        ops::mul_add_matrix_with::<FanPaar8Field>(&mut rows, len, &empty_matrix, &[]);
+        assert_eq!(rows, sentinel_rows, "zero-term matrix plan touched rows");
+    }
+
+    // Zero-row matrix, raw and prepared: no destination rows exist, so a
+    // term supplies zero coefficients per row.
+    let empty_term: [(&[Elem<FanPaar8Field>], &[u8]); 1] = [(&[], &source[..])];
+    rows = sentinel_rows.clone();
+    ops::mul_add_matrix::<FanPaar8Field>(&mut rows, len, 0, &empty_term);
+    assert_eq!(rows, sentinel_rows, "zero-row matrix touched rows");
+    #[cfg(feature = "alloc")]
+    {
+        let zero_row_matrix = ops::CoeffMatrix::<FanPaar8Field>::from_source_major(1, 0, &[]);
+        rows = sentinel_rows.clone();
+        ops::mul_add_matrix_with::<FanPaar8Field>(
+            &mut rows,
+            len,
+            &zero_row_matrix,
+            &zero_refs[..1],
+        );
+        assert_eq!(rows, sentinel_rows, "zero-row matrix plan touched rows");
+    }
+}

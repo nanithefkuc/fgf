@@ -592,6 +592,39 @@ pub fn fp_scale_table(coeff: Elem<FanPaar8Field>) -> &'static FpScaleTable {
     &FAN_PAAR_SCALE_BANK[usize::from(coeff.to_raw())]
 }
 
+/// The Fan–Paar byte scale bank in the plain [`ScaleTable`] shape the
+/// prepared coefficients and `Coeffs` providers carry: the same products as
+/// [`FAN_PAAR_SCALE_BANK`], plus the raw coefficient byte. Derived from that
+/// bank, so the nibble products are computed in one place only.
+#[allow(clippy::cast_possible_truncation)]
+static FAN_PAAR_SCALE_TABLES: [ScaleTable; 256] = {
+    let mut bank = [ScaleTable {
+        coeff: 0,
+        lo: [0; 16],
+        hi: [0; 16],
+    }; 256];
+    let mut i = 0;
+    while i < 256 {
+        #[allow(clippy::cast_possible_truncation)]
+        let coeff = i as u8;
+        let tables = FAN_PAAR_SCALE_BANK[i];
+        bank[i] = ScaleTable {
+            coeff,
+            lo: tables.lo,
+            hi: tables.hi,
+        };
+        i += 1;
+    }
+    bank
+};
+
+/// Returns the shared Fan–Paar byte scale tables for a raw coefficient.
+#[inline]
+#[must_use]
+pub(crate) fn fp_scale_table_entry(coeff: u8) -> &'static ScaleTable {
+    &FAN_PAAR_SCALE_TABLES[usize::from(coeff)]
+}
+
 /// Four nibble-table factors a shuffle kernel consumes lane-by-lane.
 ///
 /// Both GF(2^16) over GF(2^8) and Fan–Paar GF(2^16) over `fp8` reduce a
