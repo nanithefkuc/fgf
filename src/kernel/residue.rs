@@ -181,7 +181,7 @@ impl<const P: u64> KernelDispatch for FiniteField<P, 1, Residue> {
         row: add_gather_offsets, mul_add_scatter_plan, mul_add_gather_plan,
         mul_into_gather, mul_into_gather_plan, mul_into_matrix,
         mul_add_matrix_at, mul_add_matrix_at_plan, mul_into_matrix_at,
-        mul_into_matrix_at_plan,
+        mul_into_matrix_at_plan, is_zero, is_equal, canonicalize_assign,
     );
 
     #[inline]

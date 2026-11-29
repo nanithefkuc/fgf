@@ -468,6 +468,15 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         dst: &mut [u8],
         value: &Self::Prepared,
     );
+
+    /// `KernelDispatch::is_zero`.
+    fn is_zero<F: StorageRow<B, D, Self>>(proof: RawDispatch, row: &[u8]) -> bool;
+
+    /// `KernelDispatch::is_equal`.
+    fn is_equal<F: StorageRow<B, D, Self>>(proof: RawDispatch, left: &[u8], right: &[u8]) -> bool;
+
+    /// `KernelDispatch::canonicalize_assign`.
+    fn canonicalize_assign<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8]);
 }
 
 /// A field row whose kernels a storage `St` runs: its raw word is the

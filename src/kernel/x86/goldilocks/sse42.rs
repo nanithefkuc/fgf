@@ -379,3 +379,72 @@ pub fn sub_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], val
     }
     prime::sub_assign_scalar::<Goldilocks>(dst_tail, Elem::<Goldilocks>::from_raw(value));
 }
+
+/// Whether every raw `u64` lane is zero modulo `p`, SSE4.2.
+///
+/// # Panics
+/// Panics on a partial trailing lane.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn is_zero_sse42(_token: archmage::X64V2Token, row: &[u8]) -> bool {
+    check_elem_multiple("goldilocks::is_zero_sse42", row.len(), 8);
+    let (lanes, rest) = row.as_chunks::<16>();
+    let pcst = _mm_set1_epi64x(P);
+    let pm1 = _mm_set1_epi64x(PM1);
+    for lane in lanes {
+        if _mm_movemask_epi8(_mm_cmpeq_epi64(
+            canon(_mm_loadu_si128(lane), pcst, pm1),
+            _mm_setzero_si128(),
+        )) != 0xFFFF
+        {
+            return false;
+        }
+    }
+    crate::kernel::fallback::is_zero::<Goldilocks>(rest)
+}
+
+/// Whether corresponding raw lanes are equal modulo `p`, SSE4.2.
+///
+/// # Panics
+/// Panics unless both buffers hold the same whole number of lanes.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn is_equal_sse42(_token: archmage::X64V2Token, left: &[u8], right: &[u8]) -> bool {
+    check_equal(
+        "goldilocks::is_equal_sse42",
+        "left",
+        left.len(),
+        "right",
+        right.len(),
+    );
+    check_elem_multiple("goldilocks::is_equal_sse42", left.len(), 8);
+    let (left_lanes, left_rest) = left.as_chunks::<16>();
+    let (right_lanes, right_rest) = right.as_chunks::<16>();
+    let pcst = _mm_set1_epi64x(P);
+    let pm1 = _mm_set1_epi64x(PM1);
+    for (left_lane, right_lane) in left_lanes.iter().zip(right_lanes) {
+        let a = canon(_mm_loadu_si128(left_lane), pcst, pm1);
+        let b = canon(_mm_loadu_si128(right_lane), pcst, pm1);
+        if _mm_movemask_epi8(_mm_cmpeq_epi64(a, b)) != 0xFFFF {
+            return false;
+        }
+    }
+    crate::kernel::fallback::is_equal::<Goldilocks>(left_rest, right_rest)
+}
+
+/// Canonicalize raw `u64` lanes in place, SSE4.2.
+///
+/// # Panics
+/// Panics on a partial trailing lane.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn canonicalize_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8]) {
+    check_elem_multiple("goldilocks::canonicalize_assign_sse42", dst.len(), 8);
+    let (lanes, rest) = dst.as_chunks_mut::<16>();
+    let pcst = _mm_set1_epi64x(P);
+    let pm1 = _mm_set1_epi64x(PM1);
+    for lane in lanes {
+        _mm_storeu_si128(lane, canon(_mm_loadu_si128(&*lane), pcst, pm1));
+    }
+    crate::kernel::fallback::canonicalize_assign::<Goldilocks>(rest);
+}

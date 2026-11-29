@@ -935,7 +935,8 @@ fn register_packed_values() {
         ("is-zero", &["fgf::ops::is_zero"], 1, 0, |case, ctx| {
             let row = P.to_le_bytes().repeat(LANES);
             assert!(ops::is_zero::<F>(&row), "{}: modulus is zero", case.case);
-            registry::time(case, ctx, "scalar", || {
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
                 fixture::observe(ops::is_zero::<F>(black_box(&row)));
             });
         }),
@@ -947,7 +948,8 @@ fn register_packed_values() {
                 "{}: aliases equal",
                 case.case
             );
-            registry::time(case, ctx, "scalar", || {
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
                 fixture::observe(ops::is_equal::<F>(black_box(&left), black_box(&right)));
             });
         }),
@@ -961,7 +963,8 @@ fn register_packed_values() {
                 let want = 1u32.to_le_bytes().repeat(LANES);
                 ops::canonicalize_assign::<F>(&mut row);
                 fixture::assert_bytes_equal(&case.case, &row, &want);
-                registry::time(case, ctx, "scalar", || {
+                let backend = fields::backend_name::<F>();
+                registry::time(case, ctx, &backend, || {
                     // The alias is normalized before timing, so this loop
                     // measures the canonical-input steady state; there is no
                     // per-iteration setup hook to rebuild the alias.

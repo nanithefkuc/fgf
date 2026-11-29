@@ -605,6 +605,94 @@ macro_rules! prime_dispatch {
                 }
                 $crate::kernel::prime::sub_assign_scalar::<$field>(dst, *value);
             }
+
+            fn is_zero(_proof: $crate::field::dispatch::RawDispatch, row: &[u8]) -> bool {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        return $crate::kernel::x86::$kernels::is_zero_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            row,
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                        return $crate::kernel::x86::$kernels::is_zero_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            row,
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Sse42 {
+                        return $crate::kernel::x86::$kernels::is_zero_sse42(
+                            $crate::kernel::x86_v2_token(),
+                            row,
+                        );
+                    }
+                }
+                $crate::kernel::fallback::is_zero::<$field>(row)
+            }
+
+            fn is_equal(
+                _proof: $crate::field::dispatch::RawDispatch,
+                left: &[u8],
+                right: &[u8],
+            ) -> bool {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        return $crate::kernel::x86::$kernels::is_equal_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            left,
+                            right,
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                        return $crate::kernel::x86::$kernels::is_equal_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            left,
+                            right,
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Sse42 {
+                        return $crate::kernel::x86::$kernels::is_equal_sse42(
+                            $crate::kernel::x86_v2_token(),
+                            left,
+                            right,
+                        );
+                    }
+                }
+                $crate::kernel::fallback::is_equal::<$field>(left, right)
+            }
+
+            fn canonicalize_assign(_proof: $crate::field::dispatch::RawDispatch, dst: &mut [u8]) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        return $crate::kernel::x86::$kernels::canonicalize_assign_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dst,
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                        return $crate::kernel::x86::$kernels::canonicalize_assign_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dst,
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Sse42 {
+                        return $crate::kernel::x86::$kernels::canonicalize_assign_sse42(
+                            $crate::kernel::x86_v2_token(),
+                            dst,
+                        );
+                    }
+                }
+                $crate::kernel::fallback::canonicalize_assign::<$field>(dst);
+            }
         }
     };
 }

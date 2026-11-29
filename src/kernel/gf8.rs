@@ -360,7 +360,9 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
         row_strategy::<R>().report()
     }
 
-    fallback_defaults!(row: add_assign_scalar, sub_assign_scalar);
+    fallback_defaults!(
+        row: add_assign_scalar, sub_assign_scalar, is_zero, is_equal, canonicalize_assign,
+    );
 
     #[inline]
     fn prepare(_proof: RawDispatch, coeff: Elem<FiniteField<2, 8, R>>) -> Self::Prepared {

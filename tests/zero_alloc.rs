@@ -26,13 +26,37 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
         .expect("zero-allocation test lock poisoned");
     let mut aliases = [0xff, 0xff, 0xff, 0x7f].repeat(16);
     let zero = [0; 64];
+    let mut quad_aliases = [0xff, 0xff, 0xff, 0x7f].repeat(32);
+    let quad_zero = [0; 128];
+    let mut goldilocks_aliases = [0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff].repeat(8);
+    let goldilocks_zero = [0; 64];
+
+    // Resolve each field's dispatch and the process-wide backend selection
+    // before counting; the first call initializes them.
+    assert!(ops::is_zero::<Mersenne31>(&[]));
+    assert!(ops::is_zero::<QuadMersenne31>(&[]));
+    assert!(ops::is_zero::<Goldilocks>(&[]));
+
     let allocations = count_allocations(|| {
         assert!(ops::is_zero::<Mersenne31>(&aliases));
         assert!(ops::is_equal::<Mersenne31>(&aliases, &zero));
         ops::canonicalize_assign::<Mersenne31>(&mut aliases);
+
+        assert!(ops::is_zero::<QuadMersenne31>(&quad_aliases));
+        assert!(ops::is_equal::<QuadMersenne31>(&quad_aliases, &quad_zero));
+        ops::canonicalize_assign::<QuadMersenne31>(&mut quad_aliases);
+
+        assert!(ops::is_zero::<Goldilocks>(&goldilocks_aliases));
+        assert!(ops::is_equal::<Goldilocks>(
+            &goldilocks_aliases,
+            &goldilocks_zero
+        ));
+        ops::canonicalize_assign::<Goldilocks>(&mut goldilocks_aliases);
     });
     assert_eq!(allocations, 0);
     assert_eq!(aliases, zero);
+    assert_eq!(quad_aliases, quad_zero);
+    assert_eq!(goldilocks_aliases, goldilocks_zero);
 }
 
 /// A custom degree-32 extension over GF(2^16): `t^2 + t + 0x2001`, distinct
