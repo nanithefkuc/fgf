@@ -40,6 +40,10 @@ All notable changes to this project are documented here. The format follows
   GFNI and AVX-512 tiers under Intel SDE, so its result no longer depends on
   the runner's CPU. [#144](https://github.com/nanithefkuc/fgf/issues/144),
   [#145](https://github.com/nanithefkuc/fgf/pull/145).
+- Development tooling: local `just cover`, the hosted `cover-merge`, and
+  `cover-native` gate one shared 95% line scope; `cover-merge` and
+  `cover-native` also report informational GFNI, AVX-512, and dispatch
+  figures. [#146](https://github.com/nanithefkuc/fgf/issues/146).
 - Documented the residue-component byte layout for binary extensions without
   a full-width packed word. [#148](https://github.com/nanithefkuc/fgf/issues/148).
 

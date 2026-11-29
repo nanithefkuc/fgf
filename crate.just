@@ -33,14 +33,27 @@ MIRI := ''
 
 # Coverage exclusions, classified by the capability a file's lines need.
 # Exactly the GFNI and AVX-512 file lists, plus the two binary-field dispatch
-# modules whose V4x and GFNI arms dominate their bodies, are excluded from
-# the hosted gate; every other kernel file, including the portable and
-# narrower-ISA branches, stays included. Their rationale is under
-# re-evaluation now that hosted shards emulate both ISAs (#146).
-# Each list is explicit per file: a new GFNI, AVX-512, or dispatch
-# exclusion must be added here with a T4 justification in the crate's
-# `AGENTS.md`, never silently. The acceptance-host recipe `cover-native`
-# excludes nothing and reports each list separately.
+# modules, are excluded from the 95% line scope; every other kernel file,
+# including the portable and narrower-ISA branches, stays included.
+#
+# One scope: the local `just cover` and `just validate` recipes from the
+# vendored `justfile` and the hosted `just cover-merge` below both gate
+# `COV_IGNORE`, so a single-host run without GFNI or AVX-512 measures the same
+# 95% lines as CI. The ISA lists stay outside the gate for that single-host
+# portability and because `#[archmage::arcane]` kernel bodies carry almost no
+# `llvm-cov` line mapping: half the listed files emit no mapped lines and the
+# rest measure only wrapper scaffolding. Execution evidence for those tiers
+# comes from the `FGF_REQUIRE_TIER` SDE shards, the kernel registry, and
+# native `isa-accept` receipts, not from line coverage. The dispatch list
+# holds the generic field-type by tier modules whose upper-ISA arms cannot
+# execute on a non-`v4x` host and whose per-instantiation branches distort
+# `llvm-cov` line totals.
+#
+# Each list is explicit per file: a new GFNI, AVX-512, or dispatch exclusion
+# must be added here with a documented justification in `AGENTS.md`, never
+# silently. `cover-merge` and `cover-native` both report each list through
+# `_cover-groups`.
+#
 # GFNI-only bodies: GF2P8MULB lanes and their coefficient-map helpers.
 COV_IGNORE_GFNI := 'kernel/x86/gf8/gfni\.rs$|kernel/x86/gf8/gfni/elementwise\.rs$|kernel/x86/gf8/gfni/gather\.rs$|kernel/x86/gf8/gfni/matrix\.rs$|kernel/x86/gf8/gfni/scatter\.rs$|kernel/x86/gf8/gfni/single\.rs$|kernel/x86/gf8/rows\.rs$|kernel/x86/gf16/gfni\.rs$|kernel/x86/gf16/gfni/elementwise\.rs$|kernel/x86/gf16/gfni/gather\.rs$|kernel/x86/gf16/gfni/matrix\.rs$|kernel/x86/gf16/gfni/scatter\.rs$|kernel/x86/gf16/gfni/single\.rs$|kernel/x86/gf32/gfni\.rs$|kernel/x86/gf64/gfni\.rs$'
 # AVX-512 bodies: 64-byte lanes, masked and streaming stores, V4x kernels.
@@ -113,12 +126,54 @@ _cover-identity SHARD:
     cargo nextest --version | sed -n 1p
     printf 'rustflags %s\n' "${RUSTFLAGS:-}"
 
+# Report per-group line figures from an LCOV capture. `LABEL` prefixes every
+# line. A list matching no report file (empty group) and a file matching two
+# lists (overlapping groups) are both rejected; the report cannot name the
+# stale entry itself.
+[private]
+[positional-arguments]
+_cover-groups REPORT LABEL:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 - "$1" "$2" gfni '{{COV_IGNORE_GFNI}}' avx512 '{{COV_IGNORE_AVX512}}' dispatch '{{COV_IGNORE_DISPATCH}}' <<'PY'
+    import re
+    import sys
+
+    report = sys.argv[1]
+    label = sys.argv[2]
+    groups = {name: re.compile(pattern) for name, pattern in zip(sys.argv[3::2], sys.argv[4::2])}
+    lines = {name: [0, 0] for name in groups}
+    matched = {name: 0 for name in groups}
+    current = None
+    for raw in open(report, encoding="utf-8"):
+        if raw.startswith("SF:"):
+            path = raw[3:].strip()
+            hits = [name for name, pattern in groups.items() if pattern.search(path)]
+            if len(hits) > 1:
+                sys.exit(f"{label}: {path} matches lists {hits}; keep the lists disjoint")
+            current = hits[0] if hits else None
+            if current:
+                matched[current] += 1
+        elif current and raw.startswith("LF:"):
+            lines[current][0] += int(raw[3:])
+        elif current and raw.startswith("LH:"):
+            lines[current][1] += int(raw[3:])
+    for name, (found, hit) in lines.items():
+        if matched[name] == 0:
+            sys.exit(f"{label}: the {name} file list matched no report file")
+        pct = 100.0 * hit / found if found else 100.0
+        print(f"{label}: {name} files {matched[name]}: lines {hit}/{found} ({pct:.2f}%)")
+    PY
+
 # Merge the hosted shards and apply the same gate as `cover`. Exactly the
 # `native` and `COV_EMULATED_TIERS` shard directories must be present, each
-# with non-empty profiles and an identity equal to this checkout's. The
-# instrumented test binaries are rebuilt without running a test, the
-# profiles join them, and `llvm-cov` reports once, so the line metric is
-# exactly the one `cover` gates.
+# with non-empty profiles and an identity equal to this checkout's. An
+# unfiltered LCOV export feeds `_cover-groups`, which prints the informational
+# GFNI, AVX-512, and dispatch figures and rejects an empty or overlapping
+# group.
+# The instrumented test binaries are rebuilt without running a test, the
+# profiles join them, and `llvm-cov` reports once.
+# The line metric is exactly the one `cover` gates.
 [group('cover')]
 cover-merge:
     #!/usr/bin/env bash
@@ -132,8 +187,10 @@ cover-merge:
         exit 1
     fi
     build=(cargo llvm-cov nextest --locked --no-report --no-tests=pass -E 'none()')
-    identity="$(mktemp)"
-    trap 'rm -f "${identity}"' EXIT
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "${tmpdir}"' EXIT
+    identity="${tmpdir}/identity"
+    full_lcov="${tmpdir}/full.lcov"
     for shard in ${expected}; do
         just _cover-identity "${shard}" > "${identity}"
         if ! diff -u "coverage-${shard}/identity" "${identity}" >&2; then
@@ -157,19 +214,21 @@ cover-merge:
         done
     done
     ignore=(--ignore-filename-regex {{COV_IGNORE}})
+    cargo llvm-cov report --lcov --output-path "${full_lcov}"
+    just _cover-groups "${full_lcov}" cover-merge
     cargo llvm-cov report --summary-only "${ignore[@]}"
     just cover-lcov
     cargo llvm-cov report --fail-under-lines {{COV_MIN}} "${ignore[@]}"
 
 # Native coverage on an acceptance host that executes every declared ISA
 # (AVX-512 and GFNI included): the same per-tier walk as the hosted `cover`,
-# a report of every file, and a separate extraction of the GFNI, AVX-512,
-# and dispatch lists, so a PR touching those files reports figures for
-# exactly what it changed. The figures are informational: `#[arcane]` kernel
-# bodies carry almost no coverage mapping, so the ISA lists measure their
-# wrapper lines, and the dispatch totals score each generic function by its
-# best monomorphized instance. The 95% gate applies to the hosted scope. The
-# extraction fails when a list matches no file or two lists match one file.
+# a report of every file, and the GFNI, AVX-512, and dispatch figures through
+# `_cover-groups`, so a PR touching those files reports figures for exactly
+# what it changed. The figures are informational: `#[arcane]` kernel bodies
+# carry almost no coverage mapping, so the ISA lists measure their wrapper
+# lines, and the dispatch totals score each generic function by its best
+# monomorphized instance.
+# The 95% gate covers the same shared scope as `cover-merge`.
 [group('cover')]
 cover-native:
     #!/usr/bin/env bash
@@ -179,34 +238,7 @@ cover-native:
     report=target/coverage-native.lcov
     cargo llvm-cov report --lcov --output-path "$report"
     cargo llvm-cov report --summary-only
-    python3 - "$report" gfni '{{COV_IGNORE_GFNI}}' avx512 '{{COV_IGNORE_AVX512}}' dispatch '{{COV_IGNORE_DISPATCH}}' <<'PY'
-    import re
-    import sys
-
-    report = sys.argv[1]
-    groups = {name: re.compile(pattern) for name, pattern in zip(sys.argv[2::2], sys.argv[3::2])}
-    lines = {name: [0, 0] for name in groups}
-    matched = {name: 0 for name in groups}
-    current = None
-    for raw in open(report, encoding="utf-8"):
-        if raw.startswith("SF:"):
-            path = raw[3:].strip()
-            hits = [name for name, pattern in groups.items() if pattern.search(path)]
-            if len(hits) > 1:
-                sys.exit(f"cover-native: {path} matches lists {hits}; keep the lists disjoint")
-            current = hits[0] if hits else None
-            if current:
-                matched[current] += 1
-        elif current and raw.startswith("LF:"):
-            lines[current][0] += int(raw[3:])
-        elif current and raw.startswith("LH:"):
-            lines[current][1] += int(raw[3:])
-    for name, (found, hit) in lines.items():
-        if matched[name] == 0:
-            sys.exit(f"cover-native: the {name} file list matched no report file")
-        pct = 100.0 * hit / found if found else 100.0
-        print(f"cover-native: {name} files {matched[name]}: lines {hit}/{found} ({pct:.2f}%)")
-    PY
+    just _cover-groups "$report" cover-native
     cargo llvm-cov report --ignore-filename-regex {{COV_IGNORE}} --fail-under-lines {{COV_MIN}}
 
 
