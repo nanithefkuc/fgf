@@ -3,6 +3,19 @@
 Contributions start with an Issue and resolve through a linked Pull Request.
 `CHANGELOG.md` is a concise release index, not a decision or implementation log.
 
+## Branch model
+
+`main` and `v4` are both maintained.
+
+- `v4` is the `4.x` maintenance line: compatible 4.x minor and patch releases,
+  pinned to `simdispatch 0.2.0` and `archmage 0.9.29`.
+- `main` is the next breaking `5.0` development line, on `simdispatch 0.3.0`
+  and `archmage 0.9.33`.
+
+Fixes and compatible additions that target `4.x` land on `v4` first and are
+forward-merged into `main`, so every 4.x fix reaches the next major line.
+Breaking `5.0` changes land directly on `main` and are never back-merged.
+
 ## Issues, resolutions, and release notes
 
 Every substantive change has an Issue describing the problem or specification,
@@ -60,6 +73,38 @@ checks all three packages. Their toolchains include Intel ISA-L discoverable
 through pkg-config, Go, and C/C++ compilers.
 Public measurement records use processor-architecture labels and sanitized
 environment facts, never SSH aliases, hostnames, or local account paths.
+
+`just bench-pair` compares equally weighted sparse page-placement distributions
+(`fgf-pair/7`, `page-sparse/1`). Each independent paired run measures a fixed
+8-stratum design (`PAIR_ROUNDS = 1`) without repeating placements across
+consecutive runs: within each run, destination offsets, source offsets, and
+unread stack padding cover all eight 512-byte page segments, relative
+`(src - dst) mod 4096` phases cover four values twice (balanced 1/1 across arm
+orders), and mod-64 stack classes cover all four classes twice (1/1 across arm
+orders). Across every 8-run block, destination and source offsets cover all 64
+cache-line offsets once; across 16 runs, destination, source, and relative
+phases cover all 64 offsets twice (with 1/1 destination order balance); across
+32 runs, stack padding covers all 256 16-byte offsets. This is a sparse
+stratified design, not an exhaustive per-run sweep; source buffers retain
+their role-relative offsets (`Dst = 64`, `Src = 512`, `Src2 = 960`,
+`Region = 1408`).
+
+Each stratum runs both arms under disabled ASLR with identical environments
+and equal-length executable paths. Arm order splits 4/4 within every run (2/2
+in each 4-stratum half), and paired run counts must be multiples of 8.
+Per-placement round medians, controls, observed stack offsets, and raw logs
+remain available; start-control drift gates per-stratum controls and
+preconditions re-check at the start and midpoint (stratum 4) of each sweep.
+The arm's run summary is the median across the 8 placements; only independent
+run summaries enter the paired bound. A slow placement is not an individual
+noninferiority failure. Persistent code regressions still face the unchanged
+margin and confidence rule. Old single-placement sessions cannot establish a
+placement-distribution result.
+
+`just bench-placement-check` exercises the placement and decision rules;
+`just bench-placement-build` builds the operation harness used for native
+placement verification. The harness asserts actual fixture page offsets
+before timing and reports the observed stack page offset.
 
 ## SIMD kernels and routing
 

@@ -31,19 +31,218 @@ TIERS := 'v4x v3_gfni_crypto v3 v2 scalar'
 # Owned-unsafe coverage is provided by the promoted GFNI recipe below.
 MIRI := ''
 
-# Coverage excludes the full x86 binary-field kernel subtrees and the complete
-# gf8/tower dispatch files, including their portable and narrower-ISA branches.
-# Every AVX-512-only body file (Mersenne31, Goldilocks, QuadMersenne31, bytes,
-# residue) is also excluded. AVX2 residue kernels and mixed-ISA prime dispatch
-# modules remain included.
-COV_IGNORE := '"kernel/x86/(gf8|gf16|gf32|gf64)(/|\.rs$)|kernel/x86/(bytes|goldilocks|mersenne31|quad_mersenne31)/avx512\.rs$|kernel/x86/residue/avx512(/|\.rs$)|kernel/(gf8|tower)\.rs$"'
+# Coverage exclusions, classified by the capability a file's lines need.
+# Exactly the GFNI and AVX-512 file lists, plus the two binary-field dispatch
+# modules, are excluded from the 95% line scope; every other kernel file,
+# including the portable and narrower-ISA branches, stays included.
+#
+# One scope: the local `just cover` and `just validate` recipes from the
+# vendored `justfile` and the hosted `just cover-merge` below both gate
+# `COV_IGNORE`, so a single developer host without GFNI or AVX-512 measures the
+# same 95% lines as CI. With `archmage 0.9.33` the `#[archmage::arcane]` kernel
+# bodies are mapped by `llvm-cov`, so the GFNI and AVX-512 files do report
+# lines; they stay outside the gate so that gate stays runnable and comparable
+# on such a host. `cover-merge` (under Intel SDE) and an acceptance-host
+# `cover-native` both report the full mapped GFNI, AVX-512, and dispatch group
+# figures. Execution evidence for the tiers comes from the `FGF_REQUIRE_TIER`
+# SDE shards, the kernel registry, and native `isa-accept` receipts. The
+# dispatch list holds the generic field-type by tier modules whose upper-ISA
+# arms cannot all execute on one host and whose per-instantiation branches
+# distort `llvm-cov` line totals.
+#
+# Each list is explicit per file: a new GFNI, AVX-512, or dispatch exclusion
+# must be added here with a documented justification in `AGENTS.md`, never
+# silently. `cover-merge` and `cover-native` both report each list through
+# `_cover-groups`.
+#
+# GFNI-only bodies: GF2P8MULB lanes and their coefficient-map helpers.
+COV_IGNORE_GFNI := 'kernel/x86/gf8/gfni\.rs$|kernel/x86/gf8/gfni/elementwise\.rs$|kernel/x86/gf8/gfni/gather\.rs$|kernel/x86/gf8/gfni/matrix\.rs$|kernel/x86/gf8/gfni/scatter\.rs$|kernel/x86/gf8/gfni/single\.rs$|kernel/x86/gf8/rows\.rs$|kernel/x86/gf16/gfni\.rs$|kernel/x86/gf16/gfni/elementwise\.rs$|kernel/x86/gf16/gfni/gather\.rs$|kernel/x86/gf16/gfni/matrix\.rs$|kernel/x86/gf16/gfni/scatter\.rs$|kernel/x86/gf16/gfni/single\.rs$|kernel/x86/gf32/gfni\.rs$|kernel/x86/gf64/gfni\.rs$'
+# AVX-512 bodies: 64-byte lanes, masked and streaming stores, V4x kernels.
+COV_IGNORE_AVX512 := 'kernel/x86/bytes/avx512\.rs$|kernel/x86/gf8/avx512\.rs$|kernel/x86/gf8/avx512/elementwise\.rs$|kernel/x86/gf8/avx512/gather\.rs$|kernel/x86/gf8/avx512/matrix\.rs$|kernel/x86/gf8/avx512/scatter\.rs$|kernel/x86/gf8/avx512/single\.rs$|kernel/x86/gf16/avx512\.rs$|kernel/x86/goldilocks/avx512\.rs$|kernel/x86/mersenne31/avx512\.rs$|kernel/x86/quad_mersenne31/avx512\.rs$|kernel/x86/residue/avx512\.rs$|kernel/x86/residue/avx512/matrix\.rs$|kernel/x86/residue/avx512/single\.rs$|kernel/x86/residue/avx512/single/u8\.rs$|kernel/x86/residue/avx512/single/u32\.rs$|kernel/x86/residue/avx512/single/u64\.rs$'
+# Dispatch modules whose generic arms are selected per field type and tier.
+COV_IGNORE_DISPATCH := 'kernel/gf8\.rs$|kernel/tower\.rs$'
+COV_IGNORE := '"' + COV_IGNORE_GFNI + '|' + COV_IGNORE_AVX512 + '|' + COV_IGNORE_DISPATCH + '"'
 
 # Export the existing merged profiles, including after a failed coverage gate.
-# CI uploads the export; run `just cover` first.
+# Run `just cover` first; `cover-merge` calls it for the CI export.
 [private]
 [group('cover')]
 cover-lcov:
     cargo llvm-cov report --lcov --output-path coverage.lcov --ignore-filename-regex {{COV_IGNORE}}
+
+# Tiers whose hosted coverage passes run under Intel SDE (see
+# `.github/scripts/sde-runner.sh`): hosted runners differ in CPU generation,
+# and `SIMD_BACKEND` only downgrades.
+COV_EMULATED_TIERS := 'v4x v3_gfni_crypto'
+
+# One hosted coverage shard. Its raw profiles and build identity are copied
+# to `coverage-SHARD/`. `native` makes the passes of the vendored
+# `_cover-runs` minus `COV_EMULATED_TIERS`; an emulated tier name runs that
+# tier alone. Every forced pass sets `FGF_REQUIRE_TIER`, so a test process
+# that does not execute its tier fails, and every pass must run tests.
+[group('cover')]
+cover-shard SHARD:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_PROFILE_TEST_OPT_LEVEL=0
+    run=(cargo llvm-cov nextest --locked --no-report --no-tests=fail)
+    emulated=({{COV_EMULATED_TIERS}})
+    forced() {
+        echo "── SIMD_BACKEND=$1"
+        SIMD_BACKEND="$1" FGF_REQUIRE_TIER="$1" "${run[@]}" --all-features
+    }
+    cargo llvm-cov clean --workspace
+    if [[ "{{SHARD}}" == native ]]; then
+        "${run[@]}" --all-features
+        for tier in {{TIERS}}; do
+            [[ " ${emulated[*]} " == *" ${tier} "* ]] || forced "${tier}"
+        done
+        "${run[@]}" --no-default-features
+    elif [[ " ${emulated[*]} " == *" {{SHARD}} "* ]]; then
+        forced "{{SHARD}}"
+    else
+        printf 'cover-shard: unknown shard %s\n' "{{SHARD}}" >&2
+        exit 2
+    fi
+    out="coverage-{{SHARD}}"
+    rm -rf "${out}"
+    mkdir "${out}"
+    cp target/llvm-cov-target/*.profraw "${out}/"
+    just _cover-identity "{{SHARD}}" > "${out}/identity"
+
+# The build inputs a shard's profiles are bound to: shard name, source tree,
+# compiler and coverage tool versions, and `RUSTFLAGS`. It checks those
+# recorded inputs; it is not a fingerprint of the built binaries.
+[private]
+_cover-identity SHARD:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+        printf 'cover: the tree has uncommitted changes\n' >&2
+        exit 1
+    fi
+    printf 'shard %s\ntree %s\n' "{{SHARD}}" "$(git rev-parse 'HEAD^{tree}')"
+    rustc -vV
+    cargo llvm-cov --version
+    cargo nextest --version | sed -n 1p
+    printf 'rustflags %s\n' "${RUSTFLAGS:-}"
+
+# Report per-group line figures from an LCOV capture. `LABEL` prefixes every
+# line. A list matching no report file (empty group) and a file matching two
+# lists (overlapping groups) are both rejected; the report cannot name the
+# stale entry itself.
+[private]
+[positional-arguments]
+_cover-groups REPORT LABEL:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 - "$1" "$2" gfni '{{COV_IGNORE_GFNI}}' avx512 '{{COV_IGNORE_AVX512}}' dispatch '{{COV_IGNORE_DISPATCH}}' <<'PY'
+    import re
+    import sys
+
+    report = sys.argv[1]
+    label = sys.argv[2]
+    groups = {name: re.compile(pattern) for name, pattern in zip(sys.argv[3::2], sys.argv[4::2])}
+    lines = {name: [0, 0] for name in groups}
+    matched = {name: 0 for name in groups}
+    current = None
+    for raw in open(report, encoding="utf-8"):
+        if raw.startswith("SF:"):
+            path = raw[3:].strip()
+            hits = [name for name, pattern in groups.items() if pattern.search(path)]
+            if len(hits) > 1:
+                sys.exit(f"{label}: {path} matches lists {hits}; keep the lists disjoint")
+            current = hits[0] if hits else None
+            if current:
+                matched[current] += 1
+        elif current and raw.startswith("LF:"):
+            lines[current][0] += int(raw[3:])
+        elif current and raw.startswith("LH:"):
+            lines[current][1] += int(raw[3:])
+    for name, (found, hit) in lines.items():
+        if matched[name] == 0:
+            sys.exit(f"{label}: the {name} file list matched no report file")
+        pct = 100.0 * hit / found if found else 100.0
+        print(f"{label}: {name} files {matched[name]}: lines {hit}/{found} ({pct:.2f}%)")
+    PY
+
+# Merge the hosted shards and apply the same gate as `cover`. Exactly the
+# `native` and `COV_EMULATED_TIERS` shard directories must be present, each
+# with non-empty profiles and an identity equal to this checkout's. An
+# unfiltered LCOV export feeds `_cover-groups`, which prints the informational
+# GFNI, AVX-512, and dispatch figures and rejects an empty or overlapping
+# group.
+# The instrumented test binaries are rebuilt without running a test, the
+# profiles join them, and `llvm-cov` reports once.
+# The line metric is exactly the one `cover` gates.
+[group('cover')]
+cover-merge:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_PROFILE_TEST_OPT_LEVEL=0
+    expected=$(printf '%s\n' native {{COV_EMULATED_TIERS}} | sort)
+    present=$(find . -maxdepth 1 -type d -name 'coverage-*' -printf '%f\n' | sed 's/^coverage-//' | sort)
+    if [[ "${present}" != "${expected}" ]]; then
+        printf 'cover-merge: shards present [%s], expected [%s]\n' \
+            "$(echo ${present})" "$(echo ${expected})" >&2
+        exit 1
+    fi
+    build=(cargo llvm-cov nextest --locked --no-report --no-tests=pass -E 'none()')
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "${tmpdir}"' EXIT
+    identity="${tmpdir}/identity"
+    full_lcov="${tmpdir}/full.lcov"
+    for shard in ${expected}; do
+        just _cover-identity "${shard}" > "${identity}"
+        if ! diff -u "coverage-${shard}/identity" "${identity}" >&2; then
+            printf 'cover-merge: %s was built from another tree or toolchain\n' "${shard}" >&2
+            exit 1
+        fi
+        compgen -G "coverage-${shard}/*.profraw" > /dev/null \
+            || { printf 'cover-merge: %s holds no profiles\n' "${shard}" >&2; exit 1; }
+    done
+    cargo llvm-cov clean --workspace
+    "${build[@]}" --all-features
+    "${build[@]}" --no-default-features
+    for shard in ${expected}; do
+        dir="coverage-${shard}"
+        files=("${dir}"/*.profraw)
+        printf 'cover-merge: %s: %d profiles\n' "${shard}" "${#files[@]}"
+        # Process IDs in profile names can repeat across runners.
+        for file in "${files[@]}"; do
+            [[ -s "${file}" ]] || { printf 'cover-merge: empty profile %s\n' "${file}" >&2; exit 1; }
+            cp "${file}" "target/llvm-cov-target/${shard}-$(basename "${file}")"
+        done
+    done
+    ignore=(--ignore-filename-regex {{COV_IGNORE}})
+    cargo llvm-cov report --lcov --output-path "${full_lcov}"
+    just _cover-groups "${full_lcov}" cover-merge
+    cargo llvm-cov report --summary-only "${ignore[@]}"
+    just cover-lcov
+    cargo llvm-cov report --fail-under-lines {{COV_MIN}} "${ignore[@]}"
+
+# Native coverage on an acceptance host that executes every declared ISA
+# (AVX-512 and GFNI included): the same per-tier walk as the hosted `cover`,
+# a report of every file, and the GFNI, AVX-512, and dispatch figures through
+# `_cover-groups`, so a PR touching those files reports figures for exactly
+# what it changed. The figures are informational: `archmage 0.9.33` maps
+# `#[arcane]` kernel bodies into llvm-cov, so the ISA lists measure real
+# kernel lines; they stay out of the gate so the shared local and hosted scope
+# stays runnable and comparable on hosts without GFNI or AVX-512, while this
+# recipe executes both groups on one host. The dispatch totals score each
+# generic function by its best monomorphized instance.
+# The 95% gate covers the same shared scope as `cover-merge`.
+[group('cover')]
+cover-native:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export FGF_REQUIRE_TIER=v4x
+    just _cover-runs
+    report=target/coverage-native.lcov
+    cargo llvm-cov report --lcov --output-path "$report"
+    cargo llvm-cov report --summary-only
+    just _cover-groups "$report" cover-native
+    cargo llvm-cov report --ignore-filename-regex {{COV_IGNORE}} --fail-under-lines {{COV_MIN}}
 
 
 # Run one educational example, passing additional Cargo options through.
@@ -135,13 +334,93 @@ comparisons-check:
         cargo check --manifest-path "${manifest}" --all-targets
     done
 
-# Require an actual tier and positive direct-kernel execution evidence before
-# sweeping downgrade requests. Dedicated acceptance hosts supply their real tier.
+# Kernel registry identity, documents, and artifact. Generation runs the
+# static checks: every public `kernel::x86` function takes a mapped
+# capability token first, every
+# mapped token family has entries, and every token-first function under
+# `kernel::x86` is reachable through `internals` (or sits on the private
+# helper allowlist). CI runs this recipe, uploads the registry, and the
+# CI `isa-accept` job downloads and verifies the artifact instead of
+# regenerating it.
+KR_TARGET := 'x86_64-unknown-linux-gnu'
+KR_DIR := 'target/kernel-registry'
+
+# Behavioral Python tests, then generation from the pinned nightly's
+# all-features x86_64 rustdoc documents (one with --document-hidden-items,
+# one with --document-private-items), then the check that the coverage
+# map's discovered call sites equal the reviewed `benches/call_sites.json`.
+# Needs the pinned API_NIGHTLY.
 [group('gate')]
-isa-accept EXPECTED:
+kernel-registry-check:
+    API_NIGHTLY="{{API_NIGHTLY}}" API_FORMAT="{{API_FORMAT}}" python3 -m unittest -q api/test_kernel_registry.py
+    just _kernel-registry-generate
+    python3 benches/coverage_map.py --call-sites-only check
+
+# Rewrite the reviewed call-site table from the current sources. Review the
+# diff: every added row must resolve to its entry under rustc.
+[group('bench')]
+bench-call-sites-update:
+    just _kernel-registry-generate
+    python3 benches/coverage_map.py --call-sites-only update
+
+[private]
+_kernel-registry-generate:
     #!/usr/bin/env bash
     set -euo pipefail
+    rm -rf {{KR_DIR}}
+    mkdir -p {{KR_DIR}}
+    export RUSTDOCFLAGS="-Z unstable-options --document-hidden-items"
+    cargo +{{API_NIGHTLY}} rustdoc --lib --all-features --target {{KR_TARGET}} \
+        --target-dir {{KR_DIR}}/doc-public \
+        -- -Z unstable-options --output-format json --document-hidden-items
+    doc={{KR_DIR}}/doc-public/{{KR_TARGET}}/doc/fgf.json
+    [[ -f "$doc" ]] || { printf 'kernel-registry: public rustdoc JSON missing after the run\n' >&2; exit 1; }
+    mv "$doc" {{KR_DIR}}/public.json
+    export RUSTDOCFLAGS="-Z unstable-options --document-private-items"
+    cargo +{{API_NIGHTLY}} rustdoc --lib --all-features --target {{KR_TARGET}} \
+        --target-dir {{KR_DIR}}/doc-private \
+        -- -Z unstable-options --output-format json --document-private-items
+    doc={{KR_DIR}}/doc-private/{{KR_TARGET}}/doc/fgf.json
+    [[ -f "$doc" ]] || { printf 'kernel-registry: private rustdoc JSON missing after the run\n' >&2; exit 1; }
+    mv "$doc" {{KR_DIR}}/private.json
+    API_NIGHTLY="{{API_NIGHTLY}}" API_FORMAT="{{API_FORMAT}}" python3 api/kernel_registry.py generate \
+        --public-doc {{KR_DIR}}/public.json \
+        --private-doc {{KR_DIR}}/private.json \
+        --format {{API_FORMAT}} --channel {{API_NIGHTLY}} \
+        --target {{KR_TARGET}} --features all-features \
+        --out {{KR_DIR}}/registry.json
+
+# Require an actual tier and positive direct-kernel execution evidence before
+# sweeping downgrade requests. Dedicated acceptance hosts supply their real
+# tier. Every run — the initial request and each downgrade iteration — is
+# audited per entry against the kernel registry at `min(required floor,
+# resolved request ceiling)`, with markers above the ceiling rejected.
+# REGISTRY (as in CI) uses a downloaded artifact, which is verified against
+# the tested tree and never regenerated; without it the run regenerates the
+# registry first, so a native host always audits its own tree.
+[group('gate')]
+isa-accept EXPECTED REGISTRY="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{EXPECTED}}" in
+        v4x|v3_gfni_crypto|v3|v2|scalar) ;;
+        *) printf 'unsupported_acceptance_tier tier=%s\n' "{{EXPECTED}}" >&2; exit 2 ;;
+    esac
+    registry="{{REGISTRY}}"
+    if [[ -n "${registry}" ]]; then
+        [[ -f "${registry}" ]] || {
+            printf 'isa-accept: registry artifact %s is missing\n' "${registry}" >&2
+            exit 1
+        }
+        API_NIGHTLY="{{API_NIGHTLY}}" API_FORMAT="{{API_FORMAT}}" \
+            python3 api/kernel_registry.py check-identity "${registry}" --target {{KR_TARGET}}
+        echo "isa-accept: registry artifact identity verified"
+    else
+        just kernel-registry-check
+        registry={{KR_DIR}}/registry.json
+    fi
     export SIMD_BACKEND="{{EXPECTED}}"
+    export FGF_REQUIRE_TIER="{{EXPECTED}}"
     bin=$(cargo build --all-features --example backend_report --message-format=json-render-diagnostics | jq -rs '[.[] | select(.executable != null) | .executable] | last')
     reported=$("${bin}" "{{EXPECTED}}")
     printf '%s\n' "${reported}"
@@ -151,39 +430,27 @@ isa-accept EXPECTED:
             exit 1
         }
     done
+    audit() {
+        local resolved
+        resolved=$(sed -n 's/^actual=//p' <<<"${1}")
+        [[ -n "${resolved}" ]] || {
+            printf 'isa_accept_unresolved_backend report:\n%s\n' "${1}" >&2
+            exit 1
+        }
+        API_NIGHTLY="{{API_NIGHTLY}}" API_FORMAT="{{API_FORMAT}}" \
+            python3 api/kernel_registry.py audit "${registry}" \
+            --floor "{{EXPECTED}}" --actual "${resolved}" --log "${2}"
+    }
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     cargo test --all-features -- --nocapture 2>&1 | tee "$log"
-    case "{{EXPECTED}}" in
-        v4x) required=(v4x v3_gfni_crypto v3 v2) ;;
-        v3_gfni_crypto) required=(v3_gfni_crypto v3 v2) ;;
-        v3) required=(v3 v2) ;;
-        v2) required=(v2) ;;
-        scalar) required=() ;;
-        *) printf 'unsupported_acceptance_tier tier=%s\n' "{{EXPECTED}}" >&2; exit 2 ;;
-    esac
-    for tier in "${required[@]}"; do
-        grep -Fq "kernel_differential executing tier=${tier} " "$log" || {
-            printf 'isa_execution_missing expected=%s\n' "$tier" >&2
-            exit 1
-        }
-    done
-    if [[ "{{EXPECTED}}" == v4x ]]; then
-        grep -Fq 'executing kernel=avx512' "$log" || {
-            printf 'isa_execution_missing kernel=avx512\n' >&2
-            exit 1
-        }
-        for case in gf8_avx512_kernels_match_reference gf16_wide_kernels_match_reference prime_avx512_kernels_match_reference; do
-            grep -Fq "kernel_differential executing tier=v4x case=kernel::tests::x86::$case" "$log" || {
-                printf 'isa_execution_missing case=%s\n' "$case" >&2
-                exit 1
-            }
-        done
-    fi
+    audit "${reported}" "$log"
     for tier in {{TIERS}}; do
         printf 'ISA_REQUEST\t%s\n' "${tier}"
-        SIMD_BACKEND="${tier}" "${bin}"
-        SIMD_BACKEND="${tier}" cargo test --all-features -- --nocapture
+        iter_report=$(SIMD_BACKEND="${tier}" "${bin}")
+        printf '%s\n' "${iter_report}"
+        SIMD_BACKEND="${tier}" cargo test --all-features -- --nocapture 2>&1 | tee "$log"
+        audit "${iter_report}" "$log"
     done
 
 # Negative consumer snippets under `tests/compile_fail/`: each must fail to
@@ -372,6 +639,10 @@ package-api:
     )
     archives=("$scratch/source/target/package/"*.crate)
     [[ "${#archives[@]}" -eq 1 ]] || { printf 'package_archive_count count=%s\n' "${#archives[@]}" >&2; exit 1; }
+    if tar -tf "${archives[0]}" | grep -F '/benches/compare/'; then
+        echo "package-api: standalone comparison package leaked into the archive" >&2
+        exit 1
+    fi
     tar -xf "${archives[0]}" -C "$scratch/package"
     packaged=("$scratch/package"/*)
     cp -r api justfile crate.just "${packaged[0]}/"
@@ -380,6 +651,181 @@ package-api:
         just api
     )
     printf 'package-api: %s exposes the committed inventory\n' "$(basename "${archives[0]}")"
+
+# Paired measurement configuration for `bench-pair`. The runner overlays the
+# snapshot's bench target, manifests, toolchain, features, and flags onto
+# checkouts of both library revisions, so `PAIR_FEATURES` and `PAIR_ALIGN`
+# describe the measurement snapshot rather than the caller's tree. `PAIR_RUNS`
+# and `PAIR_DRIFT_CAP` are per-host values using exact public host labels
+# (resolved in precedence order from `--host-label` / `FGF_HOST_LABEL`,
+# `--host-map` / `FGF_HOST_MAP`, or untracked `bench-records/hosts.json`;
+# failing closed if unresolved), written 'host:value host:value'; a single
+# numeric value is accepted for a single-host campaign. Hosts without an entry
+# are refused by acceptance.
+# `PAIR_RUNS` is the native calibration recommendation; acceptance is still
+# gated by the host, tier, toolchain, and flag bindings.
+# The calibrated host, tier, toolchain, and flag bindings are checked against
+# the live host before any acceptance measurement; `PAIR_CALIBRATED_FLAGS` must
+# equal `PAIR_ALIGN` for the host it was calibrated on.
+PAIR_RUNS := 'golden-cove:16 willow-cove:16'
+# Start-control IQR drift caps use half the noninferiority margin
+# (PAIR_DELTA / 2) as a host-independent policy budget, not a guarantee about
+# decision bias. The calibration recommendation's cap remains diagnostic.
+PAIR_DRIFT_CAP := 'golden-cove:0.015 willow-cove:0.015'
+PAIR_ROUNDS := '1'
+PAIR_DELTA := '0.03'
+PAIR_GAMMA := '0.03'
+PAIR_FEATURES := 'simd512'
+PAIR_ALIGN := '-C llvm-args=-align-all-functions=6 -C llvm-args=-align-all-nofallthru-blocks=6'
+# Exact public host labels; no substring match. Tiers are per host, written
+# 'host1:t1,t2 host2:t3,t4' (for example
+# 'willow-cove:v4x,v3,scalar golden-cove:v3_gfni_crypto,v3,scalar').
+PAIR_CALIBRATED_HOSTS := 'golden-cove willow-cove'
+PAIR_CALIBRATED_TIERS := 'golden-cove:v3_gfni_crypto,v3,v2,scalar willow-cove:v4x,v3_gfni_crypto,v3,v2,scalar'
+PAIR_CALIBRATED_TOOLCHAIN := '1.98.1/48a229ceaefd4985c50990b14116b6d856af0985'
+PAIR_CALIBRATED_FLAGS := '-C llvm-args=-align-all-functions=6 -C llvm-args=-align-all-nofallthru-blocks=6'
+# Pinned to the calibrated measurement snapshot so `--layout-only` matches the
+# native `fgf-pair/7` calibration digest while live policy files
+# (`benches/unstable_cells.json`, `benches/calibrated_inventories/`) stay live.
+PAIR_SNAPSHOT := '433a0ed47d01da1cf40b947f0e5d5e14476ff0e6'
+# Calibration collects its own budget; PAIR_RUNS never caps it. Under
+# `fgf-pair/7` (`page-sparse/1`), run counts are multiples of 8; 16 runs cover
+# all 64 destination, source, and relative-phase cache lines twice.
+PAIR_CALIBRATION_RUNS := '16'
+# Recommended drift cap = observed maximum across calibration sessions times
+# this stated safety factor.
+PAIR_DRIFT_SAFETY_FACTOR := '1.25'
+# SMT sampling is fixed here: a window below 200 ms is too short to resolve
+# load, and a busy threshold above 0.05 admits a loaded sibling.
+PAIR_SMT_WINDOW := '0.2'
+PAIR_SMT_BUSY_THRESHOLD := '0.05'
+# Empty means taskset-only pinning. Setting this to e.g. '--idle 0' adds chrt.
+PAIR_CHRT := ''
+# Runs required when a signed unstable cell is also a superiority target;
+# uncalibrated until an owner sets it from native evidence.
+PAIR_UNSTABLE_TARGET_RUNS := 'uncalibrated'
+
+# Standalone processes are the repetition axis for descriptive snapshots.
+# This budget describes spread; it never supplies a paired acceptance bound.
+BASELINE_RUNS := '5'
+BASELINE_ROUNDS := '1'
+
+# Public scalar, storage, map, and bulk breadth, without a duplicated pair.
+[group('bench')]
+bench-baseline *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${FEC_GOLDEN_CORE:?set FEC_GOLDEN_CORE to an isolated core}"
+    exec python3 benches/bench_baseline.py \
+        --snapshot '{{PAIR_SNAPSHOT}}' \
+        --runs '{{BASELINE_RUNS}}' \
+        --rounds '{{BASELINE_ROUNDS}}' \
+        --features '{{PAIR_FEATURES}}' \
+        --rustflags '{{PAIR_ALIGN}}' \
+        --smt-window '{{PAIR_SMT_WINDOW}}' \
+        --smt-busy-threshold '{{PAIR_SMT_BUSY_THRESHOLD}}' \
+        --chrt '{{PAIR_CHRT}}' \
+        {{ARGS}}
+
+# Paired before/after measurement of the public operations bench. Calibration,
+# threshold, and layout-only campaigns are the same recipe with `--mode` and
+# their declaration arguments; further arguments pass through to the runner.
+# See `python3 benches/bench_pair.py --help` for the full surface.
+[group('bench')]
+bench-pair *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${FEC_GOLDEN_CORE:?set FEC_GOLDEN_CORE to an isolated core}"
+    exec python3 benches/bench_pair.py \
+        --snapshot '{{PAIR_SNAPSHOT}}' \
+        --route-toolchain '{{API_NIGHTLY}}' \
+        --runs '{{PAIR_RUNS}}' \
+        --drift-cap '{{PAIR_DRIFT_CAP}}' \
+        --rounds '{{PAIR_ROUNDS}}' \
+        --delta '{{PAIR_DELTA}}' \
+        --gamma '{{PAIR_GAMMA}}' \
+        --features '{{PAIR_FEATURES}}' \
+        --rustflags '{{PAIR_ALIGN}}' \
+        --calibrated-hosts '{{PAIR_CALIBRATED_HOSTS}}' \
+        --calibrated-tiers '{{PAIR_CALIBRATED_TIERS}}' \
+        --calibrated-toolchain '{{PAIR_CALIBRATED_TOOLCHAIN}}' \
+        --calibrated-flags '{{PAIR_CALIBRATED_FLAGS}}' \
+        --calibration-runs '{{PAIR_CALIBRATION_RUNS}}' \
+        --drift-safety-factor '{{PAIR_DRIFT_SAFETY_FACTOR}}' \
+        --smt-window '{{PAIR_SMT_WINDOW}}' \
+        --smt-busy-threshold '{{PAIR_SMT_BUSY_THRESHOLD}}' \
+        --chrt '{{PAIR_CHRT}}' \
+        --unstable-target-runs '{{PAIR_UNSTABLE_TARGET_RUNS}}' \
+        --policy-json '{"runs":"{{PAIR_RUNS}}","drift_cap":"{{PAIR_DRIFT_CAP}}","rounds":"{{PAIR_ROUNDS}}","delta":"{{PAIR_DELTA}}","gamma":"{{PAIR_GAMMA}}","calibrated_hosts":"{{PAIR_CALIBRATED_HOSTS}}","calibrated_tiers":"{{PAIR_CALIBRATED_TIERS}}","calibrated_toolchain":"{{PAIR_CALIBRATED_TOOLCHAIN}}","calibrated_flags":"{{PAIR_CALIBRATED_FLAGS}}","smt_window":"{{PAIR_SMT_WINDOW}}","smt_busy_threshold":"{{PAIR_SMT_BUSY_THRESHOLD}}","chrt":"{{PAIR_CHRT}}","unstable_target_runs":"{{PAIR_UNSTABLE_TARGET_RUNS}}"}' \
+        {{ARGS}}
+
+# Test and regenerate the threshold inventory and its source positions.
+# Uses the versioned in-tree `benches/threshold_scan.py` writing into
+# `target/threshold-inventory/` by default; setting `FGF_THRESHOLD_INVENTORY`
+# targets an explicit path (honoring an adjacent `scan.py`/`test_scan.py` if
+# present).
+[group('bench')]
+bench-threshold-scan:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    inventory="${FGF_THRESHOLD_INVENTORY:-target/threshold-inventory/inventory.json}"
+    scan_dir="$(dirname "${inventory}")"
+    mkdir -p "${scan_dir}"
+    if [[ -n "${FGF_THRESHOLD_INVENTORY:-}" && -f "${scan_dir}/scan.py" ]]; then
+        [[ -f "${scan_dir}/test_scan.py" ]] || {
+            printf 'bench-threshold-scan: test_scan.py is missing beside %s\n' "${scan_dir}/scan.py" >&2
+            exit 2
+        }
+        python3 -m unittest discover -s "${scan_dir}" -p 'test_scan.py'
+        scanner="${scan_dir}/scan.py"
+    else
+        python3 -m unittest discover -s benches -p 'test_threshold_scan.py'
+        scanner="benches/threshold_scan.py"
+    fi
+    exec python3 "${scanner}" --root . --out "${inventory}" \
+        --md "${scan_dir}/inventory.md" --positions "${scan_dir}/positions.json"
+
+# Observe per-row compiler-mapped kernel functions without timing.
+[group('bench')]
+bench-route-probe TIER *ARGS:
+    python3 benches/route_probe.py --tier {{TIER}} --toolchain {{API_NIGHTLY}} {{ARGS}}
+
+# Instrumented coverage map of the public operations bench at one tier. The
+# bench is rebuilt on the pinned nightly with branch coverage, `--check` runs
+# once per cell with its own profile, and the merged map relates every
+# kernel-registry entry and threshold branch to the cells that reached it.
+# By default, the threshold inventory is generated with the versioned in-tree
+# `benches/threshold_scan.py` into `target/threshold-inventory/inventory.json`;
+# setting `FGF_THRESHOLD_INVENTORY` selects an explicit pre-generated inventory.
+# The kernel registry and private rustdoc document are regenerated from this
+# tree in the same run, then the call sites are checked against the reviewed
+# `benches/call_sites.json`.
+[group('bench')]
+bench-coverage-map TIER *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "${FGF_THRESHOLD_INVENTORY:-}" ]]; then
+        inventory="${FGF_THRESHOLD_INVENTORY}"
+        scan_dir="$(dirname "${inventory}")"
+        if [[ -f "${scan_dir}/scan.py" ]]; then
+            scanner="${scan_dir}/scan.py"
+        else
+            scanner="benches/threshold_scan.py"
+        fi
+    else
+        inventory="target/threshold-inventory/inventory.json"
+        scanner="benches/threshold_scan.py"
+        mkdir -p "$(dirname "${inventory}")"
+        python3 "${scanner}" --root . --out "${inventory}" \
+            --positions "$(dirname "${inventory}")/positions.json"
+    fi
+    just kernel-registry-check
+    exec python3 benches/coverage_map.py \
+        --tier {{TIER}} \
+        --inventory "${inventory}" \
+        --scan "${scanner}" \
+        --toolchain {{API_NIGHTLY}} \
+        {{ARGS}}
 
 # Build a portable benchmark artifact for interleaved remote comparisons.
 [group('bench')]
@@ -391,6 +837,21 @@ bench-build NAME:
         jq -ers --arg name "{{NAME}}" \
             '[.[] | select(.reason == "compiler-artifact" and .target.name == $name and .target.kind == ["bench"] and .executable != null)] | if length == 1 then .[0].executable else error("expected one benchmark executable") end' \
             >"target/fgf-bench/{{NAME}}.path"
+
+# Narrow verification of placement distributions and paired rule consumers.
+[group('bench')]
+bench-placement-check:
+    python3 -m unittest discover -s benches -p 'test_placement.py'
+    python3 -m unittest discover -s benches -p 'test_bench_pair.py'
+    python3 -m unittest discover -s benches -p 'test_publish.py'
+
+# Build the operation harness with the measurement snapshot's pinned compiler.
+[group('bench')]
+bench-placement-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tc='{{PAIR_CALIBRATED_TOOLCHAIN}}'
+    RUSTFLAGS='{{PAIR_ALIGN}}' RUSTUP_TOOLCHAIN="${tc%%/*}" just bench-build operations
 
 # Miri over the dispatched GFNI paths: the owned-unsafe residue that the
 # scalar configuration does not compile. Runtime detection reports nothing
@@ -413,12 +874,13 @@ unsafe-check-gfni:
         cargo +nightly miri test ${args}
     done <<< "{{MIRI_GFNI}}"
 
-# `cargo miri test` argument sets for `unsafe-check-gfni`, one per line. The
-# CI `miri-gfni` job mirrors this list; keep the two in sync.
+# `cargo miri test` argument sets for `unsafe-check-gfni`, one per line. CI's
+# `miri-gfni` job invokes that recipe, so this variable is the single source
+# of the list.
 MIRI_GFNI := '''--test ops gf8_matrix_scattered_matches_contiguous -- --exact
 --test ops gf16_mul_into_matrix_overwrites -- --exact
 --features internals --test internals proven_gf8_mul_kernels_match_scalar -- --exact
---features internals --test internals proven_gf8_rs_gfni_kernels_match_scalar -- --exact
+--features internals --test internals proven_gf8_rs_kernels_gfni_match_scalar -- --exact
 --features internals --test internals proven_gf8_scatter_gather_match_scalar -- --exact
 --features internals --test internals proven_gf8_matrix_kernels_match_scalar -- --exact
 --features internals --test internals proven_gf8_matrix_scattered_matches_scalar -- --exact
@@ -475,7 +937,7 @@ bench-comp FAMILY *ARGS:
             echo "-- round ${run} unit ${unit}"
             case "${unit}" in
                 self)
-                    just bench kernels --{{FAMILY}}
+                    just bench operations --time --rounds 1 --family "{{FAMILY}}"
                     if [[ "{{FAMILY}}" == gf ]]; then
                         just bench compare
                     fi
@@ -509,7 +971,7 @@ gf16-check *ARGS: gf16-build
 benchmark-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    python3 -m unittest discover -s benches -p 'test_surfaces.py'
+    python3 -m unittest discover -s benches -p 'test_*.py'
     bin=$(cargo build --profile test --all-features --bench surfaces --message-format=json-render-diagnostics | jq -rs '[.[] | select(.executable != null) | .executable] | last')
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
@@ -529,6 +991,11 @@ benchmark-api-json:
 benchmark-check-native: gf16-build
     benches/compare/gf16/target/release/fgf-gf16-bench --presentations --check
     just gf16-check
+
+# Render the committed measurement record, or verify it without writing.
+[group('bench')]
+bench-publish *ARGS:
+    python3 benches/publish.py {{ARGS}}
 
 # Documentation in the published default-feature configuration, the one
 # docs.rs builds.
@@ -561,6 +1028,7 @@ release-accept:
     just benchmark-check-native
     just package-check
     just api
+    just kernel-registry-check
     just package-api
     just api-semver-release
 

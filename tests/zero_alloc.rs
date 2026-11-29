@@ -19,6 +19,46 @@ type FanPaar8Row = fgf::FiniteField<2, 8, fgf::extension::Extension<fgf::binary:
 type ResiduePrime = FiniteField<1_000_000_007, 1, Residue>;
 type ResidueTwo = FiniteField<2, 1, Residue>;
 
+#[test]
+fn packed_queries_and_canonicalization_do_not_allocate() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let mut aliases = [0xff, 0xff, 0xff, 0x7f].repeat(16);
+    let zero = [0; 64];
+    let mut quad_aliases = [0xff, 0xff, 0xff, 0x7f].repeat(32);
+    let quad_zero = [0; 128];
+    let mut goldilocks_aliases = [0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff].repeat(8);
+    let goldilocks_zero = [0; 64];
+
+    // Resolve each field's dispatch and the process-wide backend selection
+    // before counting; the first call initializes them.
+    assert!(ops::is_zero::<Mersenne31>(&[]));
+    assert!(ops::is_zero::<QuadMersenne31>(&[]));
+    assert!(ops::is_zero::<Goldilocks>(&[]));
+
+    let allocations = count_allocations(|| {
+        assert!(ops::is_zero::<Mersenne31>(&aliases));
+        assert!(ops::is_equal::<Mersenne31>(&aliases, &zero));
+        ops::canonicalize_assign::<Mersenne31>(&mut aliases);
+
+        assert!(ops::is_zero::<QuadMersenne31>(&quad_aliases));
+        assert!(ops::is_equal::<QuadMersenne31>(&quad_aliases, &quad_zero));
+        ops::canonicalize_assign::<QuadMersenne31>(&mut quad_aliases);
+
+        assert!(ops::is_zero::<Goldilocks>(&goldilocks_aliases));
+        assert!(ops::is_equal::<Goldilocks>(
+            &goldilocks_aliases,
+            &goldilocks_zero
+        ));
+        ops::canonicalize_assign::<Goldilocks>(&mut goldilocks_aliases);
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(aliases, zero);
+    assert_eq!(quad_aliases, quad_zero);
+    assert_eq!(goldilocks_aliases, goldilocks_zero);
+}
+
 /// A custom degree-32 extension over GF(2^16): `t^2 + t + 0x2001`, distinct
 /// from every pinned presentation.
 #[derive(Clone, Copy)]
@@ -917,4 +957,130 @@ fn inv_div_rows_steady_state_allocate_nothing() {
         ops::inv_assign::<ResiduePrime>(&mut dst);
     });
     assert_eq!(allocations, 0, "batch reciprocal/division rows allocated");
+}
+
+/// The fused Fan-Paar byte multi-row routes keep the whole checked surface
+/// allocation-free: the dispatch resolves each coefficient against the
+/// static scale bank on access.
+#[test]
+fn fan_paar8_multi_row_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    let coeff = Elem::<FanPaar8Row>::from_raw(0x8d);
+    let row_len = 128;
+    let nrows = 8;
+    let src = noise(row_len, 0x7a1);
+    let sources = [
+        noise(row_len, 0x7a2),
+        noise(row_len, 0x7a3),
+        noise(row_len, 0x7a4),
+        noise(row_len, 0x7a5),
+    ];
+    let refs: [&[u8]; 4] = [&sources[0], &sources[1], &sources[2], &sources[3]];
+    let coeffs = [coeff; 8];
+    let ones = [Elem::<FanPaar8Row>::ONE; 8];
+    let gather_coeffs = [coeff; 4];
+    let mut scatter_rows = noise(nrows * row_len, 0x7a6);
+    let mut matrix_rows = noise(nrows * row_len, 0x7a7);
+    let mut gather_dst = noise(row_len, 0x7a8);
+    let terms = [(&coeffs[..], &src[..]), (&ones[..], refs[0])];
+
+    // Warm every fused route before counting.
+    ops::mul_add_scatter::<FanPaar8Row>(&mut scatter_rows, row_len, &coeffs, &src);
+    ops::mul_add_gather::<FanPaar8Row>(&mut gather_dst, &gather_coeffs, &refs);
+    ops::mul_add_matrix::<FanPaar8Row>(&mut matrix_rows, row_len, nrows, &terms);
+
+    let allocations = count_allocations(|| {
+        ops::mul_add_scatter::<FanPaar8Row>(&mut scatter_rows, row_len, &coeffs, &src);
+        ops::mul_add_gather::<FanPaar8Row>(&mut gather_dst, &gather_coeffs, &refs);
+        ops::mul_add_matrix::<FanPaar8Row>(&mut matrix_rows, row_len, nrows, &terms);
+    });
+    assert_eq!(
+        allocations, 0,
+        "Fan-Paar byte multi-row operations allocated"
+    );
+}
+
+/// The prepared Fan-Paar byte adapters keep the whole checked surface
+/// allocation-free: `CoeffVec` and `CoeffMatrix` are built outside the
+/// counted window, and the `_with` operations resolve each coefficient
+/// against the static scale bank on access.
+#[test]
+fn fan_paar8_prepared_multi_row_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    let coeff = Elem::<FanPaar8Row>::from_raw(0x8d);
+    let row_len = 128;
+    let nrows = 8;
+    let src = noise(row_len, 0x7b1);
+    let sources = [
+        noise(row_len, 0x7b2),
+        noise(row_len, 0x7b3),
+        noise(row_len, 0x7b4),
+    ];
+    let refs: [&[u8]; 3] = [&sources[0], &sources[1], &sources[2]];
+    let coeffs = [coeff; 8];
+    // Prepared forms: built once, outside the counted window. The gather
+    // pairs one coefficient per source, so it gets its own vector.
+    let gather_coeffs = [coeff; 3];
+    let gather_vector = ops::CoeffVec::<FanPaar8Row>::new(&gather_coeffs);
+    let vector = ops::CoeffVec::<FanPaar8Row>::new(&coeffs);
+    let flat: Vec<Elem<FanPaar8Row>> = (0..refs.len())
+        .flat_map(|_| coeffs.iter().copied())
+        .collect();
+    let matrix = ops::CoeffMatrix::<FanPaar8Row>::from_source_major(refs.len(), nrows, &flat);
+    let mut scatter_rows = noise(nrows * row_len, 0x7b5);
+    let mut matrix_rows = noise(nrows * row_len, 0x7b6);
+    let mut gather_dst = noise(row_len, 0x7b7);
+
+    // Warm every prepared route before counting.
+    ops::mul_add_scatter_with::<FanPaar8Row>(&mut scatter_rows, row_len, vector.as_ref(), &src);
+    ops::mul_add_gather_with::<FanPaar8Row>(&mut gather_dst, gather_vector.as_ref(), &refs);
+    ops::mul_add_matrix_with::<FanPaar8Row>(&mut matrix_rows, row_len, &matrix, &refs);
+
+    let allocations = count_allocations(|| {
+        ops::mul_add_scatter_with::<FanPaar8Row>(&mut scatter_rows, row_len, vector.as_ref(), &src);
+        ops::mul_add_gather_with::<FanPaar8Row>(&mut gather_dst, gather_vector.as_ref(), &refs);
+        ops::mul_add_matrix_with::<FanPaar8Row>(&mut matrix_rows, row_len, &matrix, &refs);
+    });
+    assert_eq!(
+        allocations, 0,
+        "Fan-Paar byte prepared multi-row operations allocated"
+    );
+}
+
+/// The flat polynomial rows outside degree eight run portable bodies whose
+/// steady state allocates nothing, including the masked padded lanes of
+/// degrees twelve and thirteen.
+#[test]
+fn flat_polynomial_rows_steady_state_allocate_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    type F12 = FiniteField<2, 12, Polynomial<0x1009>>;
+    type F13 = FiniteField<2, 13, Polynomial<0x201B>>;
+    let src = noise(1024, 0xf40);
+    let mut dst = noise(1024, 0xf41);
+    let mut dirty = noise(1024, 0xf42);
+    let coeff12 = Elem::<F12>::from_index(0x9AB).expect("index below the order");
+    let coeff13 = Elem::<F13>::from_index(0x1A5B).expect("index below the order");
+
+    // Warm dispatch and the coefficient path before counting.
+    ops::mul_add::<F12>(&mut dst, coeff12, &src);
+    ops::mul_add::<F13>(&mut dst, coeff13, &src);
+    assert!(!ops::is_zero::<F12>(&dirty));
+    ops::canonicalize_assign::<F12>(&mut dirty);
+
+    let allocations = count_allocations(|| {
+        ops::mul_add::<F12>(&mut dst, coeff12, &src);
+        ops::mul_add::<F13>(&mut dst, coeff13, &src);
+        let _ = ops::is_zero::<F12>(&dst);
+        let _ = ops::is_equal::<F12>(&dst, &src);
+        ops::canonicalize_assign::<F13>(&mut dirty);
+    });
+    assert_eq!(allocations, 0, "flat polynomial rows allocated");
 }

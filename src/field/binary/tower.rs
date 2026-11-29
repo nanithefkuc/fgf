@@ -27,21 +27,14 @@ const fn fp_low_mask(bits: u32) -> u64 {
     }
 }
 
-/// Multiplies by the top-level indeterminate of a `bits`-wide level.
-///
-/// # Panics
-///
-/// Panics unless `bits` is a power of two no greater than 64.
-#[must_use]
-pub const fn fp_mul_alpha(value: u64, bits: u32) -> u64 {
+const fn fan_paar_alpha_rec(value: u64, bits: u32) -> u64 {
     if bits == 1 {
         return value & 1;
     }
     let half = bits / 2;
-    let mask = fp_low_mask(half);
-    let a0 = value & mask;
+    let a0 = value & fp_low_mask(half);
     let a1 = value >> half;
-    a1 | ((a0 ^ fp_mul_alpha(a1, half)) << half)
+    a1 | ((a0 ^ fan_paar_alpha_rec(a1, half)) << half)
 }
 
 /// Table-free recursive multiplication: the Karatsuba path for every
@@ -60,20 +53,45 @@ const fn fp_multiply_rec(lhs: u64, rhs: u64, bits: u32) -> u64 {
     let z0 = fp_multiply_rec(a0, b0, half);
     let z2 = fp_multiply_rec(a1, b1, half);
     let z1 = fp_multiply_rec(a0 ^ a1, b0 ^ b1, half) ^ z0 ^ z2;
-    (z0 ^ z2) | ((z1 ^ fp_mul_alpha(z2, half)) << half)
+    (z0 ^ z2) | ((z1 ^ fan_paar_alpha_rec(z2, half)) << half)
 }
 
-const fn fp_build_exp8() -> [u8; 255] {
-    let mut table = [0u8; 255];
+/// Multiplies by the top-level indeterminate of a Fan-Paar level.
+///
+/// # Panics
+/// Panics unless `bits` is a power of two no greater than 64.
+#[must_use]
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub const fn fp_mul_alpha(value: u64, bits: u32) -> u64 {
+    match bits {
+        1 | 2 | 4 => fan_paar_alpha_rec(value, bits),
+        8 => fanpaar8_alpha(value as u8) as u64,
+        16 => fanpaar16_alpha(value as u16) as u64,
+        32 => fanpaar32_alpha(value as u32) as u64,
+        64 => fanpaar64_alpha(value),
+        _ => panic!("invalid Fan-Paar degree"),
+    }
+}
+
+// Log sums for nonzero operands fit the repeated exponent period. The
+// sentinel for zero instead sends either operand's product to the zero tail.
+const FP_LOG_ZERO: u16 = 2 * 255;
+const FP_EXP_LEN: usize = 2 * FP_LOG_ZERO as usize + 1;
+
+#[allow(clippy::cast_possible_truncation)]
+const fn fp_build_exp8() -> [u8; FP_EXP_LEN] {
+    let mut table = [0u8; FP_EXP_LEN];
     let mut value = 1u8;
     let mut i = 0;
-    while i < table.len() {
+    while i < 255 {
+        // A repeated period lets a sum of logs index the table directly.
         table[i] = value;
+        table[i + 255] = value;
         // Widening a byte into the tower word is exact.
         #[allow(clippy::cast_lossless)]
         let next = fp_multiply_rec(value as u64, 0x2d, 8);
         // The byte tower closes over one byte.
-        #[allow(clippy::cast_possible_truncation)]
         let narrowed = next as u8;
         value = narrowed;
         i += 1;
@@ -81,82 +99,78 @@ const fn fp_build_exp8() -> [u8; 255] {
     table
 }
 
-const FP_EXP8: [u8; 255] = fp_build_exp8();
+// Static storage keeps byte lookups from materializing whole arrays in
+// unoptimized builds, including coverage runs.
+static FP_EXP8: [u8; FP_EXP_LEN] = fp_build_exp8();
 
 #[allow(clippy::cast_possible_truncation)]
-const fn fp_build_log8() -> [u8; 256] {
-    let mut table = [0u8; 256];
+const fn fp_build_log8() -> [u16; 256] {
+    let mut table = [FP_LOG_ZERO; 256];
     let mut i = 0;
-    while i < FP_EXP8.len() {
-        table[FP_EXP8[i] as usize] = i as u8;
+    while i < 255 {
+        table[FP_EXP8[i] as usize] = i as u16;
         i += 1;
     }
     table
 }
 
-const FP_LOG8: [u8; 256] = fp_build_log8();
+static FP_LOG8: [u16; 256] = fp_build_log8();
 
-/// Recursive Fan-Paar multiplication with a log-table byte base.
-///
-/// The independent schoolbook recurrence for the whole Wiedemann tower:
-/// the kernel table banks and the descriptor interpreter are both checked
-/// against it, and the pinned Fan-Paar descriptions select it as their
-/// `const` arithmetic strategy.
+/// Multiplies two Fan-Paar coordinate words.
 ///
 /// # Panics
-///
 /// Panics unless `bits` is a power of two no greater than 64.
 #[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
 pub const fn fp_multiply(lhs: u64, rhs: u64, bits: u32) -> u64 {
-    if bits == 8 {
-        if lhs == 0 || rhs == 0 {
-            return 0;
-        }
-        // Byte-field table indices; the operands are validated bytes here.
-        #[allow(clippy::cast_possible_truncation)]
-        let log = FP_LOG8[lhs as usize] as usize + FP_LOG8[rhs as usize] as usize;
-        return FP_EXP8[log % 255] as u64;
+    match bits {
+        1 | 2 | 4 => fp_multiply_rec(lhs, rhs, bits),
+        8 => fanpaar8_mul(lhs as u8, rhs as u8) as u64,
+        16 => fanpaar16_mul(lhs as u16, rhs as u16) as u64,
+        32 => fanpaar32_mul(lhs as u32, rhs as u32) as u64,
+        64 => fanpaar64_mul(lhs, rhs),
+        _ => panic!("invalid Fan-Paar degree"),
     }
-    fp_multiply_rec(lhs, rhs, bits)
 }
 
-/// Recursive squaring through the linear recurrence.
+/// Squares a Fan-Paar coordinate word.
 ///
 /// # Panics
-///
 /// Panics unless `bits` is a power of two no greater than 64.
 #[must_use]
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
 pub const fn fp_square(value: u64, bits: u32) -> u64 {
-    if bits == 1 {
-        return value & 1;
+    match bits {
+        1 => value & 1,
+        2 => fanpaar2_square(value as u8) as u64,
+        4 => fanpaar4_square(value as u8) as u64,
+        8 => fanpaar8_square(value as u8) as u64,
+        16 => fanpaar16_square(value as u16) as u64,
+        32 => fanpaar32_square(value as u32) as u64,
+        64 => fanpaar64_square(value),
+        _ => panic!("invalid Fan-Paar degree"),
     }
-    let half = bits / 2;
-    let mask = fp_low_mask(half);
-    let a0 = value & mask;
-    let a1 = value >> half;
-    let z0 = fp_square(a0, half);
-    let z2 = fp_square(a1, half);
-    (z0 ^ z2) | (fp_mul_alpha(z2, half) << half)
 }
 
-/// Recursive conjugate-and-norm inversion, with `inv(0) = 0`.
+/// Inverts a Fan-Paar coordinate word, with `inv(0) = 0`.
 ///
 /// # Panics
-///
 /// Panics unless `bits` is a power of two no greater than 64.
 #[must_use]
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
 pub const fn fp_invert(value: u64, bits: u32) -> u64 {
-    if bits == 1 {
-        return value & 1;
+    match bits {
+        1 => value & 1,
+        2 => fanpaar2_inv(value as u8) as u64,
+        4 => fanpaar4_inv(value as u8) as u64,
+        8 => fanpaar8_inv(value as u8) as u64,
+        16 => fanpaar16_inv(value as u16) as u64,
+        32 => fanpaar32_inv(value as u32) as u64,
+        64 => fanpaar64_inv(value),
+        _ => panic!("invalid Fan-Paar degree"),
     }
-    let half = bits / 2;
-    let mask = fp_low_mask(half);
-    let a0 = value & mask;
-    let a1 = value >> half;
-    let a0z1 = a0 ^ fp_mul_alpha(a1, half);
-    let norm = fp_multiply(a0, a0z1, half) ^ fp_square(a1, half);
-    let norm_inv = fp_invert(norm, half);
-    fp_multiply(norm_inv, a0z1, half) | (fp_multiply(norm_inv, a1, half) << half)
 }
 
 // ---------------------------------------------------------------------------
@@ -285,10 +299,15 @@ pub(crate) const RIJNDAEL32_DESC: &BinaryDescription =
     <Rijndael32Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
 pub(crate) const RIJNDAEL64_DESC: &BinaryDescription =
     <Rijndael64Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
+// Test-only once the small Fan-Paar levels run their fixed-width tables:
+// the differential suites read the interpreter bodies as their oracle.
+#[cfg(test)]
 pub(crate) const FANPAAR2_DESC: &BinaryDescription =
     <FanPaar2Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
+#[cfg(test)]
 pub(crate) const FANPAAR4_DESC: &BinaryDescription =
     <FanPaar4Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
+#[cfg(test)]
 pub(crate) const FANPAAR8_DESC: &BinaryDescription =
     <FanPaar8Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION;
 
@@ -316,6 +335,12 @@ const fn aes_inv(a: u8) -> u8 {
         .to_raw()
 }
 
+const fn aes_sqrt(a: u8) -> u8 {
+    Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
+        .sqrt()
+        .to_raw()
+}
+
 // Splitting the raw word into halves: the truncation IS the operation.
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_mul(a: u16, b: u16) -> u16 {
@@ -336,6 +361,18 @@ pub(crate) const fn rijndael16_square(a: u16) -> u16 {
     let x12 = aes_square(x1);
     let lo = x02 ^ aes_mul(0x20, x12);
     (lo as u16) | ((x12 as u16) << 8)
+}
+
+// The square root inverts `(a, b) -> (a^2 + c0*b^2, b^2)`: the high
+// component is a base square root, and the low one is a base square root of
+// `u ^ c0*v` with `v` the high component's square.
+// Splitting the raw word into halves: the truncation IS the operation.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn rijndael16_sqrt(a: u16) -> u16 {
+    let (u, v) = (a as u8, (a >> 8) as u8);
+    let hi = aes_sqrt(v);
+    let lo = aes_sqrt(u ^ aes_mul(0x20, v));
+    (lo as u16) | ((hi as u16) << 8)
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
@@ -385,6 +422,15 @@ pub(crate) const fn rijndael32_square(a: u32) -> u32 {
 
 // Splitting the raw word into halves: the truncation IS the operation.
 #[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn rijndael32_sqrt(a: u32) -> u32 {
+    let (u, v) = (a as u16, (a >> 16) as u16);
+    let hi = rijndael16_sqrt(v);
+    let lo = rijndael16_sqrt(u ^ rijndael16_mul(0x2000, v));
+    (lo as u32) | ((hi as u32) << 16)
+}
+
+// Splitting the raw word into halves: the truncation IS the operation.
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael32_inv(a: u32) -> u32 {
     if a == 0 {
         return 0;
@@ -426,6 +472,15 @@ pub(crate) const fn rijndael64_square(a: u64) -> u64 {
 
 // Splitting the raw word into halves: the truncation IS the operation.
 #[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn rijndael64_sqrt(a: u64) -> u64 {
+    let (u, v) = (a as u32, (a >> 32) as u32);
+    let hi = rijndael32_sqrt(v);
+    let lo = rijndael32_sqrt(u ^ rijndael32_mul(0x2000_0000, v));
+    (lo as u64) | ((hi as u64) << 32)
+}
+
+// Splitting the raw word into halves: the truncation IS the operation.
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael64_inv(a: u64) -> u64 {
     if a == 0 {
         return 0;
@@ -443,51 +498,365 @@ pub(crate) const fn rijndael64_inv(a: u64) -> u64 {
 // ---------------------------------------------------------------------------
 // Fan-Paar bodies at each instance's raw width.
 //
-// The wide rows run the Wiedemann recurrence; GF(2^2) through GF(2^8) run
-// the descriptor interpreter over their own description. Every word holds
-// at most the row's coordinate bits, so the narrowing casts drop only zero
-// bits.
+// The fixed-width quadratic steps call their direct subfield. The byte
+// leaf uses tables generated from the same coordinate convention.
 
-macro_rules! fan_paar_bodies {
-    ($raw:ty, $mul:ident, $square:ident, $inv:ident, recurrence: $bits:literal) => {
+#[allow(clippy::cast_possible_truncation)]
+static FP_ALPHA8: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = fan_paar_alpha_rec(i as u64, 8) as u8;
+        i += 1;
+    }
+    table
+};
+
+#[allow(clippy::cast_possible_truncation)]
+static FP_SQUARE8: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = fp_multiply_rec(i as u64, i as u64, 8) as u8;
+        i += 1;
+    }
+    table
+};
+
+static FP_INVERSE8: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 1;
+    while i < 256 {
+        table[i] = FP_EXP8[255 - FP_LOG8[i] as usize];
+        i += 1;
+    }
+    table
+};
+
+#[inline]
+const fn fanpaar8_alpha(value: u8) -> u8 {
+    FP_ALPHA8[value as usize]
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar8_mul(lhs: u8, rhs: u8) -> u8 {
+    let log = (FP_LOG8[lhs as usize] as usize).wrapping_add(FP_LOG8[rhs as usize] as usize);
+    FP_EXP8[log]
+}
+
+#[inline]
+const fn fanpaar8_square(value: u8) -> u8 {
+    FP_SQUARE8[value as usize]
+}
+
+#[inline]
+pub(crate) const fn fanpaar8_inv(value: u8) -> u8 {
+    FP_INVERSE8[value as usize]
+}
+
+macro_rules! fan_paar_level {
+    ($raw:ty, $base:ty, $alpha:ident, $mul:ident, $square:ident, $inv:ident,
+     $base_alpha:ident, $base_mul:ident, $base_square:ident, $base_inv:ident) => {
+        #[inline]
+        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+        const fn $alpha(value: $raw) -> $raw {
+            let hi = (value >> <$base>::BITS) as $base;
+            (hi as $raw) | (((value as $base ^ $base_alpha(hi)) as $raw) << <$base>::BITS)
+        }
+
+        #[inline]
         #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
         pub(crate) const fn $mul(a: $raw, b: $raw) -> $raw {
-            fp_multiply(a as u64, b as u64, $bits) as $raw
+            let (a0, a1) = (a as $base, (a >> <$base>::BITS) as $base);
+            let (b0, b1) = (b as $base, (b >> <$base>::BITS) as $base);
+            let ac = $base_mul(a0, b0);
+            let bd = $base_mul(a1, b1);
+            let lo = ac ^ bd;
+            let hi = $base_mul(a0 ^ a1, b0 ^ b1) ^ lo ^ $base_alpha(bd);
+            (lo as $raw) | ((hi as $raw) << <$base>::BITS)
         }
 
+        #[inline]
         #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-        pub(crate) const fn $square(a: $raw) -> $raw {
-            fp_square(a as u64, $bits) as $raw
+        const fn $square(value: $raw) -> $raw {
+            let a = $base_square(value as $base);
+            let b = $base_square((value >> <$base>::BITS) as $base);
+            ((a ^ b) as $raw) | (($base_alpha(b) as $raw) << <$base>::BITS)
         }
 
+        #[inline]
         #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-        pub(crate) const fn $inv(a: $raw) -> $raw {
-            fp_invert(a as u64, $bits) as $raw
-        }
-    };
-    ($mul:ident, $square:ident, $inv:ident, description: $description:ident) => {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-        pub(crate) const fn $mul(a: u8, b: u8) -> u8 {
-            $description.mul(a as u64, b as u64) as u8
-        }
-
-        pub(crate) const fn $square(a: u8) -> u8 {
-            $mul(a, a)
-        }
-
-        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-        pub(crate) const fn $inv(a: u8) -> u8 {
-            $description.inv(a as u64) as u8
+        pub(crate) const fn $inv(value: $raw) -> $raw {
+            let (a, b) = (value as $base, (value >> <$base>::BITS) as $base);
+            let conjugate = a ^ $base_alpha(b);
+            let norm_inv = $base_inv($base_mul(a, conjugate) ^ $base_square(b));
+            ($base_mul(norm_inv, conjugate) as $raw)
+                | (($base_mul(norm_inv, b) as $raw) << <$base>::BITS)
         }
     };
 }
 
-fan_paar_bodies!(fanpaar2_mul, fanpaar2_square, fanpaar2_inv, description: FANPAAR2_DESC);
-fan_paar_bodies!(fanpaar4_mul, fanpaar4_square, fanpaar4_inv, description: FANPAAR4_DESC);
-fan_paar_bodies!(fanpaar8_mul, fanpaar8_square, fanpaar8_inv, description: FANPAAR8_DESC);
-fan_paar_bodies!(u16, fanpaar16_mul, fanpaar16_square, fanpaar16_inv, recurrence: 16);
-fan_paar_bodies!(u32, fanpaar32_mul, fanpaar32_square, fanpaar32_inv, recurrence: 32);
-fan_paar_bodies!(u64, fanpaar64_mul, fanpaar64_square, fanpaar64_inv, recurrence: 64);
+fan_paar_level!(
+    u16,
+    u8,
+    fanpaar16_alpha,
+    fanpaar16_mul,
+    fanpaar16_square,
+    fanpaar16_inv,
+    fanpaar8_alpha,
+    fanpaar8_mul,
+    fanpaar8_square,
+    fanpaar8_inv
+);
+fan_paar_level!(
+    u32,
+    u16,
+    fanpaar32_alpha,
+    fanpaar32_mul,
+    fanpaar32_square,
+    fanpaar32_inv,
+    fanpaar16_alpha,
+    fanpaar16_mul,
+    fanpaar16_square,
+    fanpaar16_inv
+);
+fan_paar_level!(
+    u64,
+    u32,
+    fanpaar64_alpha,
+    fanpaar64_mul,
+    fanpaar64_square,
+    fanpaar64_inv,
+    fanpaar32_alpha,
+    fanpaar32_mul,
+    fanpaar32_square,
+    fanpaar32_inv
+);
+
+// The two smallest Fan-Paar levels are complete tables: GF(2^2) holds four
+// elements and GF(2^4) sixteen, so the compile-time recursion turns into a
+// direct byte lookup, and the descriptor interpreter drops out of the hot
+// path. The masks keep dirty high bits out of the indexing, matching
+// `canonical`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP2_MUL: [[u8; 4]; 4] = {
+    let mut table = [[0u8; 4]; 4];
+    let mut a = 0;
+    while a < 4 {
+        let mut b = 0;
+        while b < 4 {
+            table[a][b] = fp_multiply_rec(a as u64, b as u64, 2) as u8;
+            b += 1;
+        }
+        a += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP2_INV: [u8; 4] = {
+    let mut table = [0u8; 4];
+    let mut a = 1;
+    while a < 4 {
+        let mut b = 1;
+        while b < 4 {
+            if fp_multiply_rec(a as u64, b as u64, 2) == 1 {
+                table[a] = b as u8;
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP4_MUL: [[u8; 16]; 16] = {
+    let mut table = [[0u8; 16]; 16];
+    let mut a = 0;
+    while a < 16 {
+        let mut b = 0;
+        while b < 16 {
+            table[a][b] = fp_multiply_rec(a as u64, b as u64, 4) as u8;
+            b += 1;
+        }
+        a += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP4_INV: [u8; 16] = {
+    let mut table = [0u8; 16];
+    let mut a = 1;
+    while a < 16 {
+        let mut b = 1;
+        while b < 16 {
+            if fp_multiply_rec(a as u64, b as u64, 4) == 1 {
+                table[a] = b as u8;
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+    table
+};
+
+#[inline(always)]
+pub(crate) const fn fanpaar2_mul(a: u8, b: u8) -> u8 {
+    FP2_MUL[(a & 0x3) as usize][(b & 0x3) as usize]
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar2_square(a: u8) -> u8 {
+    fanpaar2_mul(a, a)
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar2_inv(a: u8) -> u8 {
+    FP2_INV[(a & 0x3) as usize]
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar4_mul(a: u8, b: u8) -> u8 {
+    FP4_MUL[(a & 0xF) as usize][(b & 0xF) as usize]
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar4_square(a: u8) -> u8 {
+    fanpaar4_mul(a, a)
+}
+
+#[inline(always)]
+pub(crate) const fn fanpaar4_inv(a: u8) -> u8 {
+    FP4_INV[(a & 0xF) as usize]
+}
+
+// The square roots of the three smallest levels are complete tables: squaring
+// is a bijection on each, so inverting it is one indexed load. The masks keep
+// dirty high bits out of the indexing, matching `canonical`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP2_SQRT: [u8; 4] = {
+    let mut table = [0u8; 4];
+    let mut i = 0;
+    while i < 4 {
+        table[fp_multiply_rec(i as u64, i as u64, 2) as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP4_SQRT: [u8; 16] = {
+    let mut table = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        table[fp_multiply_rec(i as u64, i as u64, 4) as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP8_SQRT: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[fp_multiply_rec(i as u64, i as u64, 8) as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+/// The inverse of one level's `mul_alpha`.
+///
+/// `mul_alpha(x0 + x1*t) = x1 + (x0 + alpha(x1))*t`, so the inverse of
+/// `y0 + y1*t` is `(y1 + alpha(y0)) + y0*t`.
+const fn fp_inv_alpha(value: u64, bits: u32) -> u64 {
+    let half = bits / 2;
+    let low = value & fp_low_mask(half);
+    let high = (value >> half) & fp_low_mask(half);
+    (high ^ fp_mul_alpha(low, half)) | (low << half)
+}
+
+#[inline]
+pub(crate) const fn fanpaar2_sqrt(a: u8) -> u8 {
+    FP2_SQRT[(a & 0x3) as usize]
+}
+
+#[inline]
+pub(crate) const fn fanpaar4_sqrt(a: u8) -> u8 {
+    FP4_SQRT[(a & 0xF) as usize]
+}
+
+#[inline]
+pub(crate) const fn fanpaar8_sqrt(a: u8) -> u8 {
+    FP8_SQRT[a as usize]
+}
+
+// Above the byte level the square is `(a^2 + b^2) + alpha(b^2)*t`, so the
+// high component recovers `b^2` through the exact inverse of `mul_alpha` and
+// the low component is `a^2`; each half then takes its own square root.
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub(crate) const fn fanpaar16_sqrt(a: u16) -> u16 {
+    let lo = (a & 0xFF) as u64;
+    let hi = (a >> 8) as u64;
+    let high_square = fp_inv_alpha(hi, 8);
+    let high = fanpaar8_sqrt(high_square as u8);
+    let low = fanpaar8_sqrt((lo ^ high_square) as u8);
+    (low as u16) | ((high as u16) << 8)
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub(crate) const fn fanpaar32_sqrt(a: u32) -> u32 {
+    let lo = (a & 0xFFFF) as u64;
+    let hi = (a >> 16) as u64;
+    let high_square = fp_inv_alpha(hi, 16);
+    let high = fanpaar16_sqrt(high_square as u16);
+    let low = fanpaar16_sqrt((lo ^ high_square) as u16);
+    (low as u32) | ((high as u32) << 16)
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn fanpaar64_sqrt(a: u64) -> u64 {
+    let lo = a & 0xFFFF_FFFF;
+    let hi = a >> 32;
+    let high_square = fp_inv_alpha(hi, 32);
+    let high = fanpaar32_sqrt(high_square as u32);
+    let low = fanpaar32_sqrt((lo ^ high_square) as u32);
+    (low as u64) | ((high as u64) << 32)
+}
 
 // ---------------------------------------------------------------------------
 // Instance const surfaces and generators.
@@ -497,7 +866,7 @@ fan_paar_bodies!(u64, fanpaar64_mul, fanpaar64_square, fanpaar64_inv, recurrence
 macro_rules! instance_surface {
     (
         $field:ty, $raw:ty, $bytes:literal, mask: $mask:expr,
-        mul: $mul:path, square: $square:path, inv: $inv:path
+        mul: $mul:path, square: $square:path, sqrt: $sqrt:path, inv: $inv:path
     ) => {
         impl Elem<$field> {
             /// Wraps a raw storage word, keeping the coordinate bits.
@@ -561,6 +930,18 @@ macro_rules! instance_surface {
             pub const fn square(self) -> Self {
                 Elem {
                     raw: $square(self.raw),
+                }
+            }
+
+            /// Returns the unique square root of the element.
+            ///
+            /// In characteristic two squaring is a field automorphism, so
+            /// every element has exactly one square root and `sqrt(0) == 0`.
+            #[inline]
+            #[must_use]
+            pub const fn sqrt(self) -> Self {
+                Elem {
+                    raw: $sqrt(self.raw),
                 }
             }
 
@@ -691,23 +1072,32 @@ macro_rules! instance_generator {
 }
 
 instance_surface!(Rijndael16Field, u16, 2, mask: u16::MAX,
-    mul: rijndael16_mul, square: rijndael16_square, inv: rijndael16_inv);
+    mul: rijndael16_mul, square: rijndael16_square, sqrt: rijndael16_sqrt,
+    inv: rijndael16_inv);
 instance_surface!(Rijndael32Field, u32, 4, mask: u32::MAX,
-    mul: rijndael32_mul, square: rijndael32_square, inv: rijndael32_inv);
+    mul: rijndael32_mul, square: rijndael32_square, sqrt: rijndael32_sqrt,
+    inv: rijndael32_inv);
 instance_surface!(Rijndael64Field, u64, 8, mask: u64::MAX,
-    mul: rijndael64_mul, square: rijndael64_square, inv: rijndael64_inv);
+    mul: rijndael64_mul, square: rijndael64_square, sqrt: rijndael64_sqrt,
+    inv: rijndael64_inv);
 instance_surface!(FanPaar2Field, u8, 1, mask: 0x3,
-    mul: fanpaar2_mul, square: fanpaar2_square, inv: fanpaar2_inv);
+    mul: fanpaar2_mul, square: fanpaar2_square, sqrt: fanpaar2_sqrt,
+    inv: fanpaar2_inv);
 instance_surface!(FanPaar4Field, u8, 1, mask: 0xF,
-    mul: fanpaar4_mul, square: fanpaar4_square, inv: fanpaar4_inv);
+    mul: fanpaar4_mul, square: fanpaar4_square, sqrt: fanpaar4_sqrt,
+    inv: fanpaar4_inv);
 instance_surface!(FanPaar8Field, u8, 1, mask: u8::MAX,
-    mul: fanpaar8_mul, square: fanpaar8_square, inv: fanpaar8_inv);
+    mul: fanpaar8_mul, square: fanpaar8_square, sqrt: fanpaar8_sqrt,
+    inv: fanpaar8_inv);
 instance_surface!(FanPaar16Field, u16, 2, mask: u16::MAX,
-    mul: fanpaar16_mul, square: fanpaar16_square, inv: fanpaar16_inv);
+    mul: fanpaar16_mul, square: fanpaar16_square, sqrt: fanpaar16_sqrt,
+    inv: fanpaar16_inv);
 instance_surface!(FanPaar32Field, u32, 4, mask: u32::MAX,
-    mul: fanpaar32_mul, square: fanpaar32_square, inv: fanpaar32_inv);
+    mul: fanpaar32_mul, square: fanpaar32_square, sqrt: fanpaar32_sqrt,
+    inv: fanpaar32_inv);
 instance_surface!(FanPaar64Field, u64, 8, mask: u64::MAX,
-    mul: fanpaar64_mul, square: fanpaar64_square, inv: fanpaar64_inv);
+    mul: fanpaar64_mul, square: fanpaar64_square, sqrt: fanpaar64_sqrt,
+    inv: fanpaar64_inv);
 
 instance_components!(Rijndael16Field, FiniteField<2, 8, Polynomial<AES>>, u16, u8, 8);
 instance_components!(Rijndael32Field, Rijndael16Field, u32, u16, 16);
@@ -767,36 +1157,33 @@ instance_generator!(
 
 impl Elem<FanPaar8Field> {
     /// Multiplies by this level's indeterminate `X`.
-    #[allow(clippy::cast_possible_truncation)]
     #[inline]
     #[must_use]
     pub const fn mul_alpha(self) -> Self {
         Elem {
-            raw: fp_mul_alpha(self.raw as u64, 8) as u8,
+            raw: fanpaar8_alpha(self.raw),
         }
     }
 }
 
 impl Elem<FanPaar16Field> {
     /// Multiplies by this level's indeterminate `X`.
-    #[allow(clippy::cast_possible_truncation)]
     #[inline]
     #[must_use]
     pub const fn mul_alpha(self) -> Self {
         Elem {
-            raw: fp_mul_alpha(self.raw as u64, 16) as u16,
+            raw: fanpaar16_alpha(self.raw),
         }
     }
 }
 
 impl Elem<FanPaar32Field> {
     /// Multiplies by this level's indeterminate `X`.
-    #[allow(clippy::cast_possible_truncation)]
     #[inline]
     #[must_use]
     pub const fn mul_alpha(self) -> Self {
         Elem {
-            raw: fp_mul_alpha(self.raw as u64, 32) as u32,
+            raw: fanpaar32_alpha(self.raw),
         }
     }
 }
@@ -925,6 +1312,18 @@ mod tests {
     }
 
     #[test]
+    fn fanpaar_log_tables_reserve_the_zero_sentinel() {
+        // Zero has no discrete logarithm; its slot holds the sentinel, and
+        // the repeated-period tail it indexes is all zero.
+        assert_eq!(FP_LOG8[0], FP_LOG_ZERO);
+        assert!(
+            FP_EXP8[usize::from(FP_LOG_ZERO)..]
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+
+    #[test]
     fn fanpaar_small_levels_match_recurrence() {
         // Known Wiedemann vectors, independent of the descriptor interpreter.
         assert_eq!(fp_multiply(0b10, 0b11, 2), 0b01);
@@ -958,11 +1357,15 @@ mod tests {
             }
         }
         for x in 0..=u8::MAX {
-            for y in [0u8, 1, 2, 0x2d, 0x80, 0xff] {
-                let want = fp_multiply(u64::from(x), u64::from(y), 8);
+            for y in 0..=u8::MAX {
+                let want = wiedemann_schoolbook(u64::from(x), u64::from(y), 8);
                 assert_eq!(u64::from(fanpaar8_mul(x, y)), want);
                 assert_eq!(u64::from(FanPaar8Field::mul_raw(x, y)), want);
             }
+            assert_eq!(
+                u64::from(FanPaar8Field::inv_raw(x)),
+                FANPAAR8_DESC.inv(u64::from(x))
+            );
         }
         let g2 = Elem::<FanPaar2Field>::GENERATOR;
         assert_eq!(g2.pow(3), Elem::<FanPaar2Field>::ONE);
@@ -970,6 +1373,76 @@ mod tests {
         assert_eq!(g4.pow(15), Elem::<FanPaar4Field>::ONE);
         let g8 = Elem::<FanPaar8Field>::GENERATOR;
         assert_eq!(g8.pow(255), Elem::<FanPaar8Field>::ONE);
+    }
+
+    #[test]
+    fn fanpaar2_fixed_tables_match_the_interpreter() {
+        for x in 0..4u8 {
+            for y in 0..4u8 {
+                let want = wiedemann_schoolbook(u64::from(x), u64::from(y), 2);
+                assert_eq!(u64::from(fanpaar2_mul(x, y)), want, "{x} * {y}");
+                assert_eq!(
+                    u64::from(fanpaar2_mul(x, y)),
+                    FANPAAR2_DESC.mul(u64::from(x), u64::from(y)),
+                    "{x} * {y}"
+                );
+            }
+            assert_eq!(
+                u64::from(fanpaar2_inv(x)),
+                FANPAAR2_DESC.inv(u64::from(x)),
+                "inv {x}"
+            );
+            assert_eq!(
+                u64::from(fanpaar2_square(x)),
+                wiedemann_schoolbook(u64::from(x), u64::from(x), 2),
+                "square {x}"
+            );
+        }
+        // Dirty high bits are masked away before indexing, so they cannot
+        // panic and act on the canonical coordinate.
+        for dirty in [0x40u8, 0x83, 0xFC, 0xFF] {
+            let canonical = dirty & 0x3;
+            assert_eq!(
+                fanpaar2_mul(dirty, dirty),
+                fanpaar2_mul(canonical, canonical)
+            );
+            assert_eq!(fanpaar2_inv(dirty), fanpaar2_inv(canonical));
+            assert_eq!(fanpaar2_square(dirty), fanpaar2_square(canonical));
+        }
+    }
+
+    #[test]
+    fn fanpaar4_fixed_tables_match_the_interpreter() {
+        for x in 0..16u8 {
+            for y in 0..16u8 {
+                let want = wiedemann_schoolbook(u64::from(x), u64::from(y), 4);
+                assert_eq!(u64::from(fanpaar4_mul(x, y)), want, "{x} * {y}");
+                assert_eq!(
+                    u64::from(fanpaar4_mul(x, y)),
+                    FANPAAR4_DESC.mul(u64::from(x), u64::from(y)),
+                    "{x} * {y}"
+                );
+            }
+            assert_eq!(
+                u64::from(fanpaar4_inv(x)),
+                FANPAAR4_DESC.inv(u64::from(x)),
+                "inv {x}"
+            );
+            assert_eq!(
+                u64::from(fanpaar4_square(x)),
+                wiedemann_schoolbook(u64::from(x), u64::from(x), 4),
+                "square {x}"
+            );
+        }
+        for dirty in [0xF0u8, 0xFF, 0x19, 0x7C] {
+            let canonical = dirty & 0xF;
+            assert_eq!(
+                fanpaar4_mul(dirty, dirty),
+                fanpaar4_mul(canonical, canonical)
+            );
+            assert_eq!(fanpaar4_inv(dirty), fanpaar4_inv(canonical));
+            assert_eq!(fanpaar4_square(dirty), fanpaar4_square(canonical));
+        }
     }
 
     #[test]
@@ -1181,6 +1654,34 @@ mod tests {
         }
     }
 
+    /// `fp_inv_alpha` is the exact inverse of `fp_mul_alpha` at every level
+    /// the recursive square root inverts.
+    #[test]
+    fn fanpaar_alpha_inverse_round_trips() {
+        for bits in [2u32, 4, 8, 16, 32] {
+            let mask = fp_low_mask(bits);
+            let mut state = 0x0123_4567_89ab_cdefu64 | 1;
+            for _ in 0..512 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let value = (state ^ (state >> 29)) & mask;
+                assert_eq!(
+                    fp_mul_alpha(fp_inv_alpha(value, bits), bits),
+                    value,
+                    "bits {bits} value {value:x}"
+                );
+            }
+            for value in [0u64, 1, mask] {
+                assert_eq!(
+                    fp_mul_alpha(fp_inv_alpha(value, bits), bits),
+                    value,
+                    "bits {bits} boundary {value:x}"
+                );
+            }
+        }
+    }
+
     /// Schoolbook Wiedemann product, written directly from the relation
     /// `X^2 = alpha*X + 1` with no Karatsuba split and no tables.
     fn wiedemann_schoolbook(lhs: u64, rhs: u64, bits: u32) -> u64 {
@@ -1202,24 +1703,5 @@ mod tests {
         let cross =
             wiedemann_schoolbook(a0, b1, half) ^ wiedemann_schoolbook(a1, b0, half) ^ alpha_high;
         low | (cross << half)
-    }
-
-    #[test]
-    fn byte_log_tables_enumerate_the_generator_powers() {
-        let exp = fp_build_exp8();
-        let log = fp_build_log8();
-        let mut seen = [false; 256];
-        let mut power = 1u64;
-        for (i, &entry) in exp.iter().enumerate() {
-            assert_eq!(u64::from(entry), power, "0x2d^{i}");
-            assert!(!seen[usize::from(entry)], "0x2d^{i} repeats");
-            seen[usize::from(entry)] = true;
-            assert_eq!(usize::from(log[usize::from(entry)]), i, "log 0x2d^{i}");
-            power = wiedemann_schoolbook(power, 0x2d, 8);
-        }
-        // Full multiplicative order: the 255 powers are every nonzero byte
-        // and the cycle closes.
-        assert!(!seen[0]);
-        assert_eq!(power, 1);
     }
 }

@@ -6,6 +6,39 @@
 
 use crate::field::{Elem, FieldBuffer, Validate};
 
+use super::geometry::{check_pair, check_width};
+
+/// Returns whether every lane decodes to zero, including in an empty row.
+///
+/// # Panics
+/// Panics if `row` holds a partial lane.
+#[must_use]
+pub fn is_zero<F: FieldBuffer>(row: &[u8]) -> bool {
+    check_width::<F>("is_zero", "row", row.len());
+    F::is_zero(crate::field::dispatch::RawDispatch, row)
+}
+
+/// Returns whether corresponding lanes of two rows decode to equal values.
+///
+/// # Panics
+/// Panics if the lengths differ or a row holds a partial lane.
+#[must_use]
+pub fn is_equal<F: FieldBuffer>(left: &[u8], right: &[u8]) -> bool {
+    check_pair::<F>("is_equal", "left", left.len(), "right", right.len());
+    F::is_equal(crate::field::dispatch::RawDispatch, left, right)
+}
+
+/// Rewrites a row in place to the canonical encoding of its lane values.
+///
+/// Uses no scratch buffer. Leaves already canonical lanes unchanged.
+///
+/// # Panics
+/// Panics if `dst` holds a partial lane, before writing any bytes.
+pub fn canonicalize_assign<F: FieldBuffer>(dst: &mut [u8]) {
+    check_width::<F>("canonicalize_assign", "dst", dst.len());
+    F::canonicalize_assign(crate::field::dispatch::RawDispatch, dst);
+}
+
 /// Packs field elements into their stable little-endian byte representation.
 ///
 /// Element storage is canonical, so packed bytes are canonical lanes.

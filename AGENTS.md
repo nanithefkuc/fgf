@@ -176,23 +176,28 @@ Paths below are relative to `src/`, except the comparison package.
 | `kernel/x86/gf8/gfni/single.rs`: `mul_into_gfni_impl` | S |
 | `kernel/x86/gf8/gfni/scatter.rs`: `mul_add_scatter_impl`, `scatter_rows4`, `scatter_rows2`, `scatter_span` | R |
 | `kernel/x86/gf8/gfni/matrix.rs`: `matrix_block`, `matrix_at_block` | R |
-| `kernel/x86/gf8/gfni/rows.rs`: `rows_body`, `rows_resolved`, `matrix_tail` | R; U in `rows_resolved` |
+| `kernel/x86/gf8/rows.rs`: `rows_body`, `rows_resolved`, `matrix_tail` | R; U in `rows_resolved` |
 | `kernel/x86/gf8/avx512/scatter.rs`: `mul_add_scatter_impl`, `scatter_rows4`, `scatter_rows2`, `scatter_span` | R |
 | `kernel/x86/gf8/avx512/matrix.rs`: `matrix_block`, `matrix_rows1`, `rows_tile4`, `rows_lane4`, `rows_tile2`, `rows_lane2`, `rows_tile1`, `rows_lane1`, `rows_resolved`, `rows_body`, `matrix_tail`, `matrix_at_block` | R; U in `rows_resolved` |
 | `benches/compare/gf16/src/native.rs`: foreign declarations, `Native::new`, `complete_mul`, `leopard_mul`, `complete_region`, `complete_assign`, `leopard_region`, `Drop` | F |
 
 ### Coverage exclusions
 
-`crate.just` owns the exact `COV_IGNORE` expression. The excluded binary-field
-subtrees (`x86/gf8`, `gf16`, `gf32`, `gf64`) and complete `kernel/gf8.rs` and
-`kernel/tower.rs` dispatch files also contain portable/narrower branches: the
-exclusion is broad, not a claim that every line needs GFNI. Native differentials
-provide separate execution evidence. AVX-512-only body files (`x86/bytes`,
-`goldilocks`, `mersenne31` and `quad_mersenne31` `avx512.rs`, and
-`x86/residue/avx512`) cannot run on the hosted coverage runner and are
-excluded. AVX2 residue and mixed-ISA prime dispatch remain included. The V4x
-weight arm in `kernel/gf1.rs` is unreachable there but is not excluded. The
-remaining scope has a 95% gate.
+`crate.just` owns the exact `COV_IGNORE` expression: three explicit per-file
+lists, `COV_IGNORE_GFNI`, `COV_IGNORE_AVX512`, and `COV_IGNORE_DISPATCH`. With
+`archmage 0.9.33`, `#[archmage::arcane]` kernel bodies are mapped by
+`llvm-cov`, so the listed ISA files do report kernel lines; they stay outside
+the shared 95% gate so that gate stays runnable and comparable on a single
+developer host without GFNI or AVX-512. The GFNI and AVX-512 tiers run under
+Intel SDE with `FGF_REQUIRE_TIER` on the hosted `cover-merge` shards, while an
+acceptance host runs `cover-native`; both report the full mapped GFNI, AVX-512,
+and dispatch group figures. Execution evidence for the tiers comes from those
+shards, the kernel registry, and native `isa-accept` receipts. The dispatch
+list holds `kernel/gf8.rs` and `kernel/tower.rs`, whose generic field-type by
+tier arms cannot all execute on one host and whose per-instantiation branches
+distort line totals. Every other kernel file, including AVX2 residue and
+mixed-ISA prime dispatch, gates the 95%. The V4x weight arm in `kernel/gf1.rs`
+is unreachable on the hosted runner but is not excluded.
 Do not widen exclusions silently; document their justification here.
 
 ## Benchmarks

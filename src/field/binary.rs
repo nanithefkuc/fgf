@@ -17,7 +17,8 @@ pub use cantor::Cantor;
 pub use normal::Normal;
 pub use poly::{AES, Polynomial, RS};
 
-use description::BinaryDescription;
+use crate::field::extension::arithmetic::polynomial_leaf_inv;
+use description::{BinaryDescription, NodeData, poly_mul_serial};
 
 use crate::field::private::RawArithmetic;
 
@@ -67,6 +68,13 @@ pub trait BinaryField:
     + binary_private::Sealed
     + binary_private::BinaryFieldData
 {
+    /// Returns the unique square root of `value` in this binary field.
+    ///
+    /// In characteristic two the Frobenius map `x -> x^2` is a field
+    /// automorphism, so every element has a unique square root satisfying
+    /// `sqrt(x)^2 == x` and `sqrt(0) == 0` (equivalently `x^(2^(N-1))`).
+    #[must_use]
+    fn sqrt(value: Elem<Self>) -> Elem<Self>;
 }
 
 /// Implemented by `FiniteField<2, N, R>` at its exact supported degree.
@@ -310,7 +318,13 @@ macro_rules! degree_row {
         {
             const DESCRIPTION: &'static BinaryDescription = R::DESCRIPTION;
         }
-        impl<R: BinaryRepr<$n>> BinaryField for FiniteField<2, $n, R> {}
+        impl<R: BinaryRepr<$n>> BinaryField for FiniteField<2, $n, R> {
+            #[inline]
+            fn sqrt(value: Elem<Self>) -> Elem<Self> {
+                let () = Validate::<Self>::OK;
+                value.sqrt()
+            }
+        }
         impl<R: BinaryRepr<$n>> BinaryDegree<$n> for FiniteField<2, $n, R> {}
     };
 }
@@ -399,6 +413,33 @@ macro_rules! small_row {
                 self.mul(self)
             }
 
+            /// Returns the unique square root of the element.
+            ///
+            /// In characteristic two squaring is a field automorphism, so
+            /// every element has exactly one square root and `sqrt(0) == 0`.
+            /// Degree eight reads the representation's log/exp tables when
+            /// it carries them; every other small row inverts the Frobenius
+            /// map by repeated squaring.
+            #[inline]
+            #[must_use]
+            pub const fn sqrt(self) -> Self {
+                let () = Validate::<FiniteField<2, $n, R>>::OK;
+                match R::LOG_EXP {
+                    Some(tables) => Elem {
+                        raw: tables.sqrt(self.raw),
+                    },
+                    None => {
+                        let mut root = self;
+                        let mut step = 1u32;
+                        while step < $n {
+                            root = root.square();
+                            step += 1;
+                        }
+                        root
+                    }
+                }
+            }
+
             /// Multiplicative inverse. Maps zero to zero by crate convention.
             #[inline]
             #[must_use]
@@ -473,6 +514,256 @@ macro_rules! small_row {
     };
 }
 
+/// Emit the inherent `const` scalar arithmetic of one flat row outside the
+/// small-degree set.
+///
+/// The raw word is the row's little-endian coordinate storage, so a
+/// polynomial root multiplies and inverts through the bit-serial reduction
+/// directly and an ordered-basis root through its descriptor.
+macro_rules! flat_elem {
+    ($n:literal, $raw:ty, $bits:literal) => {
+        impl<R: BinaryRepr<$n>> Elem<FiniteField<2, $n, R>> {
+            /// The low `N` coordinate bits of the raw word.
+            const FLAT_MASK: $raw = <$raw>::MAX >> ($bits - $n);
+
+            /// Wraps a raw storage word, keeping the low `N` coordinate bits.
+            ///
+            /// Referencing this constructor evaluates the representation's
+            /// validity check, so invalid defining data fails to compile at
+            /// the use site.
+            #[allow(clippy::let_unit_value)]
+            #[allow(clippy::ignored_unit_patterns)]
+            #[inline]
+            #[must_use]
+            pub const fn from_raw(value: $raw) -> Self {
+                let () = Validate::<FiniteField<2, $n, R>>::OK;
+                let () = R::VALID;
+                Elem {
+                    raw: value & Self::FLAT_MASK,
+                }
+            }
+
+            /// Decodes the stable little-endian representation, discarding
+            /// the bits at and above the degree like [`Elem::from_raw`].
+            #[inline]
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; $bits / 8]) -> Self {
+                Self::from_raw(<$raw>::from_le_bytes(bytes))
+            }
+
+            /// Encodes to the stable little-endian representation.
+            #[inline]
+            #[must_use]
+            pub const fn to_bytes(self) -> [u8; $bits / 8] {
+                self.raw.to_le_bytes()
+            }
+
+            /// Field addition. Identical to subtraction and to bitwise XOR.
+            #[inline]
+            #[must_use]
+            pub const fn add(self, rhs: Self) -> Self {
+                Elem {
+                    raw: self.raw ^ rhs.raw,
+                }
+            }
+
+            /// Field subtraction. Identical to [`Elem::add`](Self::add).
+            #[inline]
+            #[must_use]
+            pub const fn sub(self, rhs: Self) -> Self {
+                self.add(rhs)
+            }
+
+            /// Additive inverse. The identity: `x + x = 0`.
+            #[inline]
+            #[must_use]
+            pub const fn neg(self) -> Self {
+                self
+            }
+
+            /// Field multiplication.
+            #[inline]
+            #[must_use]
+            pub const fn mul(self, rhs: Self) -> Self {
+                match R::DESCRIPTION.root_data() {
+                    NodeData::Polynomial { full, .. } => {
+                        // The reduced product holds fewer than `N` bits.
+                        #[allow(clippy::cast_possible_truncation)]
+                        let product =
+                            poly_mul_serial(full, $n, self.raw as u64, rhs.raw as u64) as $raw;
+                        Elem { raw: product }
+                    }
+                    _ => {
+                        // Descriptor coordinates hold at most `N` bits.
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+                        let product = R::DESCRIPTION.mul(self.raw as u64, rhs.raw as u64) as $raw;
+                        Elem { raw: product }
+                    }
+                }
+            }
+
+            /// Squares the element.
+            #[inline]
+            #[must_use]
+            pub const fn square(self) -> Self {
+                self.mul(self)
+            }
+
+            /// Returns the unique square root of the element.
+            ///
+            /// In characteristic two squaring is a field automorphism, so
+            /// every element has exactly one square root and `sqrt(0) == 0`.
+            /// The Frobenius inverse squares `N - 1` times.
+            #[inline]
+            #[must_use]
+            pub const fn sqrt(self) -> Self {
+                let () = Validate::<FiniteField<2, $n, R>>::OK;
+                let mut root = self;
+                let mut step = 1u32;
+                while step < $n {
+                    root = root.square();
+                    step += 1;
+                }
+                root
+            }
+
+            /// Multiplicative inverse. Maps zero to zero by crate convention.
+            #[inline]
+            #[must_use]
+            pub const fn inv(self) -> Self {
+                match R::DESCRIPTION.root_data() {
+                    NodeData::Polynomial { full, .. } => {
+                        // The Bezout coefficient holds fewer than `N` bits.
+                        #[allow(clippy::cast_possible_truncation)]
+                        let inverse = polynomial_leaf_inv(full, self.raw as u64) as $raw;
+                        Elem { raw: inverse }
+                    }
+                    _ => {
+                        // Descriptor coordinates hold at most `N` bits.
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+                        let inverse = R::DESCRIPTION.inv(self.raw as u64) as $raw;
+                        Elem { raw: inverse }
+                    }
+                }
+            }
+
+            /// Field division. Returns zero when either operand is zero.
+            ///
+            /// `x / 0 == 0` is a definition, not an oversight: keeping
+            /// division total leaves hot loops branch-free and keeps this
+            /// callable from `const` context.
+            #[inline]
+            #[must_use]
+            pub const fn div(self, rhs: Self) -> Self {
+                if self.raw == 0 || rhs.raw == 0 {
+                    return Self::ZERO;
+                }
+                self.mul(rhs.inv())
+            }
+
+            /// Raises to an unsigned integer power.
+            #[must_use]
+            pub const fn pow(self, mut exponent: u128) -> Self {
+                let mut base = self;
+                let mut result = Self::ONE;
+                while exponent != 0 {
+                    if exponent & 1 != 0 {
+                        result = result.mul(base);
+                    }
+                    base = base.square();
+                    exponent >>= 1;
+                }
+                result
+            }
+
+            /// The canonical representative of this element.
+            ///
+            /// Stored bytes are canonical by construction, so this is the
+            /// identity. It exists because every field in the crate answers
+            /// the question.
+            #[inline]
+            #[must_use]
+            pub const fn canonical(self) -> Self {
+                self
+            }
+
+            /// Whether this element is the additive identity.
+            #[inline]
+            #[must_use]
+            pub const fn is_zero(self) -> bool {
+                self.raw == 0
+            }
+
+            /// Whether this element is the multiplicative identity.
+            #[inline]
+            #[must_use]
+            pub const fn is_one(self) -> bool {
+                self.raw == Self::ONE.raw
+            }
+        }
+    };
+}
+
+/// Emit the compact masked byte lanes of one flat row.
+///
+/// The lane is the little-endian raw word. Decoding masks the bits at and
+/// above the degree, so every byte pattern is accepted; encoding emits the
+/// canonical zero-padded word.
+macro_rules! flat_buffer {
+    ($n:literal, $raw:ty, $bits:literal) => {
+        impl<R: BinaryRepr<$n>> FieldBuffer for FiniteField<2, $n, R> {
+            const BYTES: usize = $bits / 8;
+            const STORAGE_BITS: u32 = $bits;
+
+            #[inline]
+            fn decode(bytes: &[u8]) -> Elem<Self> {
+                let () = Validate::<Self>::OK;
+                let bytes: [u8; $bits / 8] = bytes
+                    .try_into()
+                    .expect("FieldBuffer::decode: bytes has the wrong byte width for this element");
+                Elem::<Self>::from_raw(<$raw>::from_le_bytes(bytes))
+            }
+
+            #[inline]
+            fn encode(bytes: &mut [u8], value: Elem<Self>) {
+                let () = Validate::<Self>::OK;
+                assert_eq!(
+                    bytes.len(),
+                    $bits / 8,
+                    "FieldBuffer::encode: bytes has the wrong byte width for this element"
+                );
+                bytes.copy_from_slice(&value.to_bytes());
+            }
+        }
+    };
+}
+
+/// Emit the zero-padded hexadecimal display of one flat row outside the
+/// small-degree set.
+macro_rules! flat_display {
+    ($n:literal) => {
+        impl<R: BinaryRepr<$n>> fmt::Display for Elem<FiniteField<2, $n, R>> {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let digits: usize = ($n as usize).div_ceil(4);
+                write!(formatter, "{:0width$x}", self.raw, width = digits)
+            }
+        }
+    };
+}
+
+/// Emit the whole flat surface of one storage width: the shared row hooks,
+/// the inherent `const` arithmetic, the byte lanes, and the display form.
+macro_rules! flat_rows {
+    ($raw:ty, $bits:literal, [$($n:literal),* $(,)?]) => {
+        $(
+            degree_row!($n, $raw, <$raw>::MAX >> ($bits - $n));
+            flat_elem!($n, $raw, $bits);
+            flat_buffer!($n, $raw, $bits);
+            flat_display!($n);
+        )*
+    };
+}
+
 degree_row!(1, u8, 0x1);
 degree_row!(2, u8, 0x3);
 degree_row!(4, u8, 0xF);
@@ -482,6 +773,29 @@ small_row!(1, 0x1);
 small_row!(2, 0x3);
 small_row!(4, 0xF);
 small_row!(8, 0xFF);
+
+flat_rows!(u8, 8, [3, 5, 6, 7]);
+flat_rows!(u16, 16, [9, 10, 11, 12, 13, 14, 15, 16]);
+flat_rows!(
+    u32,
+    32,
+    [
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32
+    ]
+);
+flat_rows!(
+    u64,
+    64,
+    [
+        33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+        56, 57, 58, 59, 60, 61, 62, 63, 64
+    ]
+);
+
+// Degrees two and four already carry their inherent surface; only their
+// masked byte lanes are new.
+flat_buffer!(2, u8, 8);
+flat_buffer!(4, u8, 8);
 
 impl<R: BinaryRepr<1>> Elem<FiniteField<2, 1, R>> {
     /// The element with ordinary residue `value` modulo two: zero or one.

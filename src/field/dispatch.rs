@@ -16,7 +16,7 @@
 //! directly, whatever bounds it holds; inside the crate it costs nothing.
 
 use super::Field;
-use crate::field::Elem;
+use crate::field::{Elem, FieldBuffer};
 
 /// The raw per-field kernel entry points.
 ///
@@ -53,14 +53,6 @@ pub(crate) trait KernelDispatch: Field {
 
     /// Backend used by this field's kernels.
     fn backend(_proof: RawDispatch) -> simdispatch::Backend;
-
-    /// Whether elementwise multiplication is vectorized for this field on
-    /// this host.
-    fn has_vector_elementwise(_proof: RawDispatch) -> bool;
-
-    /// Minimum row length in bytes at which the vector elementwise kernels
-    /// take over on this host; zero when no such threshold applies.
-    fn vector_elementwise_min_bytes(_proof: RawDispatch) -> usize;
 
     /// `dst += src`, elementwise field addition.
     ///
@@ -184,7 +176,7 @@ pub(crate) trait KernelDispatch: Field {
     /// terms, so destination memory traffic is independent of the term
     /// count. This is the decode/reconstruction shape.
     ///
-    /// See [`KernelDispatch::mul_add_matrix_with`] for the prepared form.
+    /// See [`KernelDispatch::mul_add_matrix_plan`] for the prepared form.
     fn mul_add_matrix(
         _proof: RawDispatch,
         rows: &mut [u8],
@@ -265,20 +257,6 @@ pub(crate) trait KernelDispatch: Field {
         _values: &[Elem<Self>],
         coeffs: &[Self::Prepared],
         srcs: &[&[u8]],
-    );
-
-    /// [`KernelDispatch::mul_add_matrix`] over already-prepared coefficients.
-    ///
-    /// The engine fallback applies each term row by row. Fields override
-    /// this with a blocked implementation that retains destination tiles in
-    /// registers.
-    #[cfg(test)]
-    fn mul_add_matrix_with(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        terms: &[(&[Self::Prepared], &[u8])],
     );
 
     /// Prepared-plan matrix using flat row-major coefficients and source rows.
@@ -409,10 +387,8 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst[i] = a[i] * b[i]`, elementwise over two full vectors.
     ///
-    /// Both operands vary per lane, so there is no coefficient to broadcast
-    /// and no table to index. GFNI multiplies vectors directly; shuffle-only
-    /// `x86_64` backends use a branchless shift/reduce vector multiply.
-    /// Other targets run the portable reference path.
+    /// Both operands vary per lane; no prepared coefficient is consumed.
+    /// Non-x86 targets use scalar field operations.
     fn mul_elementwise(_proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]);
 
     /// `dst[i] *= src[i]`, elementwise, in place.
@@ -423,6 +399,21 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst[i] -= value`, one field element broadcast across every lane.
     fn sub_assign_scalar(_proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared);
+
+    /// Whether every lane decodes to zero.
+    fn is_zero(_proof: RawDispatch, row: &[u8]) -> bool
+    where
+        Self: FieldBuffer;
+
+    /// Whether corresponding lanes decode to equal values.
+    fn is_equal(_proof: RawDispatch, left: &[u8], right: &[u8]) -> bool
+    where
+        Self: FieldBuffer;
+
+    /// Canonicalize every lane in place.
+    fn canonicalize_assign(_proof: RawDispatch, dst: &mut [u8])
+    where
+        Self: FieldBuffer;
 }
 
 /// Zero-sized proof of the right to call [`KernelDispatch`] entry points.

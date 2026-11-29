@@ -1,6 +1,6 @@
 [package]
 name = "fgf"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2024"
 rust-version = "1.93"
 description = "Faster Galois Fields: SIMD and portable finite-field arithmetic (binary towers and prime fields) and vector kernels"
@@ -14,6 +14,7 @@ readme = "README.md"
 include = [
     "src/**",
     "/benches/*.rs",
+    "/benches/operations/**",
     "/benches/surfaces/**",
     "examples/**",
     "/README.md",
@@ -75,6 +76,13 @@ harness = false
 required-features = ["std", "simd", "internals"]
 
 [[bench]]
+name = "operations"
+harness = false
+# The operations panels time the stable `ops` surface with `std` and measure
+# the prepared coefficient collections; no internal access is required.
+required-features = ["std", "simd"]
+
+[[bench]]
 name = "compare"
 harness = false
 required-features = ["std", "simd", "internals"]
@@ -89,7 +97,9 @@ required-features = ["std"]
 [[bench]]
 name = "surfaces"
 harness = false
-required-features = ["std", "simd", "internals"]
+# The surfaces panels time the stable public surface with `std`; no internal
+# access is required.
+required-features = ["std", "simd"]
 
 [[bench]]
 name = "prime_ntt"
