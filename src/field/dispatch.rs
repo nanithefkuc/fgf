@@ -16,7 +16,7 @@
 //! directly, whatever bounds it holds; inside the crate it costs nothing.
 
 use super::Field;
-use crate::field::Elem;
+use crate::field::{Elem, FieldBuffer};
 
 /// The raw per-field kernel entry points.
 ///
@@ -399,6 +399,21 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst[i] -= value`, one field element broadcast across every lane.
     fn sub_assign_scalar(_proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared);
+
+    /// Whether every lane decodes to zero.
+    fn is_zero(_proof: RawDispatch, row: &[u8]) -> bool
+    where
+        Self: FieldBuffer;
+
+    /// Whether corresponding lanes decode to equal values.
+    fn is_equal(_proof: RawDispatch, left: &[u8], right: &[u8]) -> bool
+    where
+        Self: FieldBuffer;
+
+    /// Canonicalize every lane in place.
+    fn canonicalize_assign(_proof: RawDispatch, dst: &mut [u8])
+    where
+        Self: FieldBuffer;
 }
 
 /// Zero-sized proof of the right to call [`KernelDispatch`] entry points.

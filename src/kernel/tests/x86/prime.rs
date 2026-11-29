@@ -6,6 +6,7 @@
 use super::*;
 use crate::field::goldilocks::{self, Goldilocks};
 use crate::field::mersenne31::Mersenne31;
+use crate::field::{FieldBuffer, FieldElem};
 use crate::kernel::prime;
 use crate::kernel::tests::tier_gate;
 use crate::kernel::x86;
@@ -34,6 +35,262 @@ const GLD_COEFFS: [u64; 8] = [
     goldilocks::MODULUS, // non-canonical zero
     u64::MAX,
 ];
+
+// Lane counts sweeping every SIMD boundary: empty, partial vectors, the
+// eight-lane AVX2 tile and its upper 16 bytes, the four-lane SSE tail, and odd
+// scalar tails. The Goldilocks set adds 34 and 35 so an AVX2 pass leaves a
+// 16- and 24-byte SSE remainder.
+const M31_QUERY_LANES: &[usize] = &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33, 36, 37, 38, 39];
+const GLD_QUERY_LANES: &[usize] = &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33, 34, 35];
+
+const M31_P: u64 = 0x7FFF_FFFF;
+const GLD_P: u64 = 0xFFFF_FFFF_0000_0001;
+
+/// Non-canonical encodings of zero: `p` and `2p`.
+const M31_ZERO_ALIASES: &[u64] = &[0, M31_P, 2 * M31_P];
+/// Non-canonical encodings of one: `p + 1` and `u32::MAX`.
+const M31_ONE_ALIASES: &[u64] = &[1, M31_P + 1, 0xFFFF_FFFF];
+const M31_ROTATED_ONE_ALIASES: &[u64] = &[M31_P + 1, 0xFFFF_FFFF, 1];
+/// Non-canonical encodings of `p - 1`: `2p - 1`.
+const M31_PM1_ALIASES: &[u64] = &[M31_P - 1, 2 * M31_P - 1];
+
+/// Non-canonical encodings of zero for Goldilocks.
+const GLD_ZERO_ALIASES: &[u64] = &[0, GLD_P];
+/// Non-canonical encodings of one for Goldilocks.
+const GLD_ONE_ALIASES: &[u64] = &[1, GLD_P + 1];
+const GLD_ROTATED_ONE_ALIASES: &[u64] = &[GLD_P + 1, 1];
+/// `u64::MAX` and `u64::MAX - p`, both congruent to `2^32 - 2`.
+const GLD_MAX_ALIASES: &[u64] = &[u64::MAX, u64::MAX - GLD_P];
+
+const ZERO_LANE: &[u64] = &[0];
+const DISTINCT_LANES: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8];
+
+/// Independent scalar zero query over the stable codec.
+fn scalar_zero<F: FieldBuffer>(row: &[u8]) -> bool {
+    row.chunks_exact(F::BYTES)
+        .all(|lane| F::decode(lane).is_zero())
+}
+
+/// Independent scalar equality query over the stable codec.
+fn scalar_equal<F: FieldBuffer>(left: &[u8], right: &[u8]) -> bool {
+    left.chunks_exact(F::BYTES)
+        .zip(right.chunks_exact(F::BYTES))
+        .all(|(a, b)| F::decode(a) == F::decode(b))
+}
+
+/// Independent scalar canonical bytes, built from the stable codec.
+fn scalar_canonical<F: FieldBuffer>(row: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(row.len());
+    for lane in row.chunks_exact(F::BYTES) {
+        let mut encoded = vec![0u8; F::BYTES];
+        F::encode(&mut encoded, F::decode(lane));
+        out.extend_from_slice(&encoded);
+    }
+    out
+}
+
+/// Cycles `values` across `count` whole lanes.
+fn packed_row<F: FieldBuffer>(values: &[u64], count: usize) -> Vec<u8> {
+    let mut row = Vec::with_capacity(count * F::BYTES);
+    for index in 0..count {
+        row.extend_from_slice(&values[index % values.len()].to_le_bytes()[..F::BYTES]);
+    }
+    row
+}
+
+/// Lane positions spanning the first lane, both 16-byte halves of an AVX2
+/// tile, the SSE boundary, the middle, and the last lane.
+fn mismatch_positions(count: usize) -> Vec<usize> {
+    let mut positions = Vec::new();
+    for candidate in [0, 1, 3, 4, 7, 8, 15, 16, count / 2, count.saturating_sub(1)] {
+        if candidate < count && !positions.contains(&candidate) {
+            positions.push(candidate);
+        }
+    }
+    positions
+}
+
+fn drive_zero<F: FieldBuffer>(lanes: &[usize], aliases: &[&[u64]], run: impl Fn(&[u8]) -> bool) {
+    for &count in lanes {
+        for &values in aliases {
+            let row = packed_row::<F>(values, count);
+            assert_eq!(
+                run(&row),
+                scalar_zero::<F>(&row),
+                "{count} lanes of {values:?}"
+            );
+        }
+        let canonical = vec![0u8; count * F::BYTES];
+        assert!(scalar_zero::<F>(&canonical));
+        assert!(run(&canonical), "{count} canonical zero lanes");
+    }
+}
+
+fn drive_equal<F: FieldBuffer>(
+    lanes: &[usize],
+    pairs: &[(&[u64], &[u64])],
+    run: impl Fn(&[u8], &[u8]) -> bool,
+) {
+    for &count in lanes {
+        for &(left_values, right_values) in pairs {
+            let left = packed_row::<F>(left_values, count);
+            let right = packed_row::<F>(right_values, count);
+            assert_eq!(
+                run(&left, &right),
+                scalar_equal::<F>(&left, &right),
+                "{count} lanes of {left_values:?} against {right_values:?}"
+            );
+            assert_eq!(run(&right, &left), scalar_equal::<F>(&right, &left));
+        }
+        let distinct = packed_row::<F>(DISTINCT_LANES, count);
+        assert!(run(&distinct, &distinct), "{count} identical lanes");
+        for position in mismatch_positions(count) {
+            let mut mismatched = distinct.clone();
+            let replacement = DISTINCT_LANES[position % DISTINCT_LANES.len()] + 1;
+            let start = position * F::BYTES;
+            mismatched[start..start + F::BYTES]
+                .copy_from_slice(&replacement.to_le_bytes()[..F::BYTES]);
+            assert!(!scalar_equal::<F>(&distinct, &mismatched));
+            assert!(
+                !run(&distinct, &mismatched),
+                "mismatch at lane {position} of {count}"
+            );
+        }
+    }
+}
+
+fn drive_canonicalize<F: FieldBuffer>(
+    lanes: &[usize],
+    aliases: &[&[u64]],
+    run: impl Fn(&mut [u8]),
+) {
+    for &count in lanes {
+        for &values in aliases {
+            let row = packed_row::<F>(values, count);
+            let expected = scalar_canonical::<F>(&row);
+            let mut got = row.clone();
+            run(&mut got);
+            assert_eq!(got, expected, "{count} lanes of {values:?}");
+        }
+        let row = packed_row::<F>(DISTINCT_LANES, count);
+        let expected = scalar_canonical::<F>(&row);
+        let mut got = row.clone();
+        run(&mut got);
+        assert_eq!(got, expected, "{count} distinct lanes");
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn packed_queries_match_scalar_edges() {
+    tier_gate::run_entry(x86::mersenne31::is_zero_avx2, |token, entry| {
+        drive_zero::<Mersenne31>(
+            M31_QUERY_LANES,
+            &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+            |row| entry(token, row),
+        );
+    });
+    tier_gate::run_entry(x86::mersenne31::is_equal_avx2, |token, entry| {
+        drive_equal::<Mersenne31>(
+            M31_QUERY_LANES,
+            &[
+                (M31_ONE_ALIASES, M31_ROTATED_ONE_ALIASES),
+                (M31_ZERO_ALIASES, ZERO_LANE),
+                (M31_PM1_ALIASES, M31_PM1_ALIASES),
+            ],
+            |left, right| entry(token, left, right),
+        );
+    });
+    tier_gate::run_entry(x86::mersenne31::canonicalize_assign_avx2, |token, entry| {
+        drive_canonicalize::<Mersenne31>(
+            M31_QUERY_LANES,
+            &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+            |dst| entry(token, dst),
+        );
+    });
+    tier_gate::run_entry(x86::mersenne31::is_zero_sse42, |token, entry| {
+        drive_zero::<Mersenne31>(
+            M31_QUERY_LANES,
+            &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+            |row| entry(token, row),
+        );
+    });
+    tier_gate::run_entry(x86::mersenne31::is_equal_sse42, |token, entry| {
+        drive_equal::<Mersenne31>(
+            M31_QUERY_LANES,
+            &[
+                (M31_ONE_ALIASES, M31_ROTATED_ONE_ALIASES),
+                (M31_ZERO_ALIASES, ZERO_LANE),
+                (M31_PM1_ALIASES, M31_PM1_ALIASES),
+            ],
+            |left, right| entry(token, left, right),
+        );
+    });
+    tier_gate::run_entry(
+        x86::mersenne31::canonicalize_assign_sse42,
+        |token, entry| {
+            drive_canonicalize::<Mersenne31>(
+                M31_QUERY_LANES,
+                &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+                |dst| entry(token, dst),
+            );
+        },
+    );
+
+    tier_gate::run_entry(x86::goldilocks::is_zero_avx2, |token, entry| {
+        drive_zero::<Goldilocks>(
+            GLD_QUERY_LANES,
+            &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+            |row| entry(token, row),
+        );
+    });
+    tier_gate::run_entry(x86::goldilocks::is_equal_avx2, |token, entry| {
+        drive_equal::<Goldilocks>(
+            GLD_QUERY_LANES,
+            &[
+                (GLD_ONE_ALIASES, GLD_ROTATED_ONE_ALIASES),
+                (GLD_ZERO_ALIASES, ZERO_LANE),
+                (GLD_MAX_ALIASES, GLD_MAX_ALIASES),
+            ],
+            |left, right| entry(token, left, right),
+        );
+    });
+    tier_gate::run_entry(x86::goldilocks::canonicalize_assign_avx2, |token, entry| {
+        drive_canonicalize::<Goldilocks>(
+            GLD_QUERY_LANES,
+            &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+            |dst| entry(token, dst),
+        );
+    });
+    tier_gate::run_entry(x86::goldilocks::is_zero_sse42, |token, entry| {
+        drive_zero::<Goldilocks>(
+            GLD_QUERY_LANES,
+            &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+            |row| entry(token, row),
+        );
+    });
+    tier_gate::run_entry(x86::goldilocks::is_equal_sse42, |token, entry| {
+        drive_equal::<Goldilocks>(
+            GLD_QUERY_LANES,
+            &[
+                (GLD_ONE_ALIASES, GLD_ROTATED_ONE_ALIASES),
+                (GLD_ZERO_ALIASES, ZERO_LANE),
+                (GLD_MAX_ALIASES, GLD_MAX_ALIASES),
+            ],
+            |left, right| entry(token, left, right),
+        );
+    });
+    tier_gate::run_entry(
+        x86::goldilocks::canonicalize_assign_sse42,
+        |token, entry| {
+            drive_canonicalize::<Goldilocks>(
+                GLD_QUERY_LANES,
+                &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+                |dst| entry(token, dst),
+            );
+        },
+    );
+}
 
 #[test]
 #[allow(clippy::too_many_lines)]

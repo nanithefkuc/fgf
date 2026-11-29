@@ -17,9 +17,9 @@ mod avx512;
 mod sse42;
 
 pub use avx2::{
-    add_assign_avx2, add_assign_scalar_avx2, mul_add_avx2, mul_assign_avx2,
-    mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2, sub_assign_avx2,
-    sub_assign_scalar_avx2,
+    add_assign_avx2, add_assign_scalar_avx2, canonicalize_assign_avx2, is_equal_avx2, is_zero_avx2,
+    mul_add_avx2, mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2,
+    mul_into_avx2, sub_assign_avx2, sub_assign_scalar_avx2,
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
@@ -28,9 +28,9 @@ pub use avx512::{
     sub_assign_scalar_avx512,
 };
 pub use sse42::{
-    add_assign_scalar_sse42, add_assign_sse42, mul_add_sse42, mul_assign_sse42,
-    mul_elementwise_assign_sse42, mul_elementwise_sse42, mul_into_sse42, sub_assign_scalar_sse42,
-    sub_assign_sse42,
+    add_assign_scalar_sse42, add_assign_sse42, canonicalize_assign_sse42, is_equal_sse42,
+    is_zero_sse42, mul_add_sse42, mul_assign_sse42, mul_elementwise_assign_sse42,
+    mul_elementwise_sse42, mul_into_sse42, sub_assign_scalar_sse42, sub_assign_sse42,
 };
 
 use crate::field::goldilocks;

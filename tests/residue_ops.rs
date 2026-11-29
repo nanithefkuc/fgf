@@ -83,6 +83,49 @@ fn packed_queries_and_canonicalization_accept_aliases() {
 }
 
 #[test]
+fn packed_queries_hit_alias_edges_at_many_lengths() {
+    use fgf::extension::QuadMersenne31;
+    use fgf::prime::{Goldilocks, Mersenne31};
+
+    /// Canonical bytes from the scalar field codec, never the queries under
+    /// test.
+    fn canonical<F: FieldBuffer>(row: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(row.len());
+        for lane in row.chunks_exact(F::BYTES) {
+            let mut encoded = vec![0u8; F::BYTES];
+            F::encode(&mut encoded, F::decode(lane));
+            out.extend_from_slice(&encoded);
+        }
+        out
+    }
+
+    fn check<F: FieldBuffer>(aliases: &[u64]) {
+        for lanes in [0, 1, 3, 8, 17, 64] {
+            let mut row = Vec::with_capacity(lanes * F::BYTES);
+            for index in 0..lanes {
+                let bytes = aliases[index % aliases.len()].to_le_bytes();
+                row.extend_from_slice(&bytes[..F::BYTES]);
+            }
+            let expected = canonical::<F>(&row);
+            let zero = expected.iter().all(|&byte| byte == 0);
+            assert_eq!(ops::is_zero::<F>(&row), zero, "lanes={lanes}");
+            assert!(ops::is_equal::<F>(&row, &expected), "lanes={lanes}");
+            assert!(ops::is_equal::<F>(&row, &row), "lanes={lanes}");
+            let mut got = row.clone();
+            ops::canonicalize_assign::<F>(&mut got);
+            assert_eq!(got, expected, "lanes={lanes}");
+            assert_eq!(ops::is_zero::<F>(&expected), zero, "lanes={lanes}");
+        }
+    }
+
+    check::<Mersenne31>(&[0xffff_fffe, 0x7fff_ffff, 0]);
+    check::<Mersenne31>(&[u64::from(u32::MAX), 1, 0x8000_0000]);
+    check::<QuadMersenne31>(&[0xffff_fffe, 0x7fff_ffff, 0]);
+    check::<QuadMersenne31>(&[u64::from(u32::MAX), 0x7fff_ffff_0000_0001, 1]);
+    check::<Goldilocks>(&[u64::MAX, 0xffff_ffff_0000_0001, 0]);
+}
+
+#[test]
 fn packed_component_aliases_over_gf2_canonicalize_both_coordinates() {
     use fgf::extension::{Components, Extension, ExtensionSpec, Relation};
 

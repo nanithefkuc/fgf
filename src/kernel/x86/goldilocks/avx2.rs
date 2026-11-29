@@ -446,3 +446,69 @@ pub fn sub_assign_scalar_avx2(_token: archmage::X64V3Token, dst: &mut [u8], valu
     }
     prime::sub_assign_scalar::<Goldilocks>(dst_tail, Elem::<Goldilocks>::from_raw(value));
 }
+
+/// Whether every raw `u64` lane is zero modulo `p`, AVX2.
+///
+/// # Panics
+/// Panics on a partial trailing lane.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn is_zero_avx2(_token: archmage::X64V3Token, row: &[u8]) -> bool {
+    check_elem_multiple("goldilocks::is_zero_avx2", row.len(), 8);
+    let pcst = _mm256_set1_epi64x(P);
+    let pm1 = _mm256_set1_epi64x(PM1);
+    let (lanes, tail) = row.as_chunks::<32>();
+    for lane in lanes {
+        let value = canon(_mm256_loadu_si256(lane), pcst, pm1);
+        if _mm256_testz_si256(value, value) == 0 {
+            return false;
+        }
+    }
+    super::sse42::is_zero_sse42(_token.v2(), tail)
+}
+
+/// Whether corresponding raw lanes are equal modulo `p`, AVX2.
+///
+/// # Panics
+/// Panics unless both buffers hold the same whole number of lanes.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn is_equal_avx2(_token: archmage::X64V3Token, left: &[u8], right: &[u8]) -> bool {
+    check_equal(
+        "goldilocks::is_equal_avx2",
+        "left",
+        left.len(),
+        "right",
+        right.len(),
+    );
+    check_elem_multiple("goldilocks::is_equal_avx2", left.len(), 8);
+    let pcst = _mm256_set1_epi64x(P);
+    let pm1 = _mm256_set1_epi64x(PM1);
+    let (left_lanes, left_tail) = left.as_chunks::<32>();
+    let (right_lanes, right_tail) = right.as_chunks::<32>();
+    for (left_lane, right_lane) in left_lanes.iter().zip(right_lanes) {
+        let a = canon(_mm256_loadu_si256(left_lane), pcst, pm1);
+        let b = canon(_mm256_loadu_si256(right_lane), pcst, pm1);
+        if _mm256_movemask_epi8(_mm256_cmpeq_epi64(a, b)) != -1 {
+            return false;
+        }
+    }
+    super::sse42::is_equal_sse42(_token.v2(), left_tail, right_tail)
+}
+
+/// Canonicalize raw `u64` lanes in place, AVX2.
+///
+/// # Panics
+/// Panics on a partial trailing lane.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn canonicalize_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8]) {
+    check_elem_multiple("goldilocks::canonicalize_assign_avx2", dst.len(), 8);
+    let pcst = _mm256_set1_epi64x(P);
+    let pm1 = _mm256_set1_epi64x(PM1);
+    let (lanes, tail) = dst.as_chunks_mut::<32>();
+    for lane in lanes {
+        _mm256_storeu_si256(lane, canon(_mm256_loadu_si256(&*lane), pcst, pm1));
+    }
+    super::sse42::canonicalize_assign_sse42(_token.v2(), tail);
+}

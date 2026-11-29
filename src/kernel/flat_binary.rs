@@ -32,6 +32,7 @@ macro_rules! flat_dispatch {
                 mul_add_scatter_plan, mul_add_gather_plan, mul_into_gather_plan,
                 mul_add_matrix_plan, mul_into_matrix_plan, mul_add_matrix_at_plan,
                 mul_into_matrix_at_plan, add_assign_scalar, sub_assign_scalar,
+                is_zero, is_equal, canonicalize_assign,
             );
 
             #[inline]

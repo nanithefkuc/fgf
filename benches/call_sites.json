@@ -134,6 +134,138 @@
       "macro": "prime_dispatch"
     },
     {
+      "call": "$crate::kernel::x86::$kernels::canonicalize_assign_avx2",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::goldilocks::avx2::canonicalize_assign_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::canonicalize_assign_avx2",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::canonicalize_assign_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::canonicalize_assign_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::canonicalize_assign_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::canonicalize_assign_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::canonicalize_assign_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_equal_avx2",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::goldilocks::avx2::is_equal_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_equal_avx2",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::is_equal_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_equal_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::is_equal_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_equal_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::is_equal_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_zero_avx2",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::goldilocks::avx2::is_zero_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_zero_avx2",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::is_zero_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_zero_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::is_zero_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::is_zero_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::is_zero_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
       "call": "$crate::kernel::x86::$kernels::mul_add_avx2",
       "caller": "",
       "count": 1,
@@ -602,6 +734,54 @@
       "entry": "fgf::kernel::x86::quad_mersenne31::avx2::add_assign_avx2",
       "file": "src/kernel/x86/quad_mersenne31/avx2.rs",
       "module": "fgf::kernel::x86::quad_mersenne31::avx2"
+    },
+    {
+      "call": "crate::kernel::x86::mersenne31::canonicalize_assign_avx2",
+      "caller": "canonicalize_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::canonicalize_assign_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "crate::kernel::x86::mersenne31::canonicalize_assign_sse42",
+      "caller": "canonicalize_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::canonicalize_assign_sse42",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "crate::kernel::x86::mersenne31::is_equal_avx2",
+      "caller": "is_equal",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::is_equal_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "crate::kernel::x86::mersenne31::is_equal_sse42",
+      "caller": "is_equal",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::is_equal_sse42",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "crate::kernel::x86::mersenne31::is_zero_avx2",
+      "caller": "is_zero",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::is_zero_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "crate::kernel::x86::mersenne31::is_zero_sse42",
+      "caller": "is_zero",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::is_zero_sse42",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
     },
     {
       "call": "crate::kernel::x86::quad_mersenne31::add_assign_avx2",
@@ -1154,6 +1334,54 @@
       "entry": "fgf::kernel::x86::quad_mersenne31::avx2::mul_into_avx2",
       "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
       "module": "fgf::kernel::x86::quad_mersenne31::avx512"
+    },
+    {
+      "call": "super::sse42::canonicalize_assign_sse42",
+      "caller": "canonicalize_assign_avx2",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::canonicalize_assign_sse42",
+      "file": "src/kernel/x86/goldilocks/avx2.rs",
+      "module": "fgf::kernel::x86::goldilocks::avx2"
+    },
+    {
+      "call": "super::sse42::canonicalize_assign_sse42",
+      "caller": "canonicalize_assign_avx2",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::canonicalize_assign_sse42",
+      "file": "src/kernel/x86/mersenne31/avx2.rs",
+      "module": "fgf::kernel::x86::mersenne31::avx2"
+    },
+    {
+      "call": "super::sse42::is_equal_sse42",
+      "caller": "is_equal_avx2",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::is_equal_sse42",
+      "file": "src/kernel/x86/goldilocks/avx2.rs",
+      "module": "fgf::kernel::x86::goldilocks::avx2"
+    },
+    {
+      "call": "super::sse42::is_equal_sse42",
+      "caller": "is_equal_avx2",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::is_equal_sse42",
+      "file": "src/kernel/x86/mersenne31/avx2.rs",
+      "module": "fgf::kernel::x86::mersenne31::avx2"
+    },
+    {
+      "call": "super::sse42::is_zero_sse42",
+      "caller": "is_zero_avx2",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::is_zero_sse42",
+      "file": "src/kernel/x86/goldilocks/avx2.rs",
+      "module": "fgf::kernel::x86::goldilocks::avx2"
+    },
+    {
+      "call": "super::sse42::is_zero_sse42",
+      "caller": "is_zero_avx2",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::is_zero_sse42",
+      "file": "src/kernel/x86/mersenne31/avx2.rs",
+      "module": "fgf::kernel::x86::mersenne31::avx2"
     },
     {
       "call": "super::x86::bytes::count_ones_avx512",

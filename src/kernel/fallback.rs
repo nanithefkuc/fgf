@@ -313,6 +313,36 @@ pub(crate) fn sub_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: &F::Prepa
     }
 }
 
+/// Whether every lane decodes to zero.
+pub(crate) fn is_zero<F: FieldBuffer>(row: &[u8]) -> bool {
+    if F::Characteristic::CHARACTERISTIC == 2 && F::STORAGE_BITS == F::DEGREE {
+        return row.iter().all(|&byte| byte == 0);
+    }
+    row.chunks_exact(F::BYTES)
+        .all(|lane| F::decode(lane).is_zero())
+}
+
+/// Whether corresponding lanes decode to equal values.
+pub(crate) fn is_equal<F: FieldBuffer>(left: &[u8], right: &[u8]) -> bool {
+    if F::Characteristic::CHARACTERISTIC == 2 && F::STORAGE_BITS == F::DEGREE {
+        return left == right;
+    }
+    left.chunks_exact(F::BYTES)
+        .zip(right.chunks_exact(F::BYTES))
+        .all(|(a, b)| a == b || F::decode(a) == F::decode(b))
+}
+
+/// Canonicalize every lane in place.
+pub(crate) fn canonicalize_assign<F: FieldBuffer>(dst: &mut [u8]) {
+    if F::Characteristic::CHARACTERISTIC == 2 && F::STORAGE_BITS == F::DEGREE {
+        return;
+    }
+    for lane in dst.chunks_exact_mut(F::BYTES) {
+        let value = F::decode(lane);
+        F::encode(lane, value);
+    }
+}
+
 /// Emit one forwarding entry of the dispatch contracts, selected by
 /// operation name.
 ///
@@ -603,6 +633,33 @@ macro_rules! fallback_entry {
             $crate::kernel::fallback::sub_assign_scalar::<Self>(dst, value)
         }
     };
+    (row is_zero) => {
+        #[inline]
+        fn is_zero(_proof: $crate::field::dispatch::RawDispatch, row: &[u8]) -> bool
+        where
+            Self: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::fallback::is_zero::<Self>(row)
+        }
+    };
+    (row is_equal) => {
+        #[inline]
+        fn is_equal(_proof: $crate::field::dispatch::RawDispatch, left: &[u8], right: &[u8]) -> bool
+        where
+            Self: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::fallback::is_equal::<Self>(left, right)
+        }
+    };
+    (row canonicalize_assign) => {
+        #[inline]
+        fn canonicalize_assign(_proof: $crate::field::dispatch::RawDispatch, dst: &mut [u8])
+        where
+            Self: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::fallback::canonicalize_assign::<Self>(dst)
+        }
+    };
 
     (storage backend) => {
         #[inline]
@@ -889,6 +946,34 @@ macro_rules! fallback_entry {
             value: &Self::Prepared,
         ) {
             $crate::kernel::fallback::sub_assign_scalar::<F>(dst, value)
+        }
+    };
+    (storage is_zero) => {
+        #[inline]
+        fn is_zero<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
+            _proof: $crate::field::dispatch::RawDispatch,
+            row: &[u8],
+        ) -> bool {
+            $crate::kernel::fallback::is_zero::<F>(row)
+        }
+    };
+    (storage is_equal) => {
+        #[inline]
+        fn is_equal<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
+            _proof: $crate::field::dispatch::RawDispatch,
+            left: &[u8],
+            right: &[u8],
+        ) -> bool {
+            $crate::kernel::fallback::is_equal::<F>(left, right)
+        }
+    };
+    (storage canonicalize_assign) => {
+        #[inline]
+        fn canonicalize_assign<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
+            _proof: $crate::field::dispatch::RawDispatch,
+            dst: &mut [u8],
+        ) {
+            $crate::kernel::fallback::canonicalize_assign::<F>(dst)
         }
     };
 }

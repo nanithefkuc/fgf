@@ -33,6 +33,9 @@ All notable changes to this project are documented here. The format follows
   serve FanPaar2 and FanPaar4 scalar arithmetic from fixed-width lookup
   tables instead of the descriptor interpreter.
   [#155](https://github.com/nanithefkuc/fgf/issues/155).
+- Accelerate packed zero, equality, and canonicalization queries on Mersenne31,
+  QuadMersenne31, and Goldilocks with safe x86 SIMD kernels.
+  [#154](https://github.com/nanithefkuc/fgf/issues/154).
 - Development tooling: the hosted coverage gate runs as sharded jobs, with the
   GFNI and AVX-512 tiers under Intel SDE, so its result no longer depends on
   the runner's CPU. [#144](https://github.com/nanithefkuc/fgf/issues/144),

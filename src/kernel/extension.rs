@@ -388,6 +388,21 @@ where
             proof, dst, value,
         );
     }
+
+    #[inline]
+    fn is_zero(proof: RawDispatch, row: &[u8]) -> bool {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::is_zero::<Self>(proof, row)
+    }
+
+    #[inline]
+    fn is_equal(proof: RawDispatch, left: &[u8], right: &[u8]) -> bool {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::is_equal::<Self>(proof, left, right)
+    }
+
+    #[inline]
+    fn canonicalize_assign(proof: RawDispatch, dst: &mut [u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::canonicalize_assign::<Self>(proof, dst);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -857,8 +872,8 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
     }
 
     fallback_defaults!(
-        storage: mul_elementwise_assign, add_assign_scalar,
-        sub_assign_scalar,
+        storage: mul_elementwise_assign, add_assign_scalar, sub_assign_scalar,
+        is_zero, is_equal, canonicalize_assign,
     );
 }
 
@@ -1063,6 +1078,54 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
             return quad_mersenne31::sub_assign_scalar(dst, quad::<B, D>(*value));
         }
         prime::sub_assign_scalar::<F>(dst, Elem { raw: *value });
+    }
+
+    fn is_zero<F: StorageRow<B, D, Self>>(_proof: RawDispatch, row: &[u8]) -> bool {
+        if is_quad_mersenne::<F>() {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            match crate::kernel::quad_mersenne_add_token() {
+                crate::kernel::QuadMersenneAddToken::V3(token) => {
+                    return crate::kernel::x86::mersenne31::is_zero_avx2(token, row);
+                }
+                crate::kernel::QuadMersenneAddToken::V2(token) => {
+                    return crate::kernel::x86::mersenne31::is_zero_sse42(token, row);
+                }
+                crate::kernel::QuadMersenneAddToken::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::is_zero::<F>(row)
+    }
+
+    fn is_equal<F: StorageRow<B, D, Self>>(_proof: RawDispatch, left: &[u8], right: &[u8]) -> bool {
+        if is_quad_mersenne::<F>() {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            match crate::kernel::quad_mersenne_add_token() {
+                crate::kernel::QuadMersenneAddToken::V3(token) => {
+                    return crate::kernel::x86::mersenne31::is_equal_avx2(token, left, right);
+                }
+                crate::kernel::QuadMersenneAddToken::V2(token) => {
+                    return crate::kernel::x86::mersenne31::is_equal_sse42(token, left, right);
+                }
+                crate::kernel::QuadMersenneAddToken::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::is_equal::<F>(left, right)
+    }
+
+    fn canonicalize_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8]) {
+        if is_quad_mersenne::<F>() {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            match crate::kernel::quad_mersenne_add_token() {
+                crate::kernel::QuadMersenneAddToken::V3(token) => {
+                    return crate::kernel::x86::mersenne31::canonicalize_assign_avx2(token, dst);
+                }
+                crate::kernel::QuadMersenneAddToken::V2(token) => {
+                    return crate::kernel::x86::mersenne31::canonicalize_assign_sse42(token, dst);
+                }
+                crate::kernel::QuadMersenneAddToken::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::canonicalize_assign::<F>(dst);
     }
     fallback_defaults!(
         storage: add_gather_offsets, mul_add_scatter_plan, mul_add_gather_plan,
