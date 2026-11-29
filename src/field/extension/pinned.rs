@@ -162,6 +162,29 @@ impl Instance {
         }
     }
 
+    /// The unique square root of a canonical instance word.
+    ///
+    /// # Panics
+    /// Panics for [`Instance::QuadMersenne31`], whose characteristic is odd
+    /// and which is therefore not a binary field.
+    #[inline]
+    pub const fn sqrt(self, value: u64) -> u64 {
+        match self {
+            Self::Rijndael16 => tower::rijndael16_sqrt(value as u16) as u64,
+            Self::Rijndael32 => tower::rijndael32_sqrt(value as u32) as u64,
+            Self::Rijndael64 => tower::rijndael64_sqrt(value),
+            Self::FanPaar2 => tower::fanpaar2_sqrt(value as u8) as u64,
+            Self::FanPaar4 => tower::fanpaar4_sqrt(value as u8) as u64,
+            Self::FanPaar8 => tower::fanpaar8_sqrt(value as u8) as u64,
+            Self::FanPaar16 => tower::fanpaar16_sqrt(value as u16) as u64,
+            Self::FanPaar32 => tower::fanpaar32_sqrt(value as u32) as u64,
+            Self::FanPaar64 => tower::fanpaar64_sqrt(value),
+            Self::QuadMersenne31 => {
+                panic!("the quadratic Mersenne extension is not a binary field")
+            }
+        }
+    }
+
     /// The multiplicative inverse of a canonical instance word, zero to
     /// zero.
     #[inline]

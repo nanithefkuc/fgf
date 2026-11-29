@@ -335,6 +335,12 @@ const fn aes_inv(a: u8) -> u8 {
         .to_raw()
 }
 
+const fn aes_sqrt(a: u8) -> u8 {
+    Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
+        .sqrt()
+        .to_raw()
+}
+
 // Splitting the raw word into halves: the truncation IS the operation.
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_mul(a: u16, b: u16) -> u16 {
@@ -355,6 +361,18 @@ pub(crate) const fn rijndael16_square(a: u16) -> u16 {
     let x12 = aes_square(x1);
     let lo = x02 ^ aes_mul(0x20, x12);
     (lo as u16) | ((x12 as u16) << 8)
+}
+
+// The square root inverts `(a, b) -> (a^2 + c0*b^2, b^2)`: the high
+// component is a base square root, and the low one is a base square root of
+// `u ^ c0*v` with `v` the high component's square.
+// Splitting the raw word into halves: the truncation IS the operation.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn rijndael16_sqrt(a: u16) -> u16 {
+    let (u, v) = (a as u8, (a >> 8) as u8);
+    let hi = aes_sqrt(v);
+    let lo = aes_sqrt(u ^ aes_mul(0x20, v));
+    (lo as u16) | ((hi as u16) << 8)
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
@@ -404,6 +422,15 @@ pub(crate) const fn rijndael32_square(a: u32) -> u32 {
 
 // Splitting the raw word into halves: the truncation IS the operation.
 #[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn rijndael32_sqrt(a: u32) -> u32 {
+    let (u, v) = (a as u16, (a >> 16) as u16);
+    let hi = rijndael16_sqrt(v);
+    let lo = rijndael16_sqrt(u ^ rijndael16_mul(0x2000, v));
+    (lo as u32) | ((hi as u32) << 16)
+}
+
+// Splitting the raw word into halves: the truncation IS the operation.
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael32_inv(a: u32) -> u32 {
     if a == 0 {
         return 0;
@@ -441,6 +468,15 @@ pub(crate) const fn rijndael64_square(a: u64) -> u64 {
     let x12 = x1.square();
     let lo = x02.add(Elem::<Rijndael32Field>::from_raw(0x2000_0000).mul(x12));
     (lo.to_raw() as u64) | ((x12.to_raw() as u64) << 32)
+}
+
+// Splitting the raw word into halves: the truncation IS the operation.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn rijndael64_sqrt(a: u64) -> u64 {
+    let (u, v) = (a as u32, (a >> 32) as u32);
+    let hi = rijndael32_sqrt(v);
+    let lo = rijndael32_sqrt(u ^ rijndael32_mul(0x2000_0000, v));
+    (lo as u64) | ((hi as u64) << 32)
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
@@ -712,6 +748,116 @@ pub(crate) const fn fanpaar4_inv(a: u8) -> u8 {
     FP4_INV[(a & 0xF) as usize]
 }
 
+// The square roots of the three smallest levels are complete tables: squaring
+// is a bijection on each, so inverting it is one indexed load. The masks keep
+// dirty high bits out of the indexing, matching `canonical`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP2_SQRT: [u8; 4] = {
+    let mut table = [0u8; 4];
+    let mut i = 0;
+    while i < 4 {
+        table[fp_multiply_rec(i as u64, i as u64, 2) as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP4_SQRT: [u8; 16] = {
+    let mut table = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        table[fp_multiply_rec(i as u64, i as u64, 4) as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless
+)]
+static FP8_SQRT: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[fp_multiply_rec(i as u64, i as u64, 8) as usize] = i as u8;
+        i += 1;
+    }
+    table
+};
+
+/// The inverse of one level's `mul_alpha`.
+///
+/// `mul_alpha(x0 + x1*t) = x1 + (x0 + alpha(x1))*t`, so the inverse of
+/// `y0 + y1*t` is `(y1 + alpha(y0)) + y0*t`.
+const fn fp_inv_alpha(value: u64, bits: u32) -> u64 {
+    let half = bits / 2;
+    let low = value & fp_low_mask(half);
+    let high = (value >> half) & fp_low_mask(half);
+    (high ^ fp_mul_alpha(low, half)) | (low << half)
+}
+
+#[inline]
+pub(crate) const fn fanpaar2_sqrt(a: u8) -> u8 {
+    FP2_SQRT[(a & 0x3) as usize]
+}
+
+#[inline]
+pub(crate) const fn fanpaar4_sqrt(a: u8) -> u8 {
+    FP4_SQRT[(a & 0xF) as usize]
+}
+
+#[inline]
+pub(crate) const fn fanpaar8_sqrt(a: u8) -> u8 {
+    FP8_SQRT[a as usize]
+}
+
+// Above the byte level the square is `(a^2 + b^2) + alpha(b^2)*t`, so the
+// high component recovers `b^2` through the exact inverse of `mul_alpha` and
+// the low component is `a^2`; each half then takes its own square root.
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub(crate) const fn fanpaar16_sqrt(a: u16) -> u16 {
+    let lo = (a & 0xFF) as u64;
+    let hi = (a >> 8) as u64;
+    let high_square = fp_inv_alpha(hi, 8);
+    let high = fanpaar8_sqrt(high_square as u8);
+    let low = fanpaar8_sqrt((lo ^ high_square) as u8);
+    (low as u16) | ((high as u16) << 8)
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub(crate) const fn fanpaar32_sqrt(a: u32) -> u32 {
+    let lo = (a & 0xFFFF) as u64;
+    let hi = (a >> 16) as u64;
+    let high_square = fp_inv_alpha(hi, 16);
+    let high = fanpaar16_sqrt(high_square as u16);
+    let low = fanpaar16_sqrt((lo ^ high_square) as u16);
+    (low as u32) | ((high as u32) << 16)
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn fanpaar64_sqrt(a: u64) -> u64 {
+    let lo = a & 0xFFFF_FFFF;
+    let hi = a >> 32;
+    let high_square = fp_inv_alpha(hi, 32);
+    let high = fanpaar32_sqrt(high_square as u32);
+    let low = fanpaar32_sqrt((lo ^ high_square) as u32);
+    (low as u64) | ((high as u64) << 32)
+}
+
 // ---------------------------------------------------------------------------
 // Instance const surfaces and generators.
 
@@ -720,7 +866,7 @@ pub(crate) const fn fanpaar4_inv(a: u8) -> u8 {
 macro_rules! instance_surface {
     (
         $field:ty, $raw:ty, $bytes:literal, mask: $mask:expr,
-        mul: $mul:path, square: $square:path, inv: $inv:path
+        mul: $mul:path, square: $square:path, sqrt: $sqrt:path, inv: $inv:path
     ) => {
         impl Elem<$field> {
             /// Wraps a raw storage word, keeping the coordinate bits.
@@ -784,6 +930,18 @@ macro_rules! instance_surface {
             pub const fn square(self) -> Self {
                 Elem {
                     raw: $square(self.raw),
+                }
+            }
+
+            /// Returns the unique square root of the element.
+            ///
+            /// In characteristic two squaring is a field automorphism, so
+            /// every element has exactly one square root and `sqrt(0) == 0`.
+            #[inline]
+            #[must_use]
+            pub const fn sqrt(self) -> Self {
+                Elem {
+                    raw: $sqrt(self.raw),
                 }
             }
 
@@ -914,23 +1072,32 @@ macro_rules! instance_generator {
 }
 
 instance_surface!(Rijndael16Field, u16, 2, mask: u16::MAX,
-    mul: rijndael16_mul, square: rijndael16_square, inv: rijndael16_inv);
+    mul: rijndael16_mul, square: rijndael16_square, sqrt: rijndael16_sqrt,
+    inv: rijndael16_inv);
 instance_surface!(Rijndael32Field, u32, 4, mask: u32::MAX,
-    mul: rijndael32_mul, square: rijndael32_square, inv: rijndael32_inv);
+    mul: rijndael32_mul, square: rijndael32_square, sqrt: rijndael32_sqrt,
+    inv: rijndael32_inv);
 instance_surface!(Rijndael64Field, u64, 8, mask: u64::MAX,
-    mul: rijndael64_mul, square: rijndael64_square, inv: rijndael64_inv);
+    mul: rijndael64_mul, square: rijndael64_square, sqrt: rijndael64_sqrt,
+    inv: rijndael64_inv);
 instance_surface!(FanPaar2Field, u8, 1, mask: 0x3,
-    mul: fanpaar2_mul, square: fanpaar2_square, inv: fanpaar2_inv);
+    mul: fanpaar2_mul, square: fanpaar2_square, sqrt: fanpaar2_sqrt,
+    inv: fanpaar2_inv);
 instance_surface!(FanPaar4Field, u8, 1, mask: 0xF,
-    mul: fanpaar4_mul, square: fanpaar4_square, inv: fanpaar4_inv);
+    mul: fanpaar4_mul, square: fanpaar4_square, sqrt: fanpaar4_sqrt,
+    inv: fanpaar4_inv);
 instance_surface!(FanPaar8Field, u8, 1, mask: u8::MAX,
-    mul: fanpaar8_mul, square: fanpaar8_square, inv: fanpaar8_inv);
+    mul: fanpaar8_mul, square: fanpaar8_square, sqrt: fanpaar8_sqrt,
+    inv: fanpaar8_inv);
 instance_surface!(FanPaar16Field, u16, 2, mask: u16::MAX,
-    mul: fanpaar16_mul, square: fanpaar16_square, inv: fanpaar16_inv);
+    mul: fanpaar16_mul, square: fanpaar16_square, sqrt: fanpaar16_sqrt,
+    inv: fanpaar16_inv);
 instance_surface!(FanPaar32Field, u32, 4, mask: u32::MAX,
-    mul: fanpaar32_mul, square: fanpaar32_square, inv: fanpaar32_inv);
+    mul: fanpaar32_mul, square: fanpaar32_square, sqrt: fanpaar32_sqrt,
+    inv: fanpaar32_inv);
 instance_surface!(FanPaar64Field, u64, 8, mask: u64::MAX,
-    mul: fanpaar64_mul, square: fanpaar64_square, inv: fanpaar64_inv);
+    mul: fanpaar64_mul, square: fanpaar64_square, sqrt: fanpaar64_sqrt,
+    inv: fanpaar64_inv);
 
 instance_components!(Rijndael16Field, FiniteField<2, 8, Polynomial<AES>>, u16, u8, 8);
 instance_components!(Rijndael32Field, Rijndael16Field, u32, u16, 16);
@@ -1483,6 +1650,34 @@ mod tests {
                     .mul(Elem::<Normal8>::from_raw(transport(b)))
                     .to_raw();
                 assert_eq!(transport(product), image_product, "{a:#04x} * {b:#04x}");
+            }
+        }
+    }
+
+    /// `fp_inv_alpha` is the exact inverse of `fp_mul_alpha` at every level
+    /// the recursive square root inverts.
+    #[test]
+    fn fanpaar_alpha_inverse_round_trips() {
+        for bits in [2u32, 4, 8, 16, 32] {
+            let mask = fp_low_mask(bits);
+            let mut state = 0x0123_4567_89ab_cdefu64 | 1;
+            for _ in 0..512 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let value = (state ^ (state >> 29)) & mask;
+                assert_eq!(
+                    fp_mul_alpha(fp_inv_alpha(value, bits), bits),
+                    value,
+                    "bits {bits} value {value:x}"
+                );
+            }
+            for value in [0u64, 1, mask] {
+                assert_eq!(
+                    fp_mul_alpha(fp_inv_alpha(value, bits), bits),
+                    value,
+                    "bits {bits} boundary {value:x}"
+                );
             }
         }
     }

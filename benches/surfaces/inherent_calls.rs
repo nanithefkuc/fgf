@@ -15,12 +15,14 @@
 use std::hint::black_box;
 
 use fgf::FieldElem;
+use fgf::binary::BinaryField;
 use fgf::{Elem, Field};
 
 use crate::fields::{
-    Gf1e9p7, Gf2p1Poly, Gf2p2Poly, Gf2p4Poly, Gf2p8Aes, Gf2p16Rijndael, Gf2p32Rijndael,
-    Gf2p64Rijndael, Gld, M31, Qm31,
+    Gf1e9p7, Gf2p1Poly, Gf2p2Poly, Gf2p4Poly, Gf2p8Aes, Gf2p16CustomRijndael, Gf2p16FanPaar,
+    Gf2p16Rijndael, Gf2p32Rijndael, Gf2p64Poly, Gf2p64Rijndael, Gld, M31, Qm31,
 };
+
 use crate::fixture;
 use crate::registry::{self, Case, CaseCtx, Scope};
 use crate::scalar::seed_for;
@@ -46,6 +48,8 @@ const API_SQUARE: &[&str] = &["fgf::Elem::square (inherent const)"];
 const API_INV: &[&str] = &["fgf::Elem::inv (inherent const)"];
 const API_DIV: &[&str] = &["fgf::Elem::div (inherent const)"];
 const API_POW: &[&str] = &["fgf::Elem::pow (inherent const)"];
+const API_SQRT: &[&str] = &["fgf::Elem::sqrt (inherent const)"];
+const API_TRAIT_SQRT: &[&str] = &["fgf::binary::BinaryField::sqrt"];
 const API_CANONICAL: &[&str] = &["fgf::Elem::canonical (inherent const)"];
 const API_IS_ZERO: &[&str] = &["fgf::Elem::is_zero (inherent const)"];
 const API_IS_ONE: &[&str] = &["fgf::Elem::is_one (inherent const)"];
@@ -394,6 +398,85 @@ macro_rules! arithmetic_cases {
     };
 }
 
+macro_rules! sqrt_case {
+    ($label:literal, $F:ty) => {
+        registry::add(inherent_case(
+            $label,
+            "sqrt",
+            API_SQRT,
+            Scope::Steady,
+            1,
+            |case, ctx| {
+                type F = $F;
+                let mut seed = seed_for(&case.case);
+                let a = fixture::elements::<F>(4, &mut seed).remove(0);
+                {
+                    let root = Elem::<F>::sqrt(a);
+                    assert_eq!(root.square(), a, "{}: root identity", case.case);
+                    assert_eq!(
+                        <F as fgf::binary::BinaryField>::sqrt(a),
+                        root,
+                        "{}: trait oracle",
+                        case.case
+                    );
+                    assert_eq!(
+                        Elem::<F>::ZERO.sqrt(),
+                        Elem::<F>::ZERO,
+                        "{}: zero root",
+                        case.case
+                    );
+                }
+                registry::time(case, ctx, "scalar", || {
+                    let root = Elem::<F>::sqrt(black_box(a));
+                    fixture::observe(root);
+                });
+            },
+        ));
+    };
+}
+
+macro_rules! trait_sqrt_case {
+    ($label:literal, $F:ty) => {
+        registry::add(inherent_case(
+            $label,
+            "sqrt",
+            API_TRAIT_SQRT,
+            Scope::Steady,
+            1,
+            |case, ctx| {
+                type F = $F;
+                let mut seed = seed_for(&case.case);
+                let a = fixture::elements::<F>(4, &mut seed).remove(0);
+                {
+                    let root = <F as BinaryField>::sqrt(a);
+                    assert_eq!(
+                        <Elem<F> as FieldElem>::square(root),
+                        a,
+                        "{}: root identity",
+                        case.case
+                    );
+                    assert_eq!(
+                        <F as BinaryField>::sqrt(<Elem<F> as FieldElem>::square(a)),
+                        a,
+                        "{}: square-root identity",
+                        case.case
+                    );
+                    assert_eq!(
+                        <F as BinaryField>::sqrt(Elem::<F>::ZERO),
+                        Elem::<F>::ZERO,
+                        "{}: zero root",
+                        case.case
+                    );
+                }
+                registry::time(case, ctx, "scalar", || {
+                    let root = <F as BinaryField>::sqrt(black_box(a));
+                    fixture::observe(root);
+                });
+            },
+        ));
+    };
+}
+
 macro_rules! canonical_case {
     ($label:literal, $F:ty) => {
         registry::add(inherent_case(
@@ -501,13 +584,26 @@ pub fn register() {
             classification_cases!($label, $F);
         };
     }
-    inherent!("gf2p1-poly", Gf2p1Poly);
-    inherent!("gf2p2-poly", Gf2p2Poly);
-    inherent!("gf2p4-poly", Gf2p4Poly);
-    inherent!("gf2p8-aes", Gf2p8Aes);
-    inherent!("gf2p16-rijndael", Gf2p16Rijndael);
-    inherent!("gf2p32-rijndael", Gf2p32Rijndael);
-    inherent!("gf2p64-rijndael", Gf2p64Rijndael);
+    // Binary families additionally declare the inherent square root and the
+    // sealed `BinaryField::sqrt` contract.
+    macro_rules! binary_inherent {
+        ($label:literal, $F:ty) => {
+            inherent!($label, $F);
+            sqrt_case!($label, $F);
+        };
+    }
+    binary_inherent!("gf2p1-poly", Gf2p1Poly);
+    binary_inherent!("gf2p2-poly", Gf2p2Poly);
+    binary_inherent!("gf2p4-poly", Gf2p4Poly);
+    binary_inherent!("gf2p8-aes", Gf2p8Aes);
+    binary_inherent!("gf2p16-rijndael", Gf2p16Rijndael);
+    binary_inherent!("gf2p32-rijndael", Gf2p32Rijndael);
+    binary_inherent!("gf2p64-rijndael", Gf2p64Rijndael);
+    sqrt_case!("gf2p16-fanpaar", Gf2p16FanPaar);
+    sqrt_case!("gf2p64-poly", Gf2p64Poly);
+    // A custom binary extension declares no inherent scalar method, so the
+    // case calls the sealed contract directly.
+    trait_sqrt_case!("gf2p16-custom-rijndael", Gf2p16CustomRijndael);
     // The residue row declares no inherent byte conversion.
     raw_case!("gf1e9p7", Gf1e9p7);
     arithmetic_cases!("gf1e9p7", Gf1e9p7);

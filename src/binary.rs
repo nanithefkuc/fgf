@@ -97,6 +97,13 @@
 //! conversions, and arithmetic, plus `mul_alpha` on Fan-Paar GF(2^8),
 //! GF(2^16), and GF(2^32).
 //!
+//! # Square roots
+//!
+//! Squaring is a field automorphism in characteristic two, so every element
+//! has exactly one square root. [`BinaryField::sqrt`] returns the `y` with
+//! `y^2 == x` for every `x`, and `sqrt(0) == 0`. The flat rows and the
+//! shipped towers also carry an inherent `const` `sqrt` method.
+//!
 //! # Totality and canonicalization
 //!
 //! By crate-wide convention `inv(0) == 0` and `x / 0 == 0`, in every build

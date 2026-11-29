@@ -17,6 +17,12 @@ All notable changes to this project are documented here. The format follows
   frozen degrees one, two, four, and eight.
   [#148](https://github.com/nanithefkuc/fgf/issues/148),
   [#152](https://github.com/nanithefkuc/fgf/issues/152).
+- Add characteristic-two square roots: the sealed `BinaryField::sqrt`
+  returns the unique root with `sqrt(x)^2 == x` and `sqrt(0) == 0` for every
+  flat binary row, the shipped Rijndael and Fan-Paar towers, and
+  user-defined binary extension rows. Flat rows and shipped towers also
+  carry an inherent `const sqrt`.
+  [#153](https://github.com/nanithefkuc/fgf/issues/153).
 - Compare packed rows by value and canonicalize them in place without scratch.
   [#147](https://github.com/nanithefkuc/fgf/issues/147).
 
