@@ -212,7 +212,9 @@ pub(crate) fn set_range(dst: &mut [u8], from: usize, to: usize) {
 /// On `V4x` the whole words are counted by the 64-byte `VPOPCNTQ` kernel.
 /// The portable fold runs eight independent popcount accumulators: a single
 /// `total += word.count_ones()` chain pins the loop to `popcnt` latency,
-/// while split accumulators keep independent dependency chains.
+/// while split accumulators keep independent dependency chains. It walks the
+/// whole words in fixed 64-byte blocks, one word per accumulator, so the loop
+/// body carries no per-word end-of-slice check.
 /// Either way the partial last word is masked to its live bits.
 ///
 /// The caller keeps `bits` within `u32::MAX`, so the count fits the return
@@ -235,40 +237,59 @@ fn whole_word_weight(words: &[u8]) -> u32 {
         #[allow(clippy::cast_possible_truncation)]
         return super::x86::bytes::count_ones_avx512(token, words) as u32;
     }
-    let mut w = words.chunks_exact(8);
-    let count = words.len() / 8;
+    let (blocks, tail) = words.as_chunks::<64>();
     let mut acc = [0u32; 8];
-    for _ in 0..count / 8 {
-        for lane in &mut acc {
-            *lane += next_word(&mut w).count_ones();
+    for block in blocks {
+        let (block_words, _) = block.as_chunks::<8>();
+        for (lane, &word) in acc.iter_mut().zip(block_words) {
+            *lane += u64::from_ne_bytes(word).count_ones();
         }
     }
     let mut total = acc.iter().sum::<u32>();
-    for _ in count / 8 * 8..count {
-        total += next_word(&mut w).count_ones();
+    let (tail_words, _) = tail.as_chunks::<8>();
+    for &word in tail_words {
+        total += u64::from_ne_bytes(word).count_ones();
     }
     total
 }
 
+/// XORs word `i` of `a & b` into `lanes[i % 8]` for each listed word `i` of
+/// two equal fixed-size chunks, written out word by word.
+macro_rules! fold_words {
+    ($lanes:ident, $a:expr, $b:expr; $($word:literal)*) => {{
+        let (a, _) = $a.as_chunks::<8>();
+        let (b, _) = $b.as_chunks::<8>();
+        $($lanes[$word % 8] ^= u64::from_ne_bytes(a[$word]) & u64::from_ne_bytes(b[$word]);)*
+    }};
+}
+
 /// Parity of the GF(2) inner product over the live bits: 0 or 1.
 ///
-/// Four independent XOR accumulators, folded once at the end: a single
-/// accumulator serializes every AND-XOR on one register.
+/// Whole words are walked in fixed 512-byte blocks into eight independent XOR
+/// accumulators, folded once at the end. Block bodies are written out word by
+/// word so the loop shape stays fixed across LTO and codegen-unit settings,
+/// and whole-word tails shorter than one block are handled without a second
+/// loop by [`remainder_and_fold`].
 pub(crate) fn parity(a: &[u8], b: &[u8], bits: usize) -> u32 {
     debug_assert_eq!(a.len(), b.len());
-    let words = bits / 64;
-    let mut wa = a.chunks_exact(8);
-    let mut wb = b.chunks_exact(8);
-    let (mut a0, mut a1, mut a2, mut a3) = (0u64, 0u64, 0u64, 0u64);
-    for _ in 0..words / 4 {
-        a0 ^= next_word(&mut wa) & next_word(&mut wb);
-        a1 ^= next_word(&mut wa) & next_word(&mut wb);
-        a2 ^= next_word(&mut wa) & next_word(&mut wb);
-        a3 ^= next_word(&mut wa) & next_word(&mut wb);
-    }
-    let mut acc = a0 ^ a1 ^ a2 ^ a3;
-    for _ in words / 4 * 4..words {
-        acc ^= next_word(&mut wa) & next_word(&mut wb);
+    let whole = bits / 64 * 8;
+    let (blocks_a, rest_a) = a[..whole].as_chunks::<512>();
+    let (blocks_b, rest_b) = b[..whole].as_chunks::<512>();
+    let mut acc = if blocks_a.is_empty() {
+        0
+    } else {
+        let mut lanes = [0u64; 8];
+        for (block_a, block_b) in blocks_a.iter().zip(blocks_b) {
+            fold_words!(lanes, block_a, block_b;
+                0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+                32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59
+                60 61 62 63
+            );
+        }
+        lanes.iter().fold(0, |acc, lane| acc ^ lane)
+    };
+    if !rest_a.is_empty() {
+        acc ^= remainder_and_fold(rest_a, rest_b);
     }
     let rem = bits % 64;
     if rem != 0 {
@@ -278,6 +299,37 @@ pub(crate) fn parity(a: &[u8], b: &[u8], bits: usize) -> u32 {
     acc.count_ones() & 1
 }
 
+/// XOR fold of the word ANDs of a whole-word remainder shorter than one
+/// 512-byte block.
+///
+/// Decomposes any whole-word remainder (`0..512` bytes, multiple of 8) into at
+/// most one fixed-size step each of 256, 128, 64, 32, 16, and 8 bytes, using
+/// its own accumulator array so the main block loop's registers stay separate.
+#[inline]
+fn remainder_and_fold(mut rest_a: &[u8], mut rest_b: &[u8]) -> u64 {
+    let mut lanes = [0u64; 8];
+    macro_rules! step {
+        ($bytes:literal; $($word:literal)*) => {
+            if let (Some((a, more_a)), Some((b, more_b))) = (
+                rest_a.split_first_chunk::<$bytes>(),
+                rest_b.split_first_chunk::<$bytes>(),
+            ) {
+                fold_words!(lanes, a, b; $($word)*);
+                (rest_a, rest_b) = (more_a, more_b);
+            }
+        };
+    }
+    step!(256;
+        0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31);
+    step!(128; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+    step!(64; 0 1 2 3 4 5 6 7);
+    step!(32; 0 1 2 3);
+    step!(16; 0 1);
+    step!(8; 0);
+    debug_assert!(rest_a.is_empty() && rest_b.is_empty());
+    lanes.iter().fold(0, |acc, lane| acc ^ lane)
+}
+
 pub(crate) fn xor_gather(dst: &mut [u8], srcs: &[&[u8]], mut selector: u64) {
     debug_assert!(srcs.len() >= 64 || selector >> srcs.len() == 0);
     while selector != 0 {
@@ -285,12 +337,6 @@ pub(crate) fn xor_gather(dst: &mut [u8], srcs: &[&[u8]], mut selector: u64) {
         xor(dst, srcs[index]);
         selector &= selector - 1;
     }
-}
-
-/// The next whole little-endian word of a chunk walk.
-#[inline]
-fn next_word(words: &mut core::slice::ChunksExact<'_, u8>) -> u64 {
-    u64::from_ne_bytes(words.next().unwrap().try_into().unwrap())
 }
 
 /// Clears (`set == false`) or sets (`set == true`) the live bits of word `w`

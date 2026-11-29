@@ -11,10 +11,8 @@ pub mod kernel {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     pub use crate::kernel::matrix_provider::{FlatMatrix, Matrix};
 
-    /// The declared tier ladder and the backend capability queries.
-    pub use crate::kernel::{
-        FGF_TIERS, KernelBackend, has_vector_elementwise, vector_elementwise_min_bytes,
-    };
+    /// The declared tier ladder.
+    pub use crate::kernel::FGF_TIERS;
     pub use simdispatch::ParseBackendError;
 
     /// Byte-field kernels and preparation.
@@ -52,18 +50,25 @@ pub mod kernel {
         pub use crate::kernel::scalar::*;
     }
 
-    /// Residue row routing: the selector functions the production dispatch
-    /// runs, for benchmark routing reports that must not copy constants.
-    /// Available only where the x86 SIMD dispatch exists; other targets
-    /// route every residue shape through the portable path.
+    /// The kernel class a residue row's vectorizable operations take, for
+    /// routing reports; the label a selector's result reports as the
+    /// process tier.
+    pub use crate::kernel::ResidueStrategy;
+
+    /// Row routing: the threshold constants and selector functions the
+    /// production dispatch runs, for benchmark routing reports that must
+    /// not copy constants. Available only where the x86 SIMD dispatch
+    /// exists; other targets route every residue shape through the
+    /// portable path.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    pub mod residue {
-        pub use crate::kernel::residue::{
+    pub mod routing {
+        pub use crate::kernel::routing::{
             DELAYED_ADD_MIN_DEPTH, DELAYED_INTO_MIN_DEPTH, DELAYED_MIN_SOURCES, VectorOp,
             avx2_floor_op_len, delay_depth, delayed_matrix_backend, routes_delayed, routes_vector,
-            single_row_backend, vector_backend,
+            single_row_backend,
         };
     }
+
     /// Coefficient tables shared by field and architecture kernels.
     pub mod tables {
         // `ScaleTable` is declared in the field layer's byte module; the
@@ -76,21 +81,6 @@ pub mod kernel {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     pub mod x86 {
         pub use crate::kernel::x86::*;
-
-        /// Direct residue kernels and reduction parameters.
-        pub mod residue {
-            #[cfg(feature = "simd512")]
-            pub use crate::kernel::x86::residue::avx512::{
-                matrix::{mul_add_matrix_u32_avx512_with, mul_into_matrix_u32_avx512_with},
-                single::{
-                    mul_add_u8_avx512, mul_add_u32_avx512, mul_add_u64_avx512,
-                    mul_assign_u8_avx512, mul_assign_u32_avx512, mul_assign_u64_avx512,
-                    mul_elementwise_assign_u32_avx512, mul_elementwise_u32_avx512,
-                    mul_into_u8_avx512, mul_into_u32_avx512, mul_into_u64_avx512,
-                },
-            };
-            pub use crate::kernel::x86::residue::*;
-        }
     }
 
     #[cfg(feature = "simd")]

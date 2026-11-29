@@ -19,9 +19,134 @@ fresh verification.
 - Consolidate comparison packages under `benches/compare/`, trim repository
   instructions, and retire stale benchmark tooling and ISA descriptions.
   [#101](https://github.com/nanithefkuc/fgf/issues/101).
-- Use subfield descent and exact Frobenius rank for general extension
-  validation while preserving representation limits and field conventions.
-  [#103](https://github.com/nanithefkuc/fgf/issues/103).
+
+## [4.1.0] - 2026-11-29
+
+### Added
+
+- Support flat `Polynomial<P>` binary fields for degrees `2..=64` with
+  word-level scalar arithmetic and compact little-endian `FieldBuffer` byte
+  lanes, including 1-byte lanes for degree-2 and degree-4 `Normal` and
+  `Cantor`. Degrees `2..=8` store a `u8`, `9..=16` a `u16`, `17..=32` a
+  `u32`, and `33..=64` a `u64`; decoding masks the bits above the degree and
+  encoding writes canonical zero-padded bytes. `HasGenerator` stays on the
+  frozen degrees one, two, four, and eight.
+  [#148](https://github.com/nanithefkuc/fgf/issues/148),
+  [#152](https://github.com/nanithefkuc/fgf/issues/152),
+  [#157](https://github.com/nanithefkuc/fgf/pull/157).
+- Add characteristic-two square roots: the sealed `BinaryField::sqrt`
+  returns the unique root with `sqrt(x)^2 == x` and `sqrt(0) == 0` for every
+  flat binary row, the shipped Rijndael and Fan-Paar towers, and
+  user-defined binary extension rows. Flat rows and shipped towers also
+  carry an inherent `const sqrt`.
+  [#153](https://github.com/nanithefkuc/fgf/issues/153),
+  [#159](https://github.com/nanithefkuc/fgf/pull/159).
+- Compare packed rows by value and canonicalize them in place without scratch.
+  [#147](https://github.com/nanithefkuc/fgf/issues/147),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
+
+### Changed
+
+- Fuse the multi-row scatter, gather, and matrix routes of the shipped
+  Fan-Paar byte field through the shared AVX2 and SSSE3 shuffle kernels, and
+  serve FanPaar2 and FanPaar4 scalar arithmetic from fixed-width lookup
+  tables instead of the descriptor interpreter.
+  [#155](https://github.com/nanithefkuc/fgf/issues/155),
+  [#156](https://github.com/nanithefkuc/fgf/pull/156).
+- Accelerate packed zero, equality, and canonicalization queries on Mersenne31,
+  QuadMersenne31, and Goldilocks with safe x86 SIMD kernels.
+  [#154](https://github.com/nanithefkuc/fgf/issues/154),
+  [#158](https://github.com/nanithefkuc/fgf/pull/158).
+- Development tooling: the hosted coverage gate runs as sharded jobs, with the
+  GFNI and AVX-512 tiers under Intel SDE, so its result no longer depends on
+  the runner's CPU. [#144](https://github.com/nanithefkuc/fgf/issues/144),
+  [#145](https://github.com/nanithefkuc/fgf/pull/145).
+- Development tooling: local `just cover`, the hosted `cover-merge`, and
+  `cover-native` gate one shared 95% line scope; `cover-merge` and
+  `cover-native` also report informational GFNI, AVX-512, and dispatch
+  figures. [#146](https://github.com/nanithefkuc/fgf/issues/146),
+  [#160](https://github.com/nanithefkuc/fgf/pull/160).
+- Documented the residue-component byte layout for binary extensions without
+  a full-width packed word. [#148](https://github.com/nanithefkuc/fgf/issues/148),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
+
+### Fixed
+
+- Restore fixed-width Fan–Paar arithmetic, including unoptimized builds, and
+  accelerate fixed-coefficient Fan–Paar byte and halfword rows.
+  [#149](https://github.com/nanithefkuc/fgf/issues/149),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
+- Decode full-width binary tower lanes without rebuilding their coordinates,
+  restoring the scalar Rijndael row path.
+  [#150](https://github.com/nanithefkuc/fgf/issues/150),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
+
+## [4.0.1] - 2026-11-26
+
+### Fixed
+
+- General const extension irreducibility validation uses subfield descent and
+  exact Frobenius rank, so dense relations no longer hit
+  `long_running_const_eval`. Representation limits and field conventions are
+  unchanged. [#103](https://github.com/nanithefkuc/fgf/issues/103),
+  [#128](https://github.com/nanithefkuc/fgf/issues/128),
+  [#136](https://github.com/nanithefkuc/fgf/pull/136).
+- Small unprepared GF(2^64) `mul_add` and `mul_into` calls no longer inline
+  wide-tower coefficient preparation into every operation.
+  [#106](https://github.com/nanithefkuc/fgf/issues/106),
+  [#107](https://github.com/nanithefkuc/fgf/pull/107).
+- GF(2^16) AVX2 scatter, AVX2 Fan–Paar GF(2^16)/GF(2^32) and 64-bit residue
+  kernel performance no longer depends on the caller's stack alignment.
+  [#105](https://github.com/nanithefkuc/fgf/issues/105),
+  [#114](https://github.com/nanithefkuc/fgf/pull/114),
+  [#115](https://github.com/nanithefkuc/fgf/issues/115),
+  [#116](https://github.com/nanithefkuc/fgf/pull/116).
+- `bits::dot_product` and `bits::weight` walk whole words in fixed blocks on
+  every tier, removing input-dependent timing levels.
+  [#108](https://github.com/nanithefkuc/fgf/issues/108),
+  [#109](https://github.com/nanithefkuc/fgf/pull/109),
+  [#110](https://github.com/nanithefkuc/fgf/pull/110),
+  [#124](https://github.com/nanithefkuc/fgf/pull/124).
+- Short `QuadMersenne31` additive and scalar-broadcast operations recover
+  dispatch overhead on x86-64 `V3`/`V4x` hosts.
+  [#117](https://github.com/nanithefkuc/fgf/issues/117),
+  [#125](https://github.com/nanithefkuc/fgf/issues/125),
+  [#127](https://github.com/nanithefkuc/fgf/pull/127).
+
+### Added
+
+- SSE4.2 (`V2`) `QuadMersenne31` kernels for `add_assign`, `sub_assign`,
+  `add_assign_scalar` and `sub_assign_scalar`. On `V2` hosts
+  `backend_for::<QuadMersenne31>()` now reports `Backend::V2` instead of
+  `Backend::Scalar`, within its documented contract.
+  [#118](https://github.com/nanithefkuc/fgf/issues/118),
+  [#127](https://github.com/nanithefkuc/fgf/pull/127).
+
+### Changed
+
+- Dispatch resolves one cached kernel strategy per field family; routing
+  thresholds and their values are unchanged.
+  [#130](https://github.com/nanithefkuc/fgf/issues/130).
+- Unstable `internals` only (no compatibility guarantee): x86 kernel modules
+  and entries are renamed to an operation–ISA–`_with` layout,
+  `internals::kernel::residue` moves to `internals::kernel::routing`, scalar
+  `gf32_tiles`/`gf64_tiles` move to `internals::kernel::tables`, and
+  `KernelBackend`, `has_vector_elementwise`, `vector_elementwise_min_bytes`
+  and `residue::vector_backend` are removed; use `backend_for`.
+  [#130](https://github.com/nanithefkuc/fgf/issues/130),
+  [#133](https://github.com/nanithefkuc/fgf/issues/133),
+  [#140](https://github.com/nanithefkuc/fgf/pull/140).
+- Development tooling, not shipped behavior: the `operations` benchmark,
+  placement-stratified paired acceptance (`just bench-pair`), kernel-registry
+  and coverage-map gates, benchmark publication without private host
+  identities, and consolidated CI.
+  [#101](https://github.com/nanithefkuc/fgf/issues/101),
+  [#120](https://github.com/nanithefkuc/fgf/issues/120),
+  [#121](https://github.com/nanithefkuc/fgf/pull/121),
+  [#129](https://github.com/nanithefkuc/fgf/issues/129),
+  [#131](https://github.com/nanithefkuc/fgf/issues/131),
+  [#132](https://github.com/nanithefkuc/fgf/issues/132),
+  [#133](https://github.com/nanithefkuc/fgf/issues/133).
 
 ## [4.0.0] - 2026-11-06
 
@@ -269,7 +394,9 @@ Release PR: [#23](https://github.com/nanithefkuc/fgf/pull/23).
 
 - Initial public release. [#100](https://github.com/nanithefkuc/fgf/issues/100).
 
-[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/nanithefkuc/fgf/compare/v4.0.1...v4.1.0
+[4.0.1]: https://github.com/nanithefkuc/fgf/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/nanithefkuc/fgf/compare/v3.0.2...v4.0.0
 [3.0.2]: https://github.com/nanithefkuc/fgf/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/nanithefkuc/fgf/compare/v3.0.0...v3.0.1

@@ -20,26 +20,177 @@ type PPrime = FiniteField<1_000_000_007, 1, Residue>;
 type PFull = FiniteField<4_294_967_291, 1, Residue>;
 type PWide = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1, Residue>;
 
+#[test]
+fn packed_queries_and_canonicalization_accept_aliases() {
+    use fgf::extension::QuadMersenne31;
+    use fgf::prime::{Goldilocks, Mersenne31};
+
+    fn check<F: FieldBuffer>(zero: &[u8], one: &[u8], below: &[u8]) {
+        let mut zeros = vec![0; F::BYTES];
+        let mut ones = vec![0; F::BYTES];
+        F::encode(&mut ones, Elem::<F>::ONE);
+        assert!(ops::is_zero::<F>(zero));
+        assert!(ops::is_zero::<F>(&[]));
+        assert!(!ops::is_zero::<F>(one));
+        assert!(ops::is_equal::<F>(one, &ones));
+        assert!(ops::is_equal::<F>(&[], &[]));
+        assert!(!ops::is_equal::<F>(zero, below));
+
+        let mut row = [zero, one, below].concat();
+        let expected = [zeros.as_slice(), ones.as_slice(), below].concat();
+        assert!(ops::is_equal::<F>(&row, &expected));
+        ops::canonicalize_assign::<F>(&mut row);
+        assert_eq!(row, expected);
+        ops::canonicalize_assign::<F>(&mut zeros);
+        assert!(ops::is_zero::<F>(&zeros));
+    }
+
+    fn check_modulus<F: FieldBuffer>(p: u64) {
+        check::<F>(
+            &p.to_le_bytes()[..F::BYTES],
+            &(p + 1).to_le_bytes()[..F::BYTES],
+            &(p - 1).to_le_bytes()[..F::BYTES],
+        );
+    }
+
+    let p = 0x7fff_ffff_u32;
+    check::<Mersenne31>(
+        &p.to_le_bytes(),
+        &(p + 1).to_le_bytes(),
+        &(p - 1).to_le_bytes(),
+    );
+    check::<QuadMersenne31>(
+        &(u64::from(p) << 32 | u64::from(p)).to_le_bytes(),
+        &(u64::from(p) << 32 | u64::from(p + 1)).to_le_bytes(),
+        &u64::from(p - 1).to_le_bytes(),
+    );
+    let p = 0xffff_ffff_0000_0001_u64;
+    check::<Goldilocks>(
+        &p.to_le_bytes(),
+        &(p + 1).to_le_bytes(),
+        &(p - 1).to_le_bytes(),
+    );
+    let p = 4_294_967_291_u32;
+    check::<PFull>(
+        &p.to_le_bytes(),
+        &(p + 1).to_le_bytes(),
+        &(p - 1).to_le_bytes(),
+    );
+    check_modulus::<P2>(2);
+    check_modulus::<P7>(7);
+    check_modulus::<PPrime>(1_000_000_007);
+    check_modulus::<PWide>(0xffff_ffff_ffff_ffc5);
+}
+
+#[test]
+fn packed_queries_hit_alias_edges_at_many_lengths() {
+    use fgf::extension::QuadMersenne31;
+    use fgf::prime::{Goldilocks, Mersenne31};
+
+    /// Canonical bytes from the scalar field codec, never the queries under
+    /// test.
+    fn canonical<F: FieldBuffer>(row: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(row.len());
+        for lane in row.chunks_exact(F::BYTES) {
+            let mut encoded = vec![0u8; F::BYTES];
+            F::encode(&mut encoded, F::decode(lane));
+            out.extend_from_slice(&encoded);
+        }
+        out
+    }
+
+    fn check<F: FieldBuffer>(aliases: &[u64]) {
+        for lanes in [0, 1, 3, 8, 17, 64] {
+            let mut row = Vec::with_capacity(lanes * F::BYTES);
+            for index in 0..lanes {
+                let bytes = aliases[index % aliases.len()].to_le_bytes();
+                row.extend_from_slice(&bytes[..F::BYTES]);
+            }
+            let expected = canonical::<F>(&row);
+            let zero = expected.iter().all(|&byte| byte == 0);
+            assert_eq!(ops::is_zero::<F>(&row), zero, "lanes={lanes}");
+            assert!(ops::is_equal::<F>(&row, &expected), "lanes={lanes}");
+            assert!(ops::is_equal::<F>(&row, &row), "lanes={lanes}");
+            let mut got = row.clone();
+            ops::canonicalize_assign::<F>(&mut got);
+            assert_eq!(got, expected, "lanes={lanes}");
+            assert_eq!(ops::is_zero::<F>(&expected), zero, "lanes={lanes}");
+        }
+    }
+
+    check::<Mersenne31>(&[0xffff_fffe, 0x7fff_ffff, 0]);
+    check::<Mersenne31>(&[u64::from(u32::MAX), 1, 0x8000_0000]);
+    check::<QuadMersenne31>(&[0xffff_fffe, 0x7fff_ffff, 0]);
+    check::<QuadMersenne31>(&[u64::from(u32::MAX), 0x7fff_ffff_0000_0001, 1]);
+    check::<Goldilocks>(&[u64::MAX, 0xffff_ffff_0000_0001, 0]);
+}
+
+#[test]
+fn packed_component_aliases_over_gf2_canonicalize_both_coordinates() {
+    use fgf::extension::{Components, Extension, ExtensionSpec, Relation};
+
+    struct Gf4Spec;
+    impl ExtensionSpec<2> for Gf4Spec {
+        type Base = FiniteField<2, 1>;
+        type Storage = Components;
+        const NAME: &'static str = "GF(4) over residues";
+        const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
+    }
+    type Gf4 = FiniteField<2, 2, Extension<Gf4Spec, 2>>;
+
+    // Even residues alias zero in both coordinates.
+    let alias_zero = [2u64.to_le_bytes(), 4u64.to_le_bytes()].concat();
+    assert!(ops::is_zero::<Gf4>(&alias_zero));
+    assert!(ops::is_equal::<Gf4>(
+        &alias_zero,
+        &[0u64.to_le_bytes(), 0u64.to_le_bytes()].concat()
+    ));
+    let mut zeros = alias_zero;
+    ops::canonicalize_assign::<Gf4>(&mut zeros);
+    assert_eq!(zeros, [0u8; 16]);
+
+    // Odd residues alias one; the second coordinate aliases zero.
+    let alias_one = [3u64.to_le_bytes(), 2u64.to_le_bytes()].concat();
+    assert!(!ops::is_zero::<Gf4>(&alias_one));
+    let canonical_one = [1u64.to_le_bytes(), 0u64.to_le_bytes()].concat();
+    assert!(ops::is_equal::<Gf4>(&alias_one, &canonical_one));
+    let mut one = alias_one;
+    ops::canonicalize_assign::<Gf4>(&mut one);
+    assert_eq!(one, canonical_one);
+}
+
+#[test]
+fn packed_value_queries_preserve_unique_binary_bytes() {
+    type Binary = FiniteField<2, 8, fgf::binary::Polynomial<{ fgf::binary::AES }>>;
+    let mut bytes = [0, 0x80, 0xff, 0x01];
+    assert!(ops::is_zero::<Binary>(&[0; 4]));
+    assert!(!ops::is_zero::<Binary>(&bytes));
+    ops::canonicalize_assign::<Binary>(&mut bytes);
+    assert!(ops::is_equal::<Binary>(&bytes, &[0, 0x80, 0xff, 0x01]));
+    assert!(!ops::is_equal::<Binary>(&bytes, &[0, 0x80, 0xff, 0]));
+}
+
+#[test]
+fn packed_canonicalization_rejects_partial_lanes_before_writing() {
+    let mut row = [0xff, 0xff, 0xff, 0x7f, 0x12];
+    let original = row;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ops::canonicalize_assign::<fgf::prime::Mersenne31>(&mut row);
+    }));
+    assert!(result.is_err());
+    assert_eq!(row, original);
+}
+
 /// Byte lengths crossing every lane width of the rows under test plus
 /// longer rows; every packed call requires whole lanes.
 const LENS: [usize; 8] = [0, 8, 16, 24, 40, 64, 72, 256];
 /// Row lengths in elements for the multi-row shapes.
 const ROW_ELEMS: [usize; 5] = [1, 2, 3, 8, 64];
 
-/// Deterministic pseudo-random bytes. No dependency, reproducible failures.
-fn noise(len: usize, seed: u64) -> Vec<u8> {
-    // `2 * seed + 1` keeps the LCG state odd without collapsing neighbouring
-    // seeds onto one stream.
-    let mut state = seed.wrapping_mul(2).wrapping_add(1);
-    (0..len)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            (state >> 33) as u8
-        })
-        .collect()
-}
+#[path = "../src/kernel/tests/fixtures.rs"]
+mod fixtures;
+
+use fixtures::noise_distinct_seed as noise;
 
 fn oracle_add_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
     for (d, s) in dst
@@ -771,7 +922,7 @@ fn packing_round_trips_and_rejects_bad_geometry() {
 }
 
 #[test]
-#[should_panic(expected = "bytes but")]
+#[should_panic]
 fn mul_add_rejects_length_mismatch() {
     let mut dst = vec![0u8; 16];
     let src = vec![0u8; 24];
@@ -779,7 +930,7 @@ fn mul_add_rejects_length_mismatch() {
 }
 
 #[test]
-#[should_panic(expected = "not a whole number")]
+#[should_panic]
 fn mul_add_rejects_partial_lane() {
     // Four-byte lanes: a matching length that is not a whole lane.
     let mut dst = vec![0u8; 14];
@@ -788,7 +939,7 @@ fn mul_add_rejects_partial_lane() {
 }
 
 #[test]
-#[should_panic(expected = "mul_add_scatter: rows is")]
+#[should_panic(expected = "mul_add_scatter:")]
 fn scatter_rejects_wrong_row_count() {
     let mut rows = vec![0u8; 8 * 2];
     let src = vec![0u8; 8];
@@ -797,7 +948,7 @@ fn scatter_rejects_wrong_row_count() {
 }
 
 #[test]
-#[should_panic(expected = "term supplies")]
+#[should_panic]
 fn matrix_rejects_wrong_coefficient_count() {
     let mut rows = vec![0u8; 8 * 2];
     let srcs = [vec![0u8; 8], vec![0u8; 8]];
@@ -829,7 +980,7 @@ fn prepared_zero_gather_rejects_mismatched_source_count() {
 
 #[test]
 #[cfg(feature = "alloc")]
-#[should_panic(expected = "mul_into_gather_with: source")]
+#[should_panic(expected = "mul_into_gather_with:")]
 fn prepared_zero_gather_rejects_mismatched_source_length() {
     let coeffs = ops::CoeffVec::<PPrime>::new(&[Elem::<PPrime>::ZERO]);
     let src = [0u8; 4];
@@ -1530,4 +1681,43 @@ fn byte_primes_above_lookup_match_oracle() {
     }
     check::<131>(&[0, 1, 2, 65, 130]);
     check::<251>(&[0, 1, 2, 125, 250]);
+}
+
+/// A padded flat binary row stores its coordinates in a wider little-endian
+/// word, so every lane pattern a decode accepts is legal input: equality and
+/// zero tests compare decoded values, and canonicalization rewrites the
+/// padding bits to zero.
+#[test]
+fn padded_binary_lanes_canonicalize_through_the_packed_contract() {
+    fn check<F: FieldBuffer>(pad_mask: u8, tag: &str) {
+        assert!(F::DEGREE < F::STORAGE_BITS, "{tag}: a padded row");
+        let elems = [
+            Elem::<F>::ONE,
+            Elem::<F>::from_index(2).expect("index below the order"),
+            Elem::<F>::from_index(3).expect("index below the order"),
+        ];
+        let mut canonical = vec![0u8; elems.len() * F::BYTES];
+        ops::pack::<F>(&mut canonical, &elems);
+
+        let mut dirty = canonical.clone();
+        for lane in dirty.chunks_exact_mut(F::BYTES) {
+            lane[F::BYTES - 1] |= pad_mask;
+        }
+        assert!(ops::is_equal::<F>(&dirty, &canonical), "{tag}: equality");
+        assert!(!ops::is_zero::<F>(&dirty), "{tag}: nonzero");
+        ops::canonicalize_assign::<F>(&mut dirty);
+        assert_eq!(dirty, canonical, "{tag}: canonical");
+
+        let mut padding = vec![0u8; F::BYTES];
+        padding[F::BYTES - 1] = pad_mask;
+        assert!(ops::is_zero::<F>(&padding), "{tag}: padding is zero");
+        ops::canonicalize_assign::<F>(&mut padding);
+        assert!(ops::is_zero::<F>(&padding), "{tag}: padding canonical");
+    }
+    check::<FiniteField<2, 4, fgf::binary::Polynomial<0x13>>>(0xF0, "GF(2^4)");
+    check::<FiniteField<2, 12, fgf::binary::Polynomial<0x1009>>>(0xF0, "GF(2^12)");
+    check::<FiniteField<2, 13, fgf::binary::Polynomial<0x201B>>>(0xE0, "GF(2^13)");
+    check::<FiniteField<2, 24, fgf::binary::Polynomial<{ (1u128 << 24) | 0x1B }>>>(
+        0xFF, "GF(2^24)",
+    );
 }

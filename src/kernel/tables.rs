@@ -28,9 +28,7 @@
 
 use crate::field::FiniteField;
 use crate::field::binary::byte::{ByteReprData, ScaleTable};
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::field::binary::tower::FanPaar8Field;
-use crate::field::binary::tower::{FanPaar16Field, Rijndael16Field};
+use crate::field::binary::tower::{FanPaar8Field, FanPaar16Field, Rijndael16Field};
 use crate::field::binary::{AES, Polynomial};
 use crate::field::{Cantor, Elem, Normal};
 
@@ -523,13 +521,24 @@ impl TowerCoeff {
     }
 }
 
+/// The table halves consumed by the fixed-coefficient byte kernels.
+pub trait NibbleTable {
+    /// Borrows the low- and high-nibble product tables.
+    fn halves(&self) -> (&[u8; 16], &[u8; 16]);
+}
+
+impl NibbleTable for ScaleTable {
+    #[inline]
+    fn halves(&self) -> (&[u8; 16], &[u8; 16]) {
+        (&self.lo, &self.hi)
+    }
+}
+
 /// Split-nibble multiplication tables for one Fan–Paar byte coefficient.
 ///
-/// The canonical Fan–Paar byte field is *not* the AES field, so `GF2P8MULB`
-/// cannot multiply its bytes; every backend emulates the byte product with a
-/// 16-entry nibble lookup, exactly as [`ScaleTable`] does for GF(2^8). The
-/// two share a shape and a 256-entry static bank, but the multiplication
-/// used to *fill* them differs (Fan–Paar tower vs. AES reduction).
+/// The Fan–Paar byte field is distinct from the AES field, so `GF2P8MULB`
+/// cannot multiply its bytes. Every backend, including the GFNI tier,
+/// combines the low- and high-nibble products by table shuffle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FpScaleTable {
     /// `lo[i] = coeff * i` for the low nibble.
@@ -538,19 +547,23 @@ pub struct FpScaleTable {
     pub hi: [u8; 16],
 }
 
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl NibbleTable for FpScaleTable {
+    #[inline]
+    fn halves(&self) -> (&[u8; 16], &[u8; 16]) {
+        (&self.lo, &self.hi)
+    }
+}
+
 impl FpScaleTable {
-    /// Build the nibble tables for `coeff` in the Fan–Paar byte field.
+    /// Builds the nibble tables for `coeff` in the Fan–Paar byte field.
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
     pub const fn new(coeff: Elem<FanPaar8Field>) -> Self {
         use crate::field::binary::tower::fp_multiply;
-        let mut lo = [0u8; 16];
-        let mut hi = [0u8; 16];
+        let mut lo = [0; 16];
+        let mut hi = [0; 16];
         let mut i = 0;
         while i < 16 {
-            // The Fan-Paar recurrence keeps this const build table-leaf fast;
-            // the shared small-row interpreter would recurse per product.
             lo[i] = fp_multiply(i as u64, coeff.to_raw() as u64, 8) as u8;
             hi[i] = fp_multiply((i as u64) << 4, coeff.to_raw() as u64, 8) as u8;
             i += 1;
@@ -559,32 +572,57 @@ impl FpScaleTable {
     }
 }
 
-/// Shared nibble-table bank, one entry per Fan–Paar byte coefficient.
-///
-/// A separate bank from the AES bank: the Fan–Paar byte field is a different
-/// field, so its products are different bytes. 8 KiB, resident in L1/L2,
-/// touched only by Fan–Paar kernels.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-static FP_SCALE_TABLE_BANK: [FpScaleTable; 256] = build_fp_bank();
-
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-#[allow(clippy::cast_possible_truncation)]
-const fn build_fp_bank() -> [FpScaleTable; 256] {
-    let mut bank = [FpScaleTable::new(Elem::<FanPaar8Field>::from_raw(0)); 256];
+/// The shared split-nibble bank in Fan–Paar coordinates.
+static FAN_PAAR_SCALE_BANK: [FpScaleTable; 256] = {
+    let mut bank = [FpScaleTable::new(Elem::<FanPaar8Field>::ZERO); 256];
     let mut i = 0;
     while i < 256 {
-        bank[i] = FpScaleTable::new(Elem::<FanPaar8Field>::from_raw(i as u8));
+        #[allow(clippy::cast_possible_truncation)]
+        let coeff = i as u8;
+        bank[i] = FpScaleTable::new(Elem::<FanPaar8Field>::from_raw(coeff));
         i += 1;
     }
     bank
-}
+};
 
-/// Return the shared nibble tables for a Fan–Paar byte coefficient.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+/// Returns the shared nibble tables for a Fan–Paar byte coefficient.
 #[inline]
 #[must_use]
 pub fn fp_scale_table(coeff: Elem<FanPaar8Field>) -> &'static FpScaleTable {
-    &FP_SCALE_TABLE_BANK[coeff.to_raw() as usize]
+    &FAN_PAAR_SCALE_BANK[usize::from(coeff.to_raw())]
+}
+
+/// The Fan–Paar byte scale bank in the plain [`ScaleTable`] shape the
+/// prepared coefficients and `Coeffs` providers carry: the same products as
+/// [`FAN_PAAR_SCALE_BANK`], plus the raw coefficient byte. Derived from that
+/// bank, so the nibble products are computed in one place only.
+#[allow(clippy::cast_possible_truncation)]
+static FAN_PAAR_SCALE_TABLES: [ScaleTable; 256] = {
+    let mut bank = [ScaleTable {
+        coeff: 0,
+        lo: [0; 16],
+        hi: [0; 16],
+    }; 256];
+    let mut i = 0;
+    while i < 256 {
+        #[allow(clippy::cast_possible_truncation)]
+        let coeff = i as u8;
+        let tables = FAN_PAAR_SCALE_BANK[i];
+        bank[i] = ScaleTable {
+            coeff,
+            lo: tables.lo,
+            hi: tables.hi,
+        };
+        i += 1;
+    }
+    bank
+};
+
+/// Returns the shared Fan–Paar byte scale tables for a raw coefficient.
+#[inline]
+#[must_use]
+pub(crate) fn fp_scale_table_entry(coeff: u8) -> &'static ScaleTable {
+    &FAN_PAAR_SCALE_TABLES[usize::from(coeff)]
 }
 
 /// Four nibble-table factors a shuffle kernel consumes lane-by-lane.
@@ -721,6 +759,87 @@ impl<E: crate::field::FieldElem> Tower2Coeff<E> {
     }
 }
 
+/// Pack two GF(2^16) [`TowerCoeff`] broadcast words into one 4-byte tile.
+///
+/// The low word applies to the even GF(2^16) lane, the high word to the odd
+/// lane, so a `_mm256_set1_epi32` of the result repeats the pair at the
+/// 4-byte period the GF(2^32) lane multiply needs.
+#[inline]
+#[allow(dead_code)]
+const fn pack32(lo: u16, hi: u16) -> u32 {
+    (lo as u32) | ((hi as u32) << 16)
+}
+
+/// The four 4-byte GFNI broadcast tiles for one GF(2^32) coefficient.
+///
+/// `same_a`/`cross_a` scale the source's two GF(2^16) lanes; `same_b`/
+/// `cross_b` scale the half-swapped source's. Each tile packs the two-byte
+/// [`TowerCoeff`] broadcast of its GF(2^16) lane coefficient. Built once in
+/// `prepare` and reused across the whole buffer; GF(2^64) reuses this to
+/// build its own 8-byte tiles.
+#[inline]
+#[must_use]
+#[allow(dead_code)]
+pub fn gf32_tiles(coeff: Elem<crate::field::binary::tower::Rijndael32Field>) -> [u32; 4] {
+    let [c0, c1] = coeff.to_components();
+    // `same = [c0, c0 + c1]` multiplies the source; `cross = [DELTA*c1, c1]`
+    // the half-swapped source, with `DELTA` the Rijndael32 relation's
+    // constant coefficient.
+    let delta = Elem::<crate::field::binary::tower::Rijndael16Field>::from_raw(0x2000);
+    let t = Tower2Coeff::derive(c0, c1, delta);
+    let [s0, s1] = t.same;
+    let [x0, x1] = t.cross;
+    let same_a = pack32(TowerCoeff::new(s0).same, TowerCoeff::new(s1).same);
+    let cross_a = pack32(TowerCoeff::new(s0).cross, TowerCoeff::new(s1).cross);
+    let same_b = pack32(TowerCoeff::new(x0).same, TowerCoeff::new(x1).same);
+    let cross_b = pack32(TowerCoeff::new(x0).cross, TowerCoeff::new(x1).cross);
+    [same_a, cross_a, same_b, cross_b]
+}
+
+/// Pack two 4-byte GF(2^32) tiles into one 8-byte tile.
+///
+/// The low tile applies to the even GF(2^32) lane, the high tile to the odd
+/// lane, so a `_mm256_set1_epi64x` of the result repeats the pair at the
+/// 8-byte period the GF(2^64) lane multiply needs.
+#[inline]
+#[allow(dead_code)]
+const fn pack64(lo: u32, hi: u32) -> u64 {
+    (lo as u64) | ((hi as u64) << 32)
+}
+
+/// The eight 8-byte GFNI broadcast tiles for one GF(2^64) coefficient.
+///
+/// Tiles 0–3 are the four GF(2^32) tiles of the `same` pair `[c0, c0 + c1]`
+/// (applied to the source and its inner shuffles); tiles 4–7 are those of
+/// the `cross` pair `[DELTA·c1, c1]` (applied to the half-swapped source).
+/// Each 8-byte tile packs two 4-byte [`gf32_tiles`] entries, so
+/// GF(2^64) reuses the GF(2^32) tile derivation unchanged.
+#[inline]
+#[must_use]
+#[allow(dead_code)]
+pub fn gf64_tiles(coeff: Elem<crate::field::binary::tower::Rijndael64Field>) -> [u64; 8] {
+    let [c0, c1] = coeff.to_components();
+    // `DELTA` is the Rijndael64 relation's constant coefficient.
+    let delta = Elem::<crate::field::binary::tower::Rijndael32Field>::from_raw(0x2000_0000);
+    let tower = Tower2Coeff::derive(c0, c1, delta);
+    let [s0, s1] = tower.same;
+    let [x0, x1] = tower.cross;
+    let same0 = gf32_tiles(s0);
+    let same1 = gf32_tiles(s1);
+    let cross0 = gf32_tiles(x0);
+    let cross1 = gf32_tiles(x1);
+    [
+        pack64(same0[0], same1[0]),
+        pack64(same0[1], same1[1]),
+        pack64(same0[2], same1[2]),
+        pack64(same0[3], same1[3]),
+        pack64(cross0[0], cross1[0]),
+        pack64(cross0[1], cross1[1]),
+        pack64(cross0[2], cross1[2]),
+        pack64(cross0[3], cross1[3]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -792,19 +911,15 @@ mod tests {
         check_bank::<0x187>();
     }
 
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     #[test]
     fn fan_paar_nibble_tables_match_the_tower_recurrence() {
-        use crate::field::binary::tower::fp_multiply;
-        let runtime = build_fp_bank();
-        for bank in [&runtime, &FP_SCALE_TABLE_BANK] {
-            for c in 0..=u8::MAX {
-                let table = &bank[usize::from(c)];
-                for x in 0..=u8::MAX {
-                    let product = fp_multiply(u64::from(c), u64::from(x), 8);
-                    let split = table.lo[usize::from(x & 0x0f)] ^ table.hi[usize::from(x >> 4)];
-                    assert_eq!(u64::from(split), product, "{c:#04x} * {x:#04x}");
-                }
+        use crate::field::binary::tower::FANPAAR8_DESC;
+        for c in 0..=u8::MAX {
+            let table = fp_scale_table(Elem::<FanPaar8Field>::from_raw(c));
+            for x in 0..=u8::MAX {
+                let product = FANPAAR8_DESC.mul(u64::from(c), u64::from(x));
+                let split = table.lo[usize::from(x & 0x0f)] ^ table.hi[usize::from(x >> 4)];
+                assert_eq!(u64::from(split), product, "{c:#04x} * {x:#04x}");
             }
         }
     }

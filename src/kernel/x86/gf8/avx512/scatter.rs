@@ -4,14 +4,9 @@
 //! immediate is the XOR constant, so `<0>` selects the pure linear map, and
 //! each factor replicates one 64-bit map qword to all eight 64-bit lanes.
 
-use super::{bfactor_avx512, bmul_avx512, brem_avx512, brem_half_avx512};
+use super::{bfactor_avx512, bmul_avx512, brem_avx512, brem_avx512_half};
 use crate::kernel::gf8::{Coeffs, Prepared};
-
-/// Shortest scatter row that peels its head to a 64-byte boundary.
-///
-/// Below this the scalar/AVX2 head costs more than the split-line loads it
-/// removes.
-pub(crate) const SCATTER_PEEL_MIN: usize = 512;
+use crate::kernel::routing::SCATTER_PEEL_MIN;
 
 // ---------------------------------------------------------------------------
 // Scatter: one source into many rows.
@@ -343,6 +338,6 @@ fn scatter_span<const N: usize>(
             table: coeffs.table(pick),
             affine,
         };
-        brem_half_avx512(dst, coeff, &src[start..end]);
+        brem_avx512_half(dst, coeff, &src[start..end]);
     }
 }

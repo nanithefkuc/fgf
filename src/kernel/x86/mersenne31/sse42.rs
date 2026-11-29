@@ -18,7 +18,7 @@ use core::arch::x86_64::*;
 /// subtract-and-min steps; every lane value fits `0..=2p + 1`
 /// (`u32::MAX == 2p + 1`).
 #[archmage::rite(v2)]
-fn min_chain(x: __m128i, p: __m128i) -> __m128i {
+pub(in crate::kernel::x86) fn min_chain_sse42(x: __m128i, p: __m128i) -> __m128i {
     let u = _mm_min_epu32(x, _mm_sub_epi32(x, p));
     _mm_min_epu32(u, _mm_sub_epi32(u, p))
 }
@@ -33,7 +33,7 @@ fn mul_input(x: __m128i, p: __m128i) -> __m128i {
     if _mm_movemask_ps(_mm_castsi128_ps(x)) == 0 {
         x
     } else {
-        min_chain(x, p)
+        min_chain_sse42(x, p)
     }
 }
 
@@ -59,8 +59,8 @@ pub fn add_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
         let (dst_lanes, _) = dst_tile.as_chunks_mut::<16>();
         let (src_lanes, _) = src_tile.as_chunks::<16>();
         for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-            let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
-            let s = min_chain(_mm_loadu_si128(src_lane), p);
+            let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
+            let s = min_chain_sse42(_mm_loadu_si128(src_lane), p);
             let sum = _mm_add_epi32(d, s); // <= 2p - 2
             _mm_storeu_si128(dst_lane, _mm_min_epu32(sum, _mm_sub_epi32(sum, p)));
         }
@@ -68,8 +68,8 @@ pub fn add_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
     let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<16>();
     let (src_lanes, src_tail) = src_rest.as_chunks::<16>();
     for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-        let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
-        let s = min_chain(_mm_loadu_si128(src_lane), p);
+        let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
+        let s = min_chain_sse42(_mm_loadu_si128(src_lane), p);
         let sum = _mm_add_epi32(d, s); // <= 2p - 2
         _mm_storeu_si128(dst_lane, _mm_min_epu32(sum, _mm_sub_epi32(sum, p)));
     }
@@ -98,8 +98,8 @@ pub fn sub_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
         let (dst_lanes, _) = dst_tile.as_chunks_mut::<16>();
         let (src_lanes, _) = src_tile.as_chunks::<16>();
         for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-            let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
-            let s = min_chain(_mm_loadu_si128(src_lane), p);
+            let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
+            let s = min_chain_sse42(_mm_loadu_si128(src_lane), p);
             let diff = _mm_sub_epi32(d, s); // wraps iff negative
             _mm_storeu_si128(dst_lane, _mm_min_epu32(diff, _mm_add_epi32(diff, p)));
         }
@@ -107,8 +107,8 @@ pub fn sub_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
     let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<16>();
     let (src_lanes, src_tail) = src_rest.as_chunks::<16>();
     for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-        let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
-        let s = min_chain(_mm_loadu_si128(src_lane), p);
+        let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
+        let s = min_chain_sse42(_mm_loadu_si128(src_lane), p);
         let diff = _mm_sub_epi32(d, s); // wraps iff negative
         _mm_storeu_si128(dst_lane, _mm_min_epu32(diff, _mm_add_epi32(diff, p)));
     }
@@ -365,14 +365,14 @@ pub fn add_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], val
     for dst_tile in dst_tiles {
         let (dst_lanes, _) = dst_tile.as_chunks_mut::<16>();
         for dst_lane in dst_lanes {
-            let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
+            let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
             let sum = _mm_add_epi32(d, svec); // <= 2p - 2
             _mm_storeu_si128(dst_lane, _mm_min_epu32(sum, _mm_sub_epi32(sum, p)));
         }
     }
     let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<16>();
     for dst_lane in dst_lanes {
-        let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
+        let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
         let sum = _mm_add_epi32(d, svec); // <= 2p - 2
         _mm_storeu_si128(dst_lane, _mm_min_epu32(sum, _mm_sub_epi32(sum, p)));
     }
@@ -396,14 +396,14 @@ pub fn sub_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], val
     for dst_tile in dst_tiles {
         let (dst_lanes, _) = dst_tile.as_chunks_mut::<16>();
         for dst_lane in dst_lanes {
-            let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
+            let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
             let diff = _mm_sub_epi32(d, svec); // wraps iff negative
             _mm_storeu_si128(dst_lane, _mm_min_epu32(diff, _mm_add_epi32(diff, p)));
         }
     }
     let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<16>();
     for dst_lane in dst_lanes {
-        let d = min_chain(_mm_loadu_si128(&*dst_lane), p);
+        let d = min_chain_sse42(_mm_loadu_si128(&*dst_lane), p);
         let diff = _mm_sub_epi32(d, svec); // wraps iff negative
         _mm_storeu_si128(dst_lane, _mm_min_epu32(diff, _mm_add_epi32(diff, p)));
     }
@@ -430,4 +430,68 @@ fn mulmod(a: __m128i, b: __m128i, p: __m128i) -> __m128i {
     let lo = _mm_and_si128(lo_dirty, p);
     let t = _mm_add_epi32(lo, hi);
     _mm_min_epu32(t, _mm_sub_epi32(t, p))
+}
+
+/// Whether every raw `u32` lane is zero modulo `p`, SSE4.2.
+///
+/// # Panics
+/// Panics on a partial trailing lane.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn is_zero_sse42(_token: archmage::X64V2Token, row: &[u8]) -> bool {
+    check_elem_multiple("mersenne31::is_zero_sse42", row.len(), 4);
+    let p = _mm_set1_epi32(P);
+    let (lanes, rest) = row.as_chunks::<16>();
+    for lane in lanes {
+        let value = min_chain_sse42(_mm_loadu_si128(lane), p);
+        if _mm_testz_si128(value, value) == 0 {
+            return false;
+        }
+    }
+    crate::kernel::fallback::is_zero::<Mersenne31>(rest)
+}
+
+/// Whether corresponding raw lanes are equal modulo `p`, SSE4.2.
+///
+/// # Panics
+/// Panics unless both buffers hold the same whole number of lanes.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn is_equal_sse42(_token: archmage::X64V2Token, left: &[u8], right: &[u8]) -> bool {
+    check_equal(
+        "mersenne31::is_equal_sse42",
+        "left",
+        left.len(),
+        "right",
+        right.len(),
+    );
+    check_elem_multiple("mersenne31::is_equal_sse42", left.len(), 4);
+    let p = _mm_set1_epi32(P);
+    let (left_lanes, left_rest) = left.as_chunks::<16>();
+    let (right_lanes, right_rest) = right.as_chunks::<16>();
+    for (left_lane, right_lane) in left_lanes.iter().zip(right_lanes) {
+        let a = min_chain_sse42(_mm_loadu_si128(left_lane), p);
+        let b = min_chain_sse42(_mm_loadu_si128(right_lane), p);
+        if _mm_movemask_epi8(_mm_cmpeq_epi32(a, b)) != 0xFFFF {
+            return false;
+        }
+    }
+    crate::kernel::fallback::is_equal::<Mersenne31>(left_rest, right_rest)
+}
+
+/// Canonicalize raw `u32` lanes in place, SSE4.2.
+///
+/// # Panics
+/// Panics on a partial trailing lane.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn canonicalize_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8]) {
+    check_elem_multiple("mersenne31::canonicalize_assign_sse42", dst.len(), 4);
+    let p = _mm_set1_epi32(P);
+    let (lanes, rest) = dst.as_chunks_mut::<16>();
+    for lane in lanes {
+        let value = min_chain_sse42(_mm_loadu_si128(&*lane), p);
+        _mm_storeu_si128(lane, value);
+    }
+    crate::kernel::fallback::canonicalize_assign::<Mersenne31>(rest);
 }

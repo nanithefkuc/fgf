@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, v4]
   pull_request:
 
 env:
@@ -27,10 +27,13 @@ jobs:
       - run: cargo test --no-default-features --features alloc
 
   # Hosted runners must prove the AVX2 floor they execute. Stronger requests
-  # are reported as requests, not credited as executed ISA coverage.
+  # are reported as requests, not credited as executed ISA coverage. The
+  # kernel-registry artifact is downloaded and verified, never regenerated
+  # here, so the audited tree is the committed one.
   isa-accept:
     name: isa-accept v3 (backend floor)
     runs-on: ubuntu-latest
+    needs: kernel-registry
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,26 +44,127 @@ jobs:
             echo "── SIMD_BACKEND=${tier}"
             SIMD_BACKEND="${tier}" just example backend_report --all-features
           done
-      - name: fail closed, then tier differentials
-        run: just isa-accept v3
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-registry
+          path: target/kernel-registry
+      - name: fail closed, then tier differentials audited per entry
+        run: just isa-accept v3 target/kernel-registry/registry.json
 
-  # Coverage merges tiers and portable features. Its documented exclusions
-  # include binary kernels/dispatch; native differentials run on acceptance hosts.
-  coverage:
-    name: coverage >=95% (llvm-cov)
+  # Derive the kernel-entry registry from the pinned nightly's all-features
+  # x86_64 rustdoc documents and run its static checks: unmapped, generic, or
+  # tokenless first parameters, a token
+  # family with no entries, and token-first functions unreachable through
+  # `internals` (outside the audited private-helper allowlist) all fail here.
+  # The registry binds to the source-tree hash, so the `isa-accept` job can
+  # verify the artifact is fresh for the tree it tests. The coverage map's
+  # discovered call sites must then equal the reviewed `benches/call_sites.json`.
+  kernel-registry:
+    name: kernel entry registry
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install nightly-2026-09-30 --profile minimal
+      - uses: extractions/setup-just@v2
+      - run: just kernel-registry-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-registry
+          path: target/kernel-registry/registry.json
+          if-no-files-found: error
+
+  # Coverage merges tiers and portable features. `COV_IGNORE` in crate.just is
+  # one shared scope: the local `just cover` and this `cover-merge` gate the
+  # same 95% of lines, so local and hosted results stay comparable. It lists
+  # the GFNI and AVX-512 files, which `archmage 0.9.33` does map into
+  # llvm-cov but which stay out of the gate so it remains runnable and
+  # comparable on a single developer host without those capabilities, and the
+  # two binary-field dispatch modules, whose generic field-type by tier arms
+  # cannot all execute on one host and distort line totals (see the crate's
+  # AGENTS.md). Every other kernel file gates the 95%, and `cover-merge` here
+  # and an acceptance-host `cover-native` report the full mapped GFNI,
+  # AVX-512, and dispatch group figures.
+  #
+  # Hosted runner CPUs differ, and `SIMD_BACKEND` only downgrades, so the
+  # GFNI and AVX-512 tiers (`COV_EMULATED_TIERS`) run under Intel SDE with
+  # Sapphire Rapids CPUID, each in its own shard, which still executes those
+  # kernels under `FGF_REQUIRE_TIER`; the native shard runs every other pass.
+  # The SDE archive is pinned by SHA-256 and the toolchain by version;
+  # `cover-merge` refuses shards whose recorded build inputs differ.
+  # `coverage` checks every shard succeeded, merges the profiles, prints the
+  # informational GFNI, AVX-512, and dispatch group figures, and applies the
+  # 95% gate once to the shared scope.
+  coverage-shard:
+    name: coverage shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [native, v4x, v3_gfni_crypto]
+    env:
+      SDE_VERSION: sde-external-10.13.1-2026-07-28-lin
+      SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
+      SDE_SHA256: 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
       - uses: extractions/setup-just@v2
-      - run: just cover
-      - run: just cover-lcov
-        if: always()
+      - name: runner CPU
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          for flag in avx2 gfni vaes avx512f avx512bw avx512vl; do
+            grep -qw "$flag" /proc/cpuinfo && echo "$flag yes" || echo "$flag no"
+          done
+      - name: install Intel SDE
+        if: matrix.shard != 'native'
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/sde.tar.xz" "$SDE_URL"
+          echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
+          tar -xf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP"
+          echo "SDE_PATH=$RUNNER_TEMP/$SDE_VERSION" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$GITHUB_WORKSPACE/.github/scripts/sde-runner.sh" >> "$GITHUB_ENV"
+      - name: emulated tier executes
+        if: matrix.shard != 'native'
+        run: SIMD_BACKEND=${{ matrix.shard }} just example backend_report --all-features -- ${{ matrix.shard }}
+      - run: just cover-shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}/
+          if-no-files-found: error
+          retention-days: 3
+
+  coverage:
+    name: coverage >=95% (llvm-cov)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: coverage-shard
+    # Always report a result, so a failed shard fails this check instead of
+    # skipping it.
+    if: always()
+    steps:
+      - name: every shard succeeded
+        run: test '${{ needs.coverage-shard.result }}' = success
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
+      - uses: extractions/setup-just@v2
+      # Each artifact downloads into its own `coverage-SHARD/` directory.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+      - run: just cover-merge
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -141,9 +245,10 @@ jobs:
 
   # Every standalone comparison package type-checks against the working
   # copy. The native toolchains the build scripts require: Go and Intel
-  # ISA-L for the bench-trio c-archive, C/C++ compilers and Git for the
-  # gf16-bench native build. Native competitor work stays on Linux: macOS
-  # and Windows runners cannot be assumed to carry these toolchains.
+  # ISA-L for the `benches/compare/gf8` c-archive, C/C++ compilers and Git for
+  # the `benches/compare/gf16` native build. Native competitor work stays on
+  # Linux: macOS and Windows runners cannot be assumed to carry these
+  # toolchains.
   comparisons-check:
     name: comparison packages
     runs-on: ubuntu-latest

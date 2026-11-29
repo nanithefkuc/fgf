@@ -19,7 +19,6 @@ use fgf::binary::{
 use fgf::extension::{
     Components, Extension, ExtensionSpec, Packed, PackedPadded, QuadMersenne31, Relation,
 };
-use fgf::internals::kernel::KernelBackend as _;
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
 use fgf::{FiniteField, backend_for};
 
@@ -30,6 +29,9 @@ pub type Gf2p2Poly = FiniteField<2, 2, Polynomial<7>>;
 pub type Gf2p4Poly = FiniteField<2, 4, Polynomial<19>>;
 pub type Gf2p8Aes = FiniteField<2, 8, Polynomial<AES>>;
 pub type Gf2p8Rs = FiniteField<2, 8, Polynomial<RS>>;
+/// A wide flat polynomial row beyond the shipped degree-eight presentations,
+/// measured by the inherent square-root panel.
+pub type Gf2p64Poly = FiniteField<2, 64, Polynomial<{ (1u128 << 64) | 0x1B }>>;
 pub type Gf2p2Normal = FiniteField<2, 2, Normal<0x7, 2>>;
 pub type Gf2p4Normal = FiniteField<2, 4, Normal<0x13, 8>>;
 pub type Gf2p8Normal = FiniteField<2, 8, Normal<AES, 0x20>>;
@@ -311,12 +313,11 @@ pub fn print_field_backends() {
         };
     }
     for_each_field_small!(scalar_line);
-    // The process-level capability queries the panels report.
-    let process = fgf::backend();
+    // The inherent square-root panel measures one wide flat row outside the
+    // shared presentation lists.
     println!(
-        "FIELD_BACKEND\tprocess\t{}\tnative_mul={}\tblocked_rows={}",
-        process.name(),
-        process.has_native_mul(),
-        process.has_blocked_rows()
+        "FIELD_BACKEND\tgf2p64-poly\t{}",
+        backend_name::<Gf2p64Poly>()
     );
+    println!("FIELD_BACKEND\tprocess\t{}", fgf::backend().name());
 }

@@ -205,10 +205,7 @@ impl BinaryDescription {
                 Node::Unused => assert!(!used, "unused node inside description"),
                 Node::Polynomial { degree, full } => {
                     assert!(used, "node outside description");
-                    assert!(
-                        *degree == 1 || *degree == 2 || *degree == 4 || *degree == 8,
-                        "unsupported flat degree"
-                    );
+                    assert!(*degree >= 1 && *degree <= 64, "unsupported flat degree");
                     assert!(
                         poly_irreducible(*full, *degree as u32),
                         "polynomial is reducible"
@@ -421,6 +418,26 @@ impl ByteLogExp {
         let l = self.log[value as usize] as usize;
         self.exp[(255 - l) % 255]
     }
+
+    /// The unique square root through the tables, mapping zero to zero.
+    ///
+    /// `x^(2^(N-1))` is `exp[half]` where `2 * half == log[x]` modulo the
+    /// multiplicative group order `255`: halving an even logarithm is exact
+    /// and an odd one adds the period before halving.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn sqrt(&self, value: u8) -> u8 {
+        if value == 0 {
+            return 0;
+        }
+        let k = self.log[value as usize] as usize;
+        let half = if k & 1 == 0 {
+            k >> 1
+        } else {
+            usize::midpoint(k, 255)
+        };
+        self.exp[half]
+    }
 }
 
 /// Degree of the polynomial `p`, i.e. the index of its highest set bit.
@@ -428,29 +445,80 @@ pub(crate) const fn poly_degree(p: u128) -> u32 {
     p.ilog2()
 }
 
+/// Remainder of `a` modulo `b` in GF(2)[x], for `b != 0`.
+const fn poly_rem(mut a: u128, b: u128) -> u128 {
+    let db = poly_degree(b);
+    while a != 0 && poly_degree(a) >= db {
+        a ^= b << (poly_degree(a) - db);
+    }
+    a
+}
+
+/// Greatest common divisor of two polynomials over GF(2).
+const fn poly_gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let remainder = poly_rem(a, b);
+        a = b;
+        b = remainder;
+    }
+    a
+}
+
 /// Whether `p` of degree `n` is irreducible over GF(2).
 ///
-/// Trial division by every polynomial of degree `1..=n/2`.
+/// Rabin's test over GF(2)[x]: `p` of degree `n` at least two is irreducible
+/// exactly when `x^(2^n) = x (mod p)` and `gcd(p, x^(2^(n/r)) - x) = 1` for
+/// every distinct prime divisor `r` of `n`. The test needs `n` squarings of
+/// `x` modulo `p` rather than trial division by every polynomial of degree
+/// `1..=n/2`, so it stays cheap in `const` evaluation through the crate's
+/// degree cap of 64. A degree outside `1..=64` is rejected: degree zero is a
+/// unit, and a higher degree cannot be reduced in the fixed-width Frobenius
+/// words.
+// The Frobenius words widen to the polynomial width exactly.
+#[allow(clippy::cast_lossless)]
 pub(crate) const fn poly_irreducible(p: u128, n: u32) -> bool {
-    if poly_degree(p) != n {
+    if n == 0 || n > 64 {
+        return false;
+    }
+    if p == 0 || poly_degree(p) != n {
         return false;
     }
     if n <= 1 {
         return true;
     }
-    let mut q: u128 = 2;
-    while poly_degree(q) <= n / 2 {
-        let mut r = p;
-        let dq = poly_degree(q);
-        while r != 0 && poly_degree(r) >= dq {
-            r ^= q << (poly_degree(r) - dq);
-        }
-        if r == 0 {
-            return false;
-        }
-        q += 1;
+    // A vanishing constant term means `x` divides `p`, and `p` has degree at
+    // least two, so `p` is reducible.
+    if p & 1 == 0 {
+        return false;
     }
-    true
+    // `powers[k]` is `x^(2^k) mod p`, for every `k` in `0..=n`.
+    let mut powers = [0u64; 65];
+    powers[0] = 2;
+    let mut k = 1;
+    while k <= n {
+        let previous = powers[(k - 1) as usize];
+        powers[k as usize] = poly_mul_serial(p, n, previous, previous);
+        k += 1;
+    }
+    // Distinct prime divisors of `n`: the Frobenius powers one level below
+    // the full one must share only the unit with `p`.
+    let mut rest = n;
+    let mut divisor = 2u32;
+    while divisor <= rest {
+        if rest.is_multiple_of(divisor) {
+            while rest.is_multiple_of(divisor) {
+                rest /= divisor;
+            }
+            let below = powers[(n / divisor) as usize];
+            // Widening one 64-bit Frobenius word to the polynomial width is
+            // exact.
+            if poly_gcd(p, (below ^ 2) as u128) != 1 {
+                return false;
+            }
+        }
+        divisor += 1;
+    }
+    powers[n as usize] == 2
 }
 
 /// Apply a byte-linear map: bit `i` of `x` selects `columns[i]`.
@@ -468,8 +536,13 @@ pub(crate) const fn apply(columns: [u8; 8], x: u64) -> u64 {
 
 /// Bit-serial polynomial product, independent of every table.
 ///
-/// The table builders below run through this path so that constructing the
-/// pinned log/exp leaves never reads the leaves themselves.
+/// `full` is the reduction polynomial including its leading term, `n` its
+/// degree at most 64, and the operands are canonical words below `2^n`. The
+/// table builders and the flat polynomial rows run through this path so that
+/// neither constructing the pinned log/exp leaves nor multiplying two
+/// elements reads a table. `full` and `n` are call-site constants, so the
+/// reduction folds away in optimized builds.
+#[inline]
 pub(crate) const fn poly_mul_serial(full: u128, n: u32, x: u64, y: u64) -> u64 {
     let mut acc: u128 = 0;
     let mut k = 0;
@@ -486,7 +559,7 @@ pub(crate) const fn poly_mul_serial(full: u128, n: u32, x: u64, y: u64) -> u64 {
             acc ^= full << (k - n);
         }
     }
-    // The reduction leaves fewer than `n <= 8` bits set.
+    // The reduction leaves fewer than `n <= 64` bits set.
     #[allow(clippy::cast_possible_truncation)]
     let reduced = acc as u64;
     reduced
@@ -1077,6 +1150,71 @@ mod tests {
         assert!(!poly_irreducible(black_box(0x13), 8), "degree mismatch");
     }
 
+    /// Known irreducible polynomials across the shipped flat degrees, each
+    /// paired with `x^n + 1`, which `x + 1` divides for every `n` and which
+    /// is reducible above degree one; `x^n + 1 = (x + 1)^n` holds only for
+    /// power-of-two `n`. The fixtures were cross-checked with an independent
+    /// irreducibility oracle.
+    #[test]
+    fn rabin_accepts_known_irreducibles_and_rejects_their_reducible_partners() {
+        let cases = [
+            (3u32, (1u128 << 3) | 0x3),
+            (5, (1u128 << 5) | 0x5),
+            (6, (1u128 << 6) | 0x3),
+            (7, (1u128 << 7) | 0x3),
+            (10, (1u128 << 10) | 0x9),
+            (12, (1u128 << 12) | 0x9),
+            (13, (1u128 << 13) | 0x1B),
+            (16, (1u128 << 16) | 0x2D),
+            (24, (1u128 << 24) | 0x1B),
+            (32, (1u128 << 32) | 0xC5),
+            (48, (1u128 << 48) | 0x2D),
+            (63, (1u128 << 63) | 0x3),
+            (64, (1u128 << 64) | 0x1B),
+        ];
+        for (n, p) in cases {
+            assert!(poly_irreducible(black_box(p), n), "degree {n}, {p:#x}");
+            assert!(
+                !poly_irreducible(black_box((1u128 << n) | 1), n),
+                "degree {n}, x^{n} + 1"
+            );
+        }
+    }
+
+    /// Products of two degree-32 polynomials are reducible at the degree
+    /// cap: a product of two distinct irreducibles passes the final
+    /// Frobenius identity and only the GCD check rejects it, while a
+    /// repeated factor fails the Frobenius identity. Both factors were
+    /// cross-checked with an independent irreducibility oracle.
+    #[test]
+    fn rabin_rejects_reducible_degree_cap_products() {
+        fn clmul(a: u128, b: u128) -> u128 {
+            (0..128)
+                .filter(|bit| (b >> bit) & 1 == 1)
+                .fold(0, |acc, bit| acc ^ (a << bit))
+        }
+        let left = (1u128 << 32) | 0x8D;
+        let right = (1u128 << 32) | 0xC5;
+        assert!(poly_irreducible(black_box(left), 32));
+        assert!(poly_irreducible(black_box(right), 32));
+        let distinct = clmul(left, right);
+        let repeated = clmul(left, left);
+        assert_eq!(poly_degree(distinct), 64);
+        assert_eq!(poly_degree(repeated), 64);
+        assert!(!poly_irreducible(black_box(distinct), 64));
+        assert!(!poly_irreducible(black_box(repeated), 64));
+        assert!(!poly_irreducible(black_box(0), 0));
+        assert!(!poly_irreducible(black_box(1), 0), "the unit has degree 0");
+        assert!(
+            !poly_irreducible(black_box((1u128 << 65) | 3), 65),
+            "above the degree cap"
+        );
+        assert!(
+            !poly_irreducible(black_box(1u128 << 64), 63),
+            "degree mismatch"
+        );
+    }
+
     #[test]
     fn base_description_restricts_to_the_base_presentation() {
         let gf64 = black_box(desc_of::<Rijndael64Field>());
@@ -1198,8 +1336,14 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "unsupported flat degree")]
-    fn validate_rejects_an_unsupported_flat_degree() {
-        validate(&BinaryDescription::polynomial(3, 0xB));
+    fn validate_rejects_a_zero_flat_degree() {
+        validate(&BinaryDescription::polynomial(0, 0x3));
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported flat degree")]
+    fn validate_rejects_a_flat_degree_above_sixty_four() {
+        validate(&BinaryDescription::polynomial(65, (1u128 << 65) | 0x1B));
     }
 
     #[test]
