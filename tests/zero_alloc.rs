@@ -1028,3 +1028,35 @@ fn fan_paar8_prepared_multi_row_steady_state_allocates_nothing() {
         "Fan-Paar byte prepared multi-row operations allocated"
     );
 }
+
+/// The flat polynomial rows outside degree eight run portable bodies whose
+/// steady state allocates nothing, including the masked padded lanes of
+/// degrees twelve and thirteen.
+#[test]
+fn flat_polynomial_rows_steady_state_allocate_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    type F12 = FiniteField<2, 12, Polynomial<0x1009>>;
+    type F13 = FiniteField<2, 13, Polynomial<0x201B>>;
+    let src = noise(1024, 0xf40);
+    let mut dst = noise(1024, 0xf41);
+    let mut dirty = noise(1024, 0xf42);
+    let coeff12 = Elem::<F12>::from_index(0x9AB).expect("index below the order");
+    let coeff13 = Elem::<F13>::from_index(0x1A5B).expect("index below the order");
+
+    // Warm dispatch and the coefficient path before counting.
+    ops::mul_add::<F12>(&mut dst, coeff12, &src);
+    ops::mul_add::<F13>(&mut dst, coeff13, &src);
+    assert!(!ops::is_zero::<F12>(&dirty));
+    ops::canonicalize_assign::<F12>(&mut dirty);
+
+    let allocations = count_allocations(|| {
+        ops::mul_add::<F12>(&mut dst, coeff12, &src);
+        ops::mul_add::<F13>(&mut dst, coeff13, &src);
+        let _ = ops::is_zero::<F12>(&dst);
+        let _ = ops::is_equal::<F12>(&dst, &src);
+        ops::canonicalize_assign::<F13>(&mut dirty);
+    });
+    assert_eq!(allocations, 0, "flat polynomial rows allocated");
+}

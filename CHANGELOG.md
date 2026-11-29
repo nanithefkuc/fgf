@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Support flat `Polynomial<P>` binary fields for degrees `2..=64` with
+  word-level scalar arithmetic and compact little-endian `FieldBuffer` byte
+  lanes, including 1-byte lanes for degree-2 and degree-4 `Normal` and
+  `Cantor`. Degrees `2..=8` store a `u8`, `9..=16` a `u16`, `17..=32` a
+  `u32`, and `33..=64` a `u64`; decoding masks the bits above the degree and
+  encoding writes canonical zero-padded bytes. `HasGenerator` stays on the
+  frozen degrees one, two, four, and eight.
+  [#148](https://github.com/nanithefkuc/fgf/issues/148),
+  [#152](https://github.com/nanithefkuc/fgf/issues/152).
 - Compare packed rows by value and canonicalize them in place without scratch.
   [#147](https://github.com/nanithefkuc/fgf/issues/147).
 

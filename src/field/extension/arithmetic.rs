@@ -386,7 +386,8 @@ pub const fn word_inv(descriptor: &Descriptor, index: u8, x: u64) -> u64 {
 // The swap loop reuses both operand degrees, so the leading-bit counts stay
 // spelled as `127 - leading_zeros` rather than `ilog2`.
 #[allow(clippy::manual_ilog2)]
-const fn polynomial_leaf_inv(full: u128, x: u64) -> u64 {
+#[inline]
+pub(crate) const fn polynomial_leaf_inv(full: u128, x: u64) -> u64 {
     let degree = crate::field::binary::description::poly_degree(full);
     let mask = if degree >= 64 {
         u64::MAX

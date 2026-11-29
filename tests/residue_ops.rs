@@ -1639,3 +1639,42 @@ fn byte_primes_above_lookup_match_oracle() {
     check::<131>(&[0, 1, 2, 65, 130]);
     check::<251>(&[0, 1, 2, 125, 250]);
 }
+
+/// A padded flat binary row stores its coordinates in a wider little-endian
+/// word, so every lane pattern a decode accepts is legal input: equality and
+/// zero tests compare decoded values, and canonicalization rewrites the
+/// padding bits to zero.
+#[test]
+fn padded_binary_lanes_canonicalize_through_the_packed_contract() {
+    fn check<F: FieldBuffer>(pad_mask: u8, tag: &str) {
+        assert!(F::DEGREE < F::STORAGE_BITS, "{tag}: a padded row");
+        let elems = [
+            Elem::<F>::ONE,
+            Elem::<F>::from_index(2).expect("index below the order"),
+            Elem::<F>::from_index(3).expect("index below the order"),
+        ];
+        let mut canonical = vec![0u8; elems.len() * F::BYTES];
+        ops::pack::<F>(&mut canonical, &elems);
+
+        let mut dirty = canonical.clone();
+        for lane in dirty.chunks_exact_mut(F::BYTES) {
+            lane[F::BYTES - 1] |= pad_mask;
+        }
+        assert!(ops::is_equal::<F>(&dirty, &canonical), "{tag}: equality");
+        assert!(!ops::is_zero::<F>(&dirty), "{tag}: nonzero");
+        ops::canonicalize_assign::<F>(&mut dirty);
+        assert_eq!(dirty, canonical, "{tag}: canonical");
+
+        let mut padding = vec![0u8; F::BYTES];
+        padding[F::BYTES - 1] = pad_mask;
+        assert!(ops::is_zero::<F>(&padding), "{tag}: padding is zero");
+        ops::canonicalize_assign::<F>(&mut padding);
+        assert!(ops::is_zero::<F>(&padding), "{tag}: padding canonical");
+    }
+    check::<FiniteField<2, 4, fgf::binary::Polynomial<0x13>>>(0xF0, "GF(2^4)");
+    check::<FiniteField<2, 12, fgf::binary::Polynomial<0x1009>>>(0xF0, "GF(2^12)");
+    check::<FiniteField<2, 13, fgf::binary::Polynomial<0x201B>>>(0xE0, "GF(2^13)");
+    check::<FiniteField<2, 24, fgf::binary::Polynomial<{ (1u128 << 24) | 0x1B }>>>(
+        0xFF, "GF(2^24)",
+    );
+}

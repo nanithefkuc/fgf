@@ -13,20 +13,26 @@
 //! # Representation
 //!
 //! [`Polynomial`] is the construction `GF(2)[x] / p(x)` for an irreducible
-//! degree-`N` `p`. The representation, its descriptor, and its generator
-//! derive from the polynomial at compile time, so each polynomial is a
-//! distinct representation with fully `const` scalar arithmetic.
+//! degree-`N` `p` at every degree `1..=64`. The representation and its
+//! descriptor derive from the polynomial at compile time, so each polynomial
+//! is a distinct representation with fully `const` scalar arithmetic. A
+//! derived multiplicative generator exists on the frozen degrees one, two,
+//! four, and eight ([`HasGenerator`](crate::HasGenerator)); the wider degrees
+//! provide the field and its byte lanes but select no generator.
 //!
 //! | Constant | Polynomial | Convention |
 //! | --- | --- | --- |
 //! | [`AES`] | `0x11B` | AES/Rijndael |
 //! | [`RS`] | `0x11D` | Intel ISA-L, `klauspost/reedsolomon`, QR codes |
 //!
-//! Any other degree-8 irreducible polynomial is spelled directly, such as
-//! `Polynomial<0x12D>` for Data Matrix or `Polynomial<0x187>` for the CCSDS
-//! Reed–Solomon field. Distinct polynomials are unrelated encodings: a byte
-//! has different products under each, so a buffer carries one convention and
-//! never two.
+//! Any other irreducible polynomial is spelled directly, such as
+//! `Polynomial<0x12D>` for Data Matrix, `Polynomial<0x187>` for the CCSDS
+//! Reed–Solomon field, or `Polynomial<0x1009>` for a degree-12 field.
+//! Distinct polynomials are unrelated encodings: a lane has different
+//! products under each, so a buffer carries one convention and never two.
+//! Every degree `2..=64` names its field `GF(2^N)/0x<polynomial>`, the
+//! polynomial in the minimal hexadecimal width that holds its leading term;
+//! degree one is plain `GF(2)` with no polynomial suffix.
 //!
 //! [`Normal`] wraps a polynomial basis element `E` into its conjugate basis:
 //! bit `i` selects `E^(2^i)`, and one is all `N` bits set. The descriptor pins
@@ -44,10 +50,25 @@
 //!
 //! # Layout
 //!
-//! Raw storage is private to the crate. Flat rows of degrees 1, 2, 4, and 8
-//! store one element in a byte holding exactly the `N` low coordinate bits.
-//! The stable byte encoding of an element is the little-endian encoding of
-//! its raw word, and degree 64 is the crate's binary cap.
+//! Raw storage is private to the crate. A flat row stores one element in the
+//! narrowest word that holds its degree: degrees `2..=8` in a `u8`, `9..=16`
+//! in a `u16`, `17..=32` in a `u32`, and `33..=64` in a `u64`. The word holds
+//! the `N` low coordinate bits and zero padding above them, and the stable
+//! byte encoding is its little-endian form, one to eight bytes wide. Degree
+//! one has no byte lane, and degree 64 is the crate's binary cap.
+//!
+//! [`FieldBuffer`](crate::FieldBuffer) lanes exist for every flat row of
+//! degree `2..=64`, including degree-2 and degree-4 [`Normal`] and [`Cantor`]
+//! rows. Decoding accepts every lane pattern: the little-endian word is read
+//! and the bits at and above the degree are masked off, so a padded degree's
+//! dirty high bits name the same element as its canonical bytes. Encoding
+//! always writes the canonical zero-padded bytes. Packed comparisons and
+//! [`ops::canonicalize_assign`](crate::ops::canonicalize_assign) decode
+//! padded lanes rather than comparing bytes. The byte-lane shortcuts
+//! preserve raw bytes exactly: zero accumulation and unit in-place scaling
+//! leave the destination untouched, unit overwrite copies the source bytes
+//! verbatim, and unit accumulation XORs raw source bytes into the
+//! destination, padding bits included.
 //!
 //! A shipped quadratic tower names `FiniteField<2, N, Extension<S, 2>>` as
 //! `a + b*t` over the previous level, under `t^2 + c1*t + c0 = 0`. The low
@@ -110,11 +131,36 @@
 //! );
 //! ```
 //!
+//! Wider degrees store their coordinates in the narrowest word that holds
+//! them, with canonical little-endian byte lanes:
+//!
+//! ```
+//! use fgf::{Elem, FieldBuffer, FiniteField, ops, binary::Polynomial};
+//!
+//! type Gf12 = FiniteField<2, 12, Polynomial<0x1009>>;
+//! let x = Elem::<Gf12>::from_raw(0xABC);
+//! assert_eq!(x.to_bytes(), [0xBC, 0x0A]);
+//! // Decoding masks the bits at and above the degree.
+//! assert_eq!(Elem::<Gf12>::from_bytes([0xBC, 0xFA]), x);
+//! assert_eq!(x * x.inv(), Elem::<Gf12>::ONE);
+//!
+//! let mut lanes = [0u8; 4];
+//! ops::pack::<Gf12>(&mut lanes, &[x, Elem::<Gf12>::ONE]);
+//! assert_eq!(lanes, [0xBC, 0x0A, 0x01, 0x00]);
+//! ```
+//!
 //! ```compile_fail,E0080
 //! use fgf::FieldElem;
 //!
 //! // x^8 + 1 = (x + 1)^8 is reducible, so this field does not exist.
 //! let _ = fgf::Elem::<fgf::FiniteField<2, 8, fgf::binary::Polynomial<0x101>>>::from_raw(1);
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use fgf::FieldElem;
+//!
+//! // x^12 + 1 = (x + 1)^12 is reducible, so this field does not exist.
+//! let _ = fgf::Elem::<fgf::FiniteField<2, 12, fgf::binary::Polynomial<0x1001>>>::from_raw(1);
 //! ```
 //!
 //! ```compile_fail,E0080
