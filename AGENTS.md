@@ -520,10 +520,13 @@ or exact panic prose.
 may resolve to another supported tier; inspect reported backends before treating
 a green run as ISA coverage.
 
-Hosted coverage excludes only the explicit file lists in `crate.just`. The
-lists were set because hosted runners could not guarantee GFNI or AVX-512;
-the hosted shards below now emulate both, and the lists' rationale is under
-re-evaluation in [#146](https://github.com/nanithefkuc/fgf/issues/146).
+Coverage exclusions are the explicit file lists in `crate.just`, and they form
+one scope: the local `just cover` and `just validate` recipes and the hosted
+`just cover-merge` both gate `COV_IGNORE` at 95% of lines, so a single-host run
+on a machine without GFNI or AVX-512 measures the same lines as CI. Every other
+kernel file, including the portable bodies and the narrower x86 kernels, stays
+inside that gate. The groups stay outside it for the reasons in the table
+below, not because a hosted runner lacks the capability.
 CI runs coverage as `just cover-shard` jobs merged by `just cover-merge`: the
 `COV_EMULATED_TIERS` shards (`v4x`, `v3_gfni_crypto`) run under Intel SDE
 with Sapphire Rapids CPUID through `.github/scripts/sde-runner.sh`, so every
@@ -532,22 +535,21 @@ expected shards, each bound to the checkout's tree and toolchain, and
 reports once with the same gate as `just cover`, which remains the local
 single-host form.
 
-| Group | Files relative to `src/kernel/` | Capability its lines need |
+| Group | Files relative to `src/kernel/` | Why its lines stay outside the shared gate |
 |---|---|---|
-| GFNI | `x86/gf8/gfni.rs`, `x86/gf8/gfni/{elementwise,gather,matrix,scatter,single}.rs`, `x86/gf8/rows.rs`; `x86/gf16/gfni.rs`, `x86/gf16/gfni/{elementwise,gather,matrix,scatter,single}.rs`; `x86/gf32/gfni.rs`, `x86/gf64/gfni.rs` | GFNI with the selected crypto tier |
-| AVX-512 | `x86/bytes/avx512.rs`; `x86/gf8/avx512.rs`, `x86/gf8/avx512/{elementwise,gather,matrix,scatter,single}.rs`; `x86/gf16/avx512.rs`; `x86/{goldilocks,mersenne31,quad_mersenne31}/avx512.rs`; `x86/residue/avx512.rs`, `x86/residue/avx512/{matrix,single}.rs`, `x86/residue/avx512/single/{u8,u32,u64}.rs` | AVX-512; the byte-field entries also require GFNI |
-| Dispatch | `gf8.rs`, `tower.rs` | Generic dispatch arms are selected per field type and per tier, so no single monomorphized instance executes every arm; `llvm-cov` line totals score each function by its best instance |
+| GFNI | `x86/gf8/gfni.rs`, `x86/gf8/gfni/{elementwise,gather,matrix,scatter,single}.rs`, `x86/gf8/rows.rs`; `x86/gf16/gfni.rs`, `x86/gf16/gfni/{elementwise,gather,matrix,scatter,single}.rs`; `x86/gf32/gfni.rs`, `x86/gf64/gfni.rs` | `#[archmage::arcane]` bodies carry almost no `llvm-cov` line mapping, and a single-host `just cover` may lack GFNI |
+| AVX-512 | `x86/bytes/avx512.rs`; `x86/gf8/avx512.rs`, `x86/gf8/avx512/{elementwise,gather,matrix,scatter,single}.rs`; `x86/gf16/avx512.rs`; `x86/{goldilocks,mersenne31,quad_mersenne31}/avx512.rs`; `x86/residue/avx512.rs`, `x86/residue/avx512/{matrix,single}.rs`, `x86/residue/avx512/single/{u8,u32,u64}.rs` | The same mapping limit, and a non-`v4x` host cannot execute these lines at all |
+| Dispatch | `gf8.rs`, `tower.rs` | Generic field-type by tier dispatch: upper-ISA arms cannot run on a non-`v4x` host, and per-instantiation generic branches distort `llvm-cov` line totals |
 
-Portable bodies, narrower x86 kernels, and every other dispatch module remain
-in the hosted 95% gate. `just cover-native` requires `v4x`, runs on a host that
-executes every listed ISA, reports each group separately, and applies the 95%
-gate to the hosted scope. Its group figures are informational:
-`#[archmage::arcane]` kernel bodies carry almost no coverage mapping, so the
-GFNI and AVX-512 figures measure wrapper lines rather than kernel bodies, and
-the dispatch figure scores each generic function by its best monomorphized
-instance. Kernel-body execution evidence comes from the registry receipts,
-not from coverage. Adding an exclusion requires a per-file capability
-justification here.
+Half the GFNI and AVX-512 files emit no mapped lines at all; the rest measure
+only wrapper scaffolding, so their figures cannot witness kernel-body
+execution. Both `just cover-merge` (in hosted CI) and `just cover-native` (on
+an acceptance host that executes every listed ISA) print informational
+per-group figures for `gfni`, `avx512`, and `dispatch` through `_cover-groups`,
+and either fails when a list matches no report file or when one file matches
+two lists. Upper-ISA execution evidence comes from the `FGF_REQUIRE_TIER`
+SDE shards, the kernel registry, and native `isa-accept` receipts, not from
+line coverage. Adding an exclusion requires a per-file justification here.
 
 Native execution evidence classifies each shared region by its concrete
 entry instantiation and token; execution through one ISA never credits another.

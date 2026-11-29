@@ -74,19 +74,24 @@ jobs:
           path: target/kernel-registry/registry.json
           if-no-files-found: error
 
-  # Coverage merges tiers and portable features. `COV_IGNORE` in crate.just
-  # lists the GFNI and AVX-512 files and the two binary-field dispatch
-  # modules excluded from the hosted gate (see the crate's AGENTS.md); every
-  # other kernel file gates the 95%. Acceptance hosts report each list
-  # natively through `just cover-native`.
+  # Coverage merges tiers and portable features. `COV_IGNORE` in crate.just is
+  # one shared scope: the local `just cover` and this `cover-merge` gate the
+  # same 95% of lines, so local and hosted results stay comparable. It lists
+  # the GFNI and AVX-512 files, whose `#[archmage::arcane]` kernel bodies are
+  # largely unmapped by llvm-cov, and the two binary-field dispatch modules,
+  # whose generic field-type by tier arms cannot all execute on one host and
+  # distort line totals (see the crate's AGENTS.md). Every other kernel file
+  # gates the 95%.
   #
   # Hosted runner CPUs differ, and `SIMD_BACKEND` only downgrades, so the
   # GFNI and AVX-512 tiers (`COV_EMULATED_TIERS`) run under Intel SDE with
-  # Sapphire Rapids CPUID, each in its own shard; the native shard runs every
-  # other pass. The SDE archive is pinned by SHA-256 and the toolchain by
-  # version; `cover-merge` refuses shards whose recorded build inputs differ.
-  # `coverage` checks every shard succeeded, merges the profiles and applies
-  # the gate once.
+  # Sapphire Rapids CPUID, each in its own shard, which still executes those
+  # kernels under `FGF_REQUIRE_TIER`; the native shard runs every other pass.
+  # The SDE archive is pinned by SHA-256 and the toolchain by version;
+  # `cover-merge` refuses shards whose recorded build inputs differ.
+  # `coverage` checks every shard succeeded, merges the profiles, prints the
+  # informational GFNI, AVX-512, and dispatch group figures, and applies the
+  # 95% gate once to the shared scope.
   coverage-shard:
     name: coverage shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
