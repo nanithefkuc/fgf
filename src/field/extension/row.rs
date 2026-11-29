@@ -701,6 +701,26 @@ where
     S::Storage: StorageRepr<S::Base, D>,
     S::Base: BinaryField,
 {
+    #[inline]
+    fn sqrt(value: Elem<Self>) -> Elem<Self> {
+        let () = Validate::<Self>::OK;
+        if let Some(instance) = const { instance_of::<Self>() } {
+            return Elem {
+                raw: from_word::<S, D>(instance.sqrt(word::<S, D>(value.raw))),
+            };
+        }
+        // A user-defined binary row has no specialized body: invert the
+        // Frobenius map by squaring `N - 1` times.
+        let mut root = value;
+        let mut step = 1u32;
+        while step < N {
+            root = Elem {
+                raw: Self::mul_raw(root.raw, root.raw),
+            };
+            step += 1;
+        }
+        root
+    }
 }
 
 impl<const N: u32, const D: usize, S: ExtensionSpec<D>> BinaryDegree<N>

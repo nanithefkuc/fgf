@@ -68,6 +68,13 @@ pub trait BinaryField:
     + binary_private::Sealed
     + binary_private::BinaryFieldData
 {
+    /// Returns the unique square root of `value` in this binary field.
+    ///
+    /// In characteristic two the Frobenius map `x -> x^2` is a field
+    /// automorphism, so every element has a unique square root satisfying
+    /// `sqrt(x)^2 == x` and `sqrt(0) == 0` (equivalently `x^(2^(N-1))`).
+    #[must_use]
+    fn sqrt(value: Elem<Self>) -> Elem<Self>;
 }
 
 /// Implemented by `FiniteField<2, N, R>` at its exact supported degree.
@@ -311,7 +318,13 @@ macro_rules! degree_row {
         {
             const DESCRIPTION: &'static BinaryDescription = R::DESCRIPTION;
         }
-        impl<R: BinaryRepr<$n>> BinaryField for FiniteField<2, $n, R> {}
+        impl<R: BinaryRepr<$n>> BinaryField for FiniteField<2, $n, R> {
+            #[inline]
+            fn sqrt(value: Elem<Self>) -> Elem<Self> {
+                let () = Validate::<Self>::OK;
+                value.sqrt()
+            }
+        }
         impl<R: BinaryRepr<$n>> BinaryDegree<$n> for FiniteField<2, $n, R> {}
     };
 }
@@ -398,6 +411,33 @@ macro_rules! small_row {
             #[must_use]
             pub const fn square(self) -> Self {
                 self.mul(self)
+            }
+
+            /// Returns the unique square root of the element.
+            ///
+            /// In characteristic two squaring is a field automorphism, so
+            /// every element has exactly one square root and `sqrt(0) == 0`.
+            /// Degree eight reads the representation's log/exp tables when
+            /// it carries them; every other small row inverts the Frobenius
+            /// map by repeated squaring.
+            #[inline]
+            #[must_use]
+            pub const fn sqrt(self) -> Self {
+                let () = Validate::<FiniteField<2, $n, R>>::OK;
+                match R::LOG_EXP {
+                    Some(tables) => Elem {
+                        raw: tables.sqrt(self.raw),
+                    },
+                    None => {
+                        let mut root = self;
+                        let mut step = 1u32;
+                        while step < $n {
+                            root = root.square();
+                            step += 1;
+                        }
+                        root
+                    }
+                }
             }
 
             /// Multiplicative inverse. Maps zero to zero by crate convention.
@@ -567,6 +607,24 @@ macro_rules! flat_elem {
             #[must_use]
             pub const fn square(self) -> Self {
                 self.mul(self)
+            }
+
+            /// Returns the unique square root of the element.
+            ///
+            /// In characteristic two squaring is a field automorphism, so
+            /// every element has exactly one square root and `sqrt(0) == 0`.
+            /// The Frobenius inverse squares `N - 1` times.
+            #[inline]
+            #[must_use]
+            pub const fn sqrt(self) -> Self {
+                let () = Validate::<FiniteField<2, $n, R>>::OK;
+                let mut root = self;
+                let mut step = 1u32;
+                while step < $n {
+                    root = root.square();
+                    step += 1;
+                }
+                root
             }
 
             /// Multiplicative inverse. Maps zero to zero by crate convention.

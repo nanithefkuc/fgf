@@ -418,6 +418,26 @@ impl ByteLogExp {
         let l = self.log[value as usize] as usize;
         self.exp[(255 - l) % 255]
     }
+
+    /// The unique square root through the tables, mapping zero to zero.
+    ///
+    /// `x^(2^(N-1))` is `exp[half]` where `2 * half == log[x]` modulo the
+    /// multiplicative group order `255`: halving an even logarithm is exact
+    /// and an odd one adds the period before halving.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn sqrt(&self, value: u8) -> u8 {
+        if value == 0 {
+            return 0;
+        }
+        let k = self.log[value as usize] as usize;
+        let half = if k & 1 == 0 {
+            k >> 1
+        } else {
+            usize::midpoint(k, 255)
+        };
+        self.exp[half]
+    }
 }
 
 /// Degree of the polynomial `p`, i.e. the index of its highest set bit.

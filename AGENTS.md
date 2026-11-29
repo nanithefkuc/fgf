@@ -230,8 +230,9 @@ is re-exported, never duplicated. Backend policy stays with
   consumer cases cover generic public bounds as well as concrete types.
   Stable signatures never require `internals`.
 - **A10. Inherent `const` counterparts.** A concrete `Elem` family may provide
-  inherent `const fn` counterparts of `FieldElem` methods and
-  `ExtensionField::{from_components, to_components}`. Each counterpart keeps
+  inherent `const fn` counterparts of `FieldElem` methods,
+  `ExtensionField::{from_components, to_components}`, and `BinaryField::sqrt`.
+  Each counterpart keeps
   the operation's name, meaning, validation, and component ordering. A trait
   function taking an element may use the equivalent inherent `self` receiver.
   These counterparts are not aliases; alternative names for the same trait
