@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-11-29
+
 ### Added
 
 - Support flat `Polynomial<P>` binary fields for degrees `2..=64` with
@@ -16,15 +18,18 @@ All notable changes to this project are documented here. The format follows
   encoding writes canonical zero-padded bytes. `HasGenerator` stays on the
   frozen degrees one, two, four, and eight.
   [#148](https://github.com/nanithefkuc/fgf/issues/148),
-  [#152](https://github.com/nanithefkuc/fgf/issues/152).
+  [#152](https://github.com/nanithefkuc/fgf/issues/152),
+  [#157](https://github.com/nanithefkuc/fgf/pull/157).
 - Add characteristic-two square roots: the sealed `BinaryField::sqrt`
   returns the unique root with `sqrt(x)^2 == x` and `sqrt(0) == 0` for every
   flat binary row, the shipped Rijndael and Fan-Paar towers, and
   user-defined binary extension rows. Flat rows and shipped towers also
   carry an inherent `const sqrt`.
-  [#153](https://github.com/nanithefkuc/fgf/issues/153).
+  [#153](https://github.com/nanithefkuc/fgf/issues/153),
+  [#159](https://github.com/nanithefkuc/fgf/pull/159).
 - Compare packed rows by value and canonicalize them in place without scratch.
-  [#147](https://github.com/nanithefkuc/fgf/issues/147).
+  [#147](https://github.com/nanithefkuc/fgf/issues/147),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
 
 ### Changed
 
@@ -32,10 +37,12 @@ All notable changes to this project are documented here. The format follows
   Fan-Paar byte field through the shared AVX2 and SSSE3 shuffle kernels, and
   serve FanPaar2 and FanPaar4 scalar arithmetic from fixed-width lookup
   tables instead of the descriptor interpreter.
-  [#155](https://github.com/nanithefkuc/fgf/issues/155).
+  [#155](https://github.com/nanithefkuc/fgf/issues/155),
+  [#156](https://github.com/nanithefkuc/fgf/pull/156).
 - Accelerate packed zero, equality, and canonicalization queries on Mersenne31,
   QuadMersenne31, and Goldilocks with safe x86 SIMD kernels.
-  [#154](https://github.com/nanithefkuc/fgf/issues/154).
+  [#154](https://github.com/nanithefkuc/fgf/issues/154),
+  [#158](https://github.com/nanithefkuc/fgf/pull/158).
 - Development tooling: the hosted coverage gate runs as sharded jobs, with the
   GFNI and AVX-512 tiers under Intel SDE, so its result no longer depends on
   the runner's CPU. [#144](https://github.com/nanithefkuc/fgf/issues/144),
@@ -43,17 +50,22 @@ All notable changes to this project are documented here. The format follows
 - Development tooling: local `just cover`, the hosted `cover-merge`, and
   `cover-native` gate one shared 95% line scope; `cover-merge` and
   `cover-native` also report informational GFNI, AVX-512, and dispatch
-  figures. [#146](https://github.com/nanithefkuc/fgf/issues/146).
+  figures. [#146](https://github.com/nanithefkuc/fgf/issues/146),
+  [#160](https://github.com/nanithefkuc/fgf/pull/160).
 - Documented the residue-component byte layout for binary extensions without
-  a full-width packed word. [#148](https://github.com/nanithefkuc/fgf/issues/148).
+  a full-width packed word. [#148](https://github.com/nanithefkuc/fgf/issues/148),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
 
 ### Fixed
 
 - Restore fixed-width Fan–Paar arithmetic, including unoptimized builds, and
   accelerate fixed-coefficient Fan–Paar byte and halfword rows.
-  [#149](https://github.com/nanithefkuc/fgf/issues/149).
+  [#149](https://github.com/nanithefkuc/fgf/issues/149),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
 - Decode full-width binary tower lanes without rebuilding their coordinates,
-  restoring the scalar Rijndael row path. [#150](https://github.com/nanithefkuc/fgf/issues/150).
+  restoring the scalar Rijndael row path.
+  [#150](https://github.com/nanithefkuc/fgf/issues/150),
+  [#151](https://github.com/nanithefkuc/fgf/pull/151).
 
 ## [4.0.1] - 2026-11-26
 
@@ -2154,7 +2166,8 @@ behaviour.
 
 Initial public release.
 
-[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.0.1...HEAD
+[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/nanithefkuc/fgf/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/nanithefkuc/fgf/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/nanithefkuc/fgf/compare/v3.0.2...v4.0.0
 [3.0.2]: https://github.com/nanithefkuc/fgf/compare/v3.0.1...v3.0.2
