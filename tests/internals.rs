@@ -1745,17 +1745,15 @@ fn proven_residue_u32_add_sub_matches_oracle() {
                             &mut backing_add[offset..offset + lanes * 4],
                             &backing_b[offset..offset + lanes * 4],
                         );
-                        residue_call!(
+                        residue_entry!(
                             token,
                             x86::residue::avx2::single::u32::add_assign_avx2,
                             x86::residue::avx512::single::u32::add_assign_avx512,
                             dst,
                             s,
-                            p as u32
-                        );
-                        assert_eq!(
-                            dst, &want_add,
-                            "residue add p {p} lanes {lanes} off {offset}"
+                            p as u32 => {
+                                assert_eq!(dst, &want_add, "residue add p {p} lanes {lanes} off {offset}");
+                            }
                         );
                     }
                     assert_eq!(&backing_add[..offset], &before_add[..offset], "head guard");
@@ -1771,17 +1769,15 @@ fn proven_residue_u32_add_sub_matches_oracle() {
                             &mut backing_sub[offset..offset + lanes * 4],
                             &backing_b[offset..offset + lanes * 4],
                         );
-                        residue_call!(
+                        residue_entry!(
                             token,
                             x86::residue::avx2::single::u32::sub_assign_avx2,
                             x86::residue::avx512::single::u32::sub_assign_avx512,
                             dst,
                             s,
-                            p as u32
-                        );
-                        assert_eq!(
-                            dst, &want_sub,
-                            "residue sub p {p} lanes {lanes} off {offset}"
+                            p as u32 => {
+                                assert_eq!(dst, &want_sub, "residue sub p {p} lanes {lanes} off {offset}");
+                            }
                         );
                     }
                     assert_eq!(&backing_sub[..offset], &before_sub[..offset], "head guard");
