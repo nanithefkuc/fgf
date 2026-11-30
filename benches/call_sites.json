@@ -960,6 +960,14 @@
       "module": "fgf::kernel::residue"
     },
     {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::add_assign_avx2",
+      "caller": "add_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::add_assign_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
       "call": "crate::kernel::x86::residue::avx2::single::u32::mul_add_avx2",
       "caller": "mul_add_prepared",
       "count": 1,
@@ -996,6 +1004,14 @@
       "caller": "mul_into_prepared",
       "count": 1,
       "entry": "fgf::kernel::x86::residue::avx2::single::u32::mul_into_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::sub_assign_avx2",
+      "caller": "sub_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::sub_assign_avx2",
       "file": "src/kernel/residue.rs",
       "module": "fgf::kernel::residue"
     },
@@ -1392,6 +1408,14 @@
       "module": "fgf::kernel::gf1"
     },
     {
+      "call": "u32::add_assign_avx512",
+      "caller": "add_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx512::single::u32::add_assign_avx512",
+      "file": "src/kernel/x86/residue/avx512/single.rs",
+      "module": "fgf::kernel::x86::residue::avx512::single"
+    },
+    {
       "call": "u32::mul_add_avx512",
       "caller": "mul_add_with",
       "count": 1,
@@ -1428,6 +1452,14 @@
       "caller": "mul_into_with",
       "count": 1,
       "entry": "fgf::kernel::x86::residue::avx512::single::u32::mul_into_avx512",
+      "file": "src/kernel/x86/residue/avx512/single.rs",
+      "module": "fgf::kernel::x86::residue::avx512::single"
+    },
+    {
+      "call": "u32::sub_assign_avx512",
+      "caller": "sub_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx512::single::u32::sub_assign_avx512",
       "file": "src/kernel/x86/residue/avx512/single.rs",
       "module": "fgf::kernel::x86::residue::avx512::single"
     },
