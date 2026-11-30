@@ -60,6 +60,23 @@ pub(super) fn combine_halves_avx2(ev: __m256i, od: __m256i) -> __m256i {
     _mm256_unpacklo_epi64(_mm256_unpacklo_epi32(ev, od), _mm256_unpackhi_epi32(ev, od))
 }
 
+/// Widen two canonical 32-bit lane sets to 64-bit lanes and subtract them
+/// modulo `p`: each pairwise difference wraps below zero exactly when `b`
+/// exceeds `a`, so one unsigned comparison adds `p` back. The result is
+/// eight canonical 32-bit lanes in element order.
+#[archmage::rite(v3)]
+pub(super) fn widen_sub_avx2(a: __m256i, b: __m256i, p64: __m256i) -> __m256i {
+    let ae = _mm256_mul_epu32(a, _mm256_set1_epi64x(1));
+    let ao = _mm256_mul_epu32(_mm256_shuffle_epi32(a, 0xB1), _mm256_set1_epi64x(1));
+    let be = _mm256_mul_epu32(b, _mm256_set1_epi64x(1));
+    let bo = _mm256_mul_epu32(_mm256_shuffle_epi32(b, 0xB1), _mm256_set1_epi64x(1));
+    let de = _mm256_sub_epi64(ae, be);
+    let do_ = _mm256_sub_epi64(ao, bo);
+    let de = _mm256_add_epi64(de, _mm256_and_si256(_mm256_cmpgt_epi64(be, ae), p64));
+    let do_ = _mm256_add_epi64(do_, _mm256_and_si256(_mm256_cmpgt_epi64(bo, ao), p64));
+    combine_halves_avx2(de, do_)
+}
+
 /// Widen two canonical 32-bit lane sets to 64-bit lanes and add them
 /// modulo `p`: each pairwise sum sits below `2P < 2^33`, so one unsigned
 /// 64-bit comparison canonicalizes it. The result is eight canonical
