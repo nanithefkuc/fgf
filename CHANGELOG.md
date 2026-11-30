@@ -10,6 +10,9 @@ fresh verification.
 
 ### Changed
 
+- Vectorize bulk addition and subtraction for four-byte prime residues on
+  supported x86-64 backends. [#164](https://github.com/nanithefkuc/fgf/issues/164).
+
 - **Breaking:** Move to `simdispatch = "=0.3.0"` and `archmage = "=0.9.33"`;
   consumers pinning either crate must upgrade together, and the re-exported
   `Backend` is `simdispatch` 0.3's.

@@ -195,10 +195,50 @@ impl<const P: u64> KernelDispatch for FiniteField<P, 1, Residue> {
     }
 
     fn add_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        // Preliminary routing: every four-byte row on an AVX2-capable x86
+        // host takes the vector body, one full vector per dispatch, with no
+        // measured floor. Other widths keep the portable path.
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Self::BYTES == 4 {
+            match crate::kernel::residue_strategy() {
+                #[cfg(feature = "simd512")]
+                ResidueStrategy::Avx512 => return avx512::single::add_assign::<P>(dst, src),
+                ResidueStrategy::Avx2 => {
+                    crate::kernel::x86::residue::avx2::single::u32::add_assign_avx2(
+                        crate::kernel::x86_v3_token(),
+                        dst,
+                        src,
+                        Self::U32_PARAMS.p,
+                    );
+                    return;
+                }
+                ResidueStrategy::Scalar => {}
+            }
+        }
         prime::add_assign::<Self>(dst, src);
     }
 
     fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        // Preliminary routing: every four-byte row on an AVX2-capable x86
+        // host takes the vector body, one full vector per dispatch, with no
+        // measured floor. Other widths keep the portable path.
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Self::BYTES == 4 {
+            match crate::kernel::residue_strategy() {
+                #[cfg(feature = "simd512")]
+                ResidueStrategy::Avx512 => return avx512::single::sub_assign::<P>(dst, src),
+                ResidueStrategy::Avx2 => {
+                    crate::kernel::x86::residue::avx2::single::u32::sub_assign_avx2(
+                        crate::kernel::x86_v3_token(),
+                        dst,
+                        src,
+                        Self::U32_PARAMS.p,
+                    );
+                    return;
+                }
+                ResidueStrategy::Scalar => {}
+            }
+        }
         prime::sub_assign::<Self>(dst, src);
     }
 
