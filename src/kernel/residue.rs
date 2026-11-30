@@ -195,10 +195,50 @@ impl<const P: u64> KernelDispatch for FiniteField<P, 1, Residue> {
     }
 
     fn add_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        // Enter a vector kernel only when it can process a full vector;
+        // see BENCHMARKS.md, Record.
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Self::BYTES == 4 && dst.len() >= 32 {
+            match crate::kernel::residue_strategy() {
+                #[cfg(feature = "simd512")]
+                ResidueStrategy::Avx512 if dst.len() >= 64 => {
+                    return avx512::single::add_assign::<P>(dst, src);
+                }
+                ResidueStrategy::Avx2 => {
+                    crate::kernel::x86::residue::avx2::single::u32::add_assign_avx2(
+                        crate::kernel::x86_v3_token(),
+                        dst,
+                        src,
+                        Self::U32_PARAMS.p,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
         prime::add_assign::<Self>(dst, src);
     }
 
     fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Self::BYTES == 4 && dst.len() >= 32 {
+            match crate::kernel::residue_strategy() {
+                #[cfg(feature = "simd512")]
+                ResidueStrategy::Avx512 if dst.len() >= 64 => {
+                    return avx512::single::sub_assign::<P>(dst, src);
+                }
+                ResidueStrategy::Avx2 => {
+                    crate::kernel::x86::residue::avx2::single::u32::sub_assign_avx2(
+                        crate::kernel::x86_v3_token(),
+                        dst,
+                        src,
+                        Self::U32_PARAMS.p,
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
         prime::sub_assign::<Self>(dst, src);
     }
 

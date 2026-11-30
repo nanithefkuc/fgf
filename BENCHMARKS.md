@@ -1903,6 +1903,7 @@
 - [Calibration sessions](benchmarks/calibration.md)
 - [Layout exceptions](benchmarks/exceptions.md)
 - [Threshold evidence](benchmarks/thresholds.md)
+- [Four-byte residue add/sub dispatch measurements](https://github.com/nanithefkuc/fgf/pull/165#willow-cove-benchmarks-on-the-merge-candidate)
 - [Competitor measurements](benchmarks/competitors.md)
 
 ## Caveats

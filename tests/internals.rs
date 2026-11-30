@@ -1658,6 +1658,140 @@ fn proven_residue_u32_elementwise_matches_oracle() {
     });
 }
 
+/// Four-byte generic residue lanes past dispatch: the direct AVX2 and AVX-512
+/// add/sub entries against the independent `u128` oracle, with raw lanes in
+/// and canonical lanes out. Byte offsets 0 and 4 into a larger buffer
+/// exercise alignment.
+#[test]
+fn proven_residue_u32_add_sub_matches_oracle() {
+    const PRIMES: [u64; 8] = [
+        65_537,
+        1_000_000_007,
+        2_013_265_939,
+        2_147_483_647,
+        2_147_483_659,
+        0xFFF0_0001, // the NTT prime motivating this kernel
+        4_294_967_279,
+        4_294_967_291,
+    ];
+    for_residue_kernels(|token| {
+        let mut lens: Vec<usize> = (0..=33).collect();
+        lens.push(517);
+        for &p in &PRIMES {
+            for &lanes in &lens {
+                for &offset in &[0usize, 4] {
+                    let pad = offset + lanes * 4 + 4;
+                    let mut backing_a = noise(pad, 0x1a2b + p + lanes as u64);
+                    let mut backing_b = noise(pad, 0x2b3c + p + lanes as u64);
+                    for (i, lane) in backing_a[offset..offset + lanes * 4]
+                        .chunks_exact_mut(4)
+                        .enumerate()
+                    {
+                        let edge = match i % 10 {
+                            0 => 0u64,
+                            1 => 1,
+                            2 => p - 1,
+                            3 => p,
+                            4 => p + 1,
+                            5 => 0x7FFF_FFFF,
+                            6 => 0x8000_0000,
+                            7 => 0xFFFF_FFFF,
+                            _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
+                        };
+                        lane.copy_from_slice(&(edge as u32).to_le_bytes());
+                    }
+                    for (i, lane) in backing_b[offset..offset + lanes * 4]
+                        .chunks_exact_mut(4)
+                        .enumerate()
+                    {
+                        let edge = match (i + 4) % 10 {
+                            0 => 0u64,
+                            1 => 1,
+                            2 => p - 1,
+                            3 => p,
+                            4 => p + 1,
+                            5 => 0x7FFF_FFFF,
+                            6 => 0x8000_0000,
+                            7 => 0xFFFF_FFFF,
+                            _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
+                        };
+                        lane.copy_from_slice(&(edge as u32).to_le_bytes());
+                    }
+                    let (a, b) = (
+                        backing_a[offset..offset + lanes * 4].to_vec(),
+                        backing_b[offset..offset + lanes * 4].to_vec(),
+                    );
+                    let mut want_add = vec![0u8; lanes * 4];
+                    let mut want_sub = vec![0u8; lanes * 4];
+                    for ((w_add, w_sub), (x, y)) in want_add
+                        .chunks_exact_mut(4)
+                        .zip(want_sub.chunks_exact_mut(4))
+                        .zip(a.chunks_exact(4).zip(b.chunks_exact(4)))
+                    {
+                        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
+                        let y = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % p;
+                        let sum = (x + y) % p;
+                        let diff = (x + p - y) % p;
+                        w_add.copy_from_slice(&(sum as u32).to_le_bytes());
+                        w_sub.copy_from_slice(&(diff as u32).to_le_bytes());
+                    }
+                    // Offset windows of the retained backings, with guards.
+                    // The destination holds the same edge-lane mix as `a`,
+                    // so the destination aliases canonicalize too.
+                    let mut backing_add = backing_a.clone();
+                    let before_add = backing_add.clone();
+                    {
+                        let (dst, s) = (
+                            &mut backing_add[offset..offset + lanes * 4],
+                            &backing_b[offset..offset + lanes * 4],
+                        );
+                        residue_entry!(
+                            token,
+                            x86::residue::avx2::single::u32::add_assign_avx2,
+                            x86::residue::avx512::single::u32::add_assign_avx512,
+                            dst,
+                            s,
+                            p as u32 => {
+                                assert_eq!(dst, &want_add, "residue add p {p} lanes {lanes} off {offset}");
+                            }
+                        );
+                    }
+                    assert_eq!(&backing_add[..offset], &before_add[..offset], "head guard");
+                    assert_eq!(
+                        &backing_add[offset + lanes * 4..],
+                        &before_add[offset + lanes * 4..],
+                        "tail guard"
+                    );
+                    let mut backing_sub = backing_a.clone();
+                    let before_sub = backing_sub.clone();
+                    {
+                        let (dst, s) = (
+                            &mut backing_sub[offset..offset + lanes * 4],
+                            &backing_b[offset..offset + lanes * 4],
+                        );
+                        residue_entry!(
+                            token,
+                            x86::residue::avx2::single::u32::sub_assign_avx2,
+                            x86::residue::avx512::single::u32::sub_assign_avx512,
+                            dst,
+                            s,
+                            p as u32 => {
+                                assert_eq!(dst, &want_sub, "residue sub p {p} lanes {lanes} off {offset}");
+                            }
+                        );
+                    }
+                    assert_eq!(&backing_sub[..offset], &before_sub[..offset], "head guard");
+                    assert_eq!(
+                        &backing_sub[offset + lanes * 4..],
+                        &before_sub[offset + lanes * 4..],
+                        "tail guard"
+                    );
+                }
+            }
+        }
+    });
+}
+
 /// Prepared Shoup fixed-coefficient kernels past dispatch: every four-byte
 /// row class against the independent `u128` oracle
 /// `((x mod P) * c) mod P`, with raw lanes in and canonical lanes out.
