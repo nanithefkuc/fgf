@@ -4,16 +4,14 @@
 //! products over four-byte lanes: eight lanes per 32-byte vector body,
 //! scalar tails past the body. The shared vector helpers
 //! (`normalize_avx2`, `narrow_avx2`, `combine_halves_avx2`,
-//! `widen_add_avx2`) live in the parent module. Entries are safe
+//! `add_mod_avx2`) live in the parent module. Entries are safe
 //! capability-token functions taking an `X64V3Token` and validating their
 //! own geometry.
 
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use super::super::{
-    combine_halves_avx2, narrow_avx2, normalize_avx2, widen_add_avx2, widen_sub_avx2,
-};
+use super::super::{add_mod_avx2, combine_halves_avx2, narrow_avx2, normalize_avx2, sub_mod_avx2};
 use crate::kernel::proven_checks::check_equal;
 use crate::kernel::x86::residue::U32Params;
 
@@ -302,9 +300,9 @@ pub fn mul_add_avx2(
             p_m1,
         );
         let prod = combine_halves_avx2(re, ro);
-        // Both halves are canonical, so each 64-bit pairwise sum sits
-        // below `2P < 2^33` and one unsigned comparison canonicalizes it.
-        _mm256_storeu_si256(d, widen_add_avx2(normed, prod, p64, p_m1));
+        // Both halves are canonical, so one carry-aware 32-bit add
+        // canonicalizes their sum.
+        _mm256_storeu_si256(d, add_mod_avx2(normed, prod, p64, p_m1));
     }
     let wide = u64::from(p);
     for (d, s) in dst_tail.chunks_exact_mut(4).zip(src_tail_u32(src)) {
@@ -398,8 +396,8 @@ fn tail_sub(dest: &mut [u8], src: &[u8], modulus: u32) {
 ///
 /// Eight lanes per vector. Both operands canonicalize on load through the
 /// portable Barrett quotient estimate, so every raw lane bit pattern is
-/// legal; the widened 64-bit sums cannot wrap and one unsigned comparison
-/// canonicalizes each. Every stored lane is canonical.
+/// legal; one carry-aware 32-bit add and unsigned comparison canonicalize
+/// each sum. Every stored lane is canonical.
 ///
 /// # Panics
 ///
@@ -423,7 +421,7 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8],
     for (d, s) in dst_lanes.iter_mut().zip(src_lanes) {
         let a = normalize_avx2(_mm256_loadu_si256(&*d), norm_mu, p32);
         let b = normalize_avx2(_mm256_loadu_si256(s), norm_mu, p32);
-        _mm256_storeu_si256(d, widen_add_avx2(a, b, p64, p_m1));
+        _mm256_storeu_si256(d, add_mod_avx2(a, b, p64, p_m1));
     }
     tail_add(dst_tail, src_tail, p);
 }
@@ -432,9 +430,9 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8],
 ///
 /// Eight lanes per vector. Both operands canonicalize on load through the
 /// portable Barrett quotient estimate, so every raw lane bit pattern is
-/// legal; each widened 64-bit difference wraps below zero exactly when the
-/// source lane exceeds the destination lane, and one unsigned comparison
-/// adds `p` back. Every stored lane is canonical.
+/// legal; each 32-bit difference borrows exactly when the source lane
+/// exceeds the destination lane, and one unsigned comparison adds `p`
+/// back. Every stored lane is canonical.
 ///
 /// # Panics
 ///
@@ -457,7 +455,7 @@ pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8],
     for (d, s) in dst_lanes.iter_mut().zip(src_lanes) {
         let a = normalize_avx2(_mm256_loadu_si256(&*d), norm_mu, p32);
         let b = normalize_avx2(_mm256_loadu_si256(s), norm_mu, p32);
-        _mm256_storeu_si256(d, widen_sub_avx2(a, b, p64));
+        _mm256_storeu_si256(d, sub_mod_avx2(a, b, p64));
     }
     tail_sub(dst_tail, src_tail, p);
 }
