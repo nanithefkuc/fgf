@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - Canonicalize a packed row into a separate destination with
   `ops::canonicalize_into`.
-  [#168](https://github.com/nanithefkuc/fgf/issues/168).
+  [#168](https://github.com/nanithefkuc/fgf/issues/168),
+  [#169](https://github.com/nanithefkuc/fgf/pull/169).
 
 ## [4.1.0] - 2026-11-29
 
