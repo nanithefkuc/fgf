@@ -5318,6 +5318,35 @@ fn div_elementwise_assign_rejects_length_mismatch() {
     ops::div_elementwise_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut [0u8; 4], &[0u8; 5]);
 }
 
+#[test]
+#[should_panic(expected = "canonicalize_into")]
+fn canonicalize_into_rejects_length_mismatch() {
+    ops::canonicalize_into::<MersenneResidue>(&mut [0u8; 8], &[0u8; 4]);
+}
+
+#[test]
+#[should_panic(expected = "canonicalize_into")]
+fn canonicalize_into_rejects_partial_destination_lane() {
+    ops::canonicalize_into::<MersenneResidue>(&mut [0u8; 6], &[0u8; 6]);
+}
+
+#[test]
+fn canonicalize_into_rejects_geometry_before_writing() {
+    let mut partial = [0xA5u8; 6];
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ops::canonicalize_into::<MersenneResidue>(&mut partial, &[0x12; 6]);
+    }));
+    assert!(failure.is_err());
+    assert_eq!(partial, [0xA5; 6]);
+
+    let mut mismatch = [0xA5u8; 8];
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ops::canonicalize_into::<MersenneResidue>(&mut mismatch, &[0x12; 4]);
+    }));
+    assert!(failure.is_err());
+    assert_eq!(mismatch, [0xA5; 8]);
+}
+
 // ---------------------------------------------------------------------------
 // Zero and unit coefficients over noncanonical bytes
 // ---------------------------------------------------------------------------
@@ -5965,6 +5994,147 @@ fn flat_padded_lanes_mask_padding_bits() {
     check_padded_flat_lanes::<Flat12>("flat12", 0x8103);
     check_padded_flat_lanes::<Flat13>("flat13", 0x8104);
     check_padded_flat_lanes::<Flat24>("flat24", 0x8105);
+}
+
+/// `canonicalize_into` writes the canonical encoding of one row into
+/// another: dirty noise, modulus aliases, padding bits, and one already
+/// canonical lane, at lane counts that straddle the portable and SIMD
+/// canonicalization widths. Each lane must equal the scalar round trip
+/// `encode(decode(lane))`, independent of the crate's canonicalization.
+fn check_canonicalize_into<F: FieldBuffer>(tag: &str, seed: u64) {
+    for (case, lanes) in [0usize, 1, 7, 8, 9, 31, 33, 67].into_iter().enumerate() {
+        let len = lanes * F::BYTES;
+        let mut src = noise(len, seed ^ case as u64);
+        if lanes > 0 {
+            let value = Elem::<F>::from_index(1).expect("index below the order");
+            F::encode(&mut src[..F::BYTES], value);
+        }
+        let original = src.clone();
+        let mut want = src.clone();
+        ops::canonicalize_assign::<F>(&mut want);
+        let mut got = vec![0xA5u8; len];
+        ops::canonicalize_into::<F>(&mut got, &src);
+        assert_eq!(got, want, "{tag}: lanes={lanes}");
+        for (got_lane, src_lane) in got.chunks_exact(F::BYTES).zip(src.chunks_exact(F::BYTES)) {
+            let mut lane = vec![0u8; F::BYTES];
+            F::encode(&mut lane, F::decode(src_lane));
+            assert_eq!(got_lane, lane, "{tag}: lanes={lanes}");
+        }
+        assert_eq!(src, original, "{tag}: src changed at lanes={lanes}");
+    }
+}
+
+#[test]
+fn canonicalize_into_matches_copy_then_canonicalize_across_families() {
+    check_canonicalize_into::<Flat12>("flat12", 0x9101);
+    check_canonicalize_into::<Flat13>("flat13", 0x9102);
+    check_canonicalize_into::<Flat24>("flat24", 0x9103);
+    check_canonicalize_into::<Gf16>("tower16", 0x9104);
+    check_canonicalize_into::<FanPaar8Field>("fanpaar8", 0x9105);
+    check_canonicalize_into::<FiniteField<2, 8, Normal<0x11B, 0x20>>>("normal", 0x9106);
+    check_canonicalize_into::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>("cantor", 0x9107);
+    check_canonicalize_into::<FiniteField<7, 1, Residue>>("residue7", 0x9108);
+    check_canonicalize_into::<MersenneResidue>("m31-residue", 0x9109);
+    check_canonicalize_into::<Mersenne31>("m31", 0x910a);
+    check_canonicalize_into::<Goldilocks>("goldilocks", 0x910b);
+    check_canonicalize_into::<QuadMersenne31>("qm31", 0x910c);
+    check_canonicalize_into::<GoldilocksSquared>("goldilocks-squared", 0x910d);
+    check_canonicalize_into::<Custom16Row>("packed16", 0x910e);
+}
+
+/// Random noise almost never names a Goldilocks alias, so the first, middle,
+/// and last lane of each row are overwritten with `p`, `p + 1`, and
+/// `u64::MAX` — in every coordinate of the `Components` row — at lane counts
+/// that straddle the portable and SIMD widths. Every lane still has to equal
+/// the scalar round trip.
+#[test]
+fn canonicalize_into_reduces_goldilocks_aliases() {
+    const P: u64 = 0xFFFF_FFFF_0000_0001;
+    const ALIASES: [u64; 3] = [P, P + 1, u64::MAX];
+
+    fn check<F: FieldBuffer>(tag: &str, words: usize) {
+        assert_eq!(F::BYTES, 8 * words, "{tag}: long-lane width");
+        for &lanes in &[1usize, 7, 8, 9, 31, 33] {
+            let len = lanes * F::BYTES;
+            let mut src = noise(len, 0x910f ^ lanes as u64);
+            let injected = [0usize, lanes / 2, lanes - 1];
+            for (round, &lane) in injected.iter().enumerate() {
+                let alias = ALIASES[round].to_le_bytes();
+                for word in src[lane * F::BYTES..(lane + 1) * F::BYTES].chunks_exact_mut(8) {
+                    word.copy_from_slice(&alias);
+                }
+            }
+            let original = src.clone();
+            let mut got = vec![0xA5u8; len];
+            ops::canonicalize_into::<F>(&mut got, &src);
+            for (index, (got_lane, src_lane)) in got
+                .chunks_exact(F::BYTES)
+                .zip(src.chunks_exact(F::BYTES))
+                .enumerate()
+            {
+                let mut want = vec![0u8; F::BYTES];
+                F::encode(&mut want, F::decode(src_lane));
+                assert_eq!(got_lane, want, "{tag}: lanes={lanes} at lane {index}");
+                if injected.contains(&index) {
+                    assert_ne!(got_lane, src_lane, "{tag}: alias at lane {index} is raw");
+                }
+            }
+            assert_eq!(src, original, "{tag}: src changed at lanes={lanes}");
+        }
+    }
+    check::<Goldilocks>("goldilocks", 1);
+    check::<GoldilocksSquared>("goldilocks-squared", 2);
+}
+
+/// Padded flat rows canonicalize through `canonicalize_into`: padding-only
+/// lanes become canonical zero bytes and canonical rows copy unchanged. The
+/// ordered-basis rows of degree two and four share the one-byte lane.
+#[test]
+fn flat_padded_lanes_canonicalize_into_a_separate_row() {
+    fn check<F: FieldBuffer>(tag: &str) {
+        assert!(
+            F::DEGREE < F::STORAGE_BITS,
+            "{tag}: a padded row has bits above its degree"
+        );
+        let lanes = 9usize;
+        let len = lanes * F::BYTES;
+        let pad_bits = F::STORAGE_BITS - F::DEGREE;
+        let pad_mask: u8 = if pad_bits >= 8 {
+            0xFF
+        } else {
+            0xFFu8 << (8 - pad_bits)
+        };
+
+        let mut padding = vec![0u8; len];
+        for lane in padding.chunks_exact_mut(F::BYTES) {
+            lane[F::BYTES - 1] = pad_mask;
+        }
+        assert!(ops::is_zero::<F>(&padding), "{tag}: padding is zero");
+        let mut got = vec![0xA5u8; len];
+        ops::canonicalize_into::<F>(&mut got, &padding);
+        assert!(got.iter().all(|&byte| byte == 0), "{tag}: padding zeroes");
+
+        let values: Vec<Elem<F>> = (0..lanes)
+            .map(|i| {
+                let index = (i as u128 * 7 + 3) % (1u128 << F::DEGREE);
+                Elem::<F>::from_index(index).expect("index below the order")
+            })
+            .collect();
+        let mut canonical = vec![0u8; len];
+        ops::pack::<F>(&mut canonical, &values);
+        let mut got = vec![0u8; len];
+        ops::canonicalize_into::<F>(&mut got, &canonical);
+        assert_eq!(got, canonical, "{tag}: canonical rows copy unchanged");
+    }
+    check::<Flat2>("flat2");
+    check::<Flat4>("flat4");
+    check::<Flat12>("flat12");
+    check::<Flat13>("flat13");
+    check::<Flat24>("flat24");
+    check::<FiniteField<2, 2, Normal<0x7, 2>>>("normal2");
+    check::<FiniteField<2, 4, Normal<0x13, 8>>>("normal4");
+    check::<FiniteField<2, 2, Cantor<0x7, 2>>>("cantor2");
+    check::<FiniteField<2, 4, Cantor<0x13, 8>>>("cantor4");
 }
 
 /// The new rows report the portable backend and accept empty rows.

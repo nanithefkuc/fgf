@@ -39,6 +39,21 @@ pub fn canonicalize_assign<F: FieldBuffer>(dst: &mut [u8]) {
     F::canonicalize_assign(crate::field::dispatch::RawDispatch, dst);
 }
 
+/// Writes the canonical encoding of each lane of `src` into `dst`.
+///
+/// `dst` is write-only; its prior contents are ignored. The result is
+/// byte-identical to copying `src` into `dst` and then
+/// [`canonicalize_assign`]. Uses no element scratch buffer.
+///
+/// # Panics
+/// Panics if the lengths differ or a row holds a partial lane, before
+/// writing any bytes.
+pub fn canonicalize_into<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+    check_pair::<F>("canonicalize_into", "dst", dst.len(), "src", src.len());
+    dst.copy_from_slice(src);
+    F::canonicalize_assign(crate::field::dispatch::RawDispatch, dst);
+}
+
 /// Packs field elements into their stable little-endian byte representation.
 ///
 /// Element storage is canonical, so packed bytes are canonical lanes.

@@ -39,6 +39,9 @@ fn packed_queries_and_canonicalization_accept_aliases() {
         let mut row = [zero, one, below].concat();
         let expected = [zeros.as_slice(), ones.as_slice(), below].concat();
         assert!(ops::is_equal::<F>(&row, &expected));
+        let mut into = vec![0xA5; row.len()];
+        ops::canonicalize_into::<F>(&mut into, &row);
+        assert_eq!(into, expected);
         ops::canonicalize_assign::<F>(&mut row);
         assert_eq!(row, expected);
         ops::canonicalize_assign::<F>(&mut zeros);
@@ -114,6 +117,9 @@ fn packed_queries_hit_alias_edges_at_many_lengths() {
             let mut got = row.clone();
             ops::canonicalize_assign::<F>(&mut got);
             assert_eq!(got, expected, "lanes={lanes}");
+            let mut into = vec![0xA5; row.len()];
+            ops::canonicalize_into::<F>(&mut into, &row);
+            assert_eq!(into, expected, "lanes={lanes}");
             assert_eq!(ops::is_zero::<F>(&expected), zero, "lanes={lanes}");
         }
     }
@@ -145,6 +151,9 @@ fn packed_component_aliases_over_gf2_canonicalize_both_coordinates() {
         &alias_zero,
         &[0u64.to_le_bytes(), 0u64.to_le_bytes()].concat()
     ));
+    let mut into = vec![0xA5; alias_zero.len()];
+    ops::canonicalize_into::<Gf4>(&mut into, &alias_zero);
+    assert_eq!(into, [0u8; 16]);
     let mut zeros = alias_zero;
     ops::canonicalize_assign::<Gf4>(&mut zeros);
     assert_eq!(zeros, [0u8; 16]);
@@ -154,6 +163,9 @@ fn packed_component_aliases_over_gf2_canonicalize_both_coordinates() {
     assert!(!ops::is_zero::<Gf4>(&alias_one));
     let canonical_one = [1u64.to_le_bytes(), 0u64.to_le_bytes()].concat();
     assert!(ops::is_equal::<Gf4>(&alias_one, &canonical_one));
+    let mut into = vec![0xA5; alias_one.len()];
+    ops::canonicalize_into::<Gf4>(&mut into, &alias_one);
+    assert_eq!(into, canonical_one);
     let mut one = alias_one;
     ops::canonicalize_assign::<Gf4>(&mut one);
     assert_eq!(one, canonical_one);
@@ -165,6 +177,9 @@ fn packed_value_queries_preserve_unique_binary_bytes() {
     let mut bytes = [0, 0x80, 0xff, 0x01];
     assert!(ops::is_zero::<Binary>(&[0; 4]));
     assert!(!ops::is_zero::<Binary>(&bytes));
+    let mut into = [0xA5; 4];
+    ops::canonicalize_into::<Binary>(&mut into, &bytes);
+    assert_eq!(into, [0, 0x80, 0xff, 0x01]);
     ops::canonicalize_assign::<Binary>(&mut bytes);
     assert!(ops::is_equal::<Binary>(&bytes, &[0, 0x80, 0xff, 0x01]));
     assert!(!ops::is_equal::<Binary>(&bytes, &[0, 0x80, 0xff, 0]));
