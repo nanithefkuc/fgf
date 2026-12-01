@@ -30,6 +30,9 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
     let quad_zero = [0; 128];
     let mut goldilocks_aliases = [0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff].repeat(8);
     let goldilocks_zero = [0; 64];
+    let mut m31_into = [0xA5; 64];
+    let mut quad_into = [0xA5; 128];
+    let mut goldilocks_into = [0xA5; 64];
 
     // Resolve each field's dispatch and the process-wide backend selection
     // before counting; the first call initializes them.
@@ -40,10 +43,12 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
     let allocations = count_allocations(|| {
         assert!(ops::is_zero::<Mersenne31>(&aliases));
         assert!(ops::is_equal::<Mersenne31>(&aliases, &zero));
+        ops::canonicalize_into::<Mersenne31>(&mut m31_into, &aliases);
         ops::canonicalize_assign::<Mersenne31>(&mut aliases);
 
         assert!(ops::is_zero::<QuadMersenne31>(&quad_aliases));
         assert!(ops::is_equal::<QuadMersenne31>(&quad_aliases, &quad_zero));
+        ops::canonicalize_into::<QuadMersenne31>(&mut quad_into, &quad_aliases);
         ops::canonicalize_assign::<QuadMersenne31>(&mut quad_aliases);
 
         assert!(ops::is_zero::<Goldilocks>(&goldilocks_aliases));
@@ -51,12 +56,16 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
             &goldilocks_aliases,
             &goldilocks_zero
         ));
+        ops::canonicalize_into::<Goldilocks>(&mut goldilocks_into, &goldilocks_aliases);
         ops::canonicalize_assign::<Goldilocks>(&mut goldilocks_aliases);
     });
     assert_eq!(allocations, 0);
     assert_eq!(aliases, zero);
     assert_eq!(quad_aliases, quad_zero);
     assert_eq!(goldilocks_aliases, goldilocks_zero);
+    assert_eq!(m31_into, zero);
+    assert_eq!(quad_into, quad_zero);
+    assert_eq!(goldilocks_into, goldilocks_zero);
 }
 
 /// A custom degree-32 extension over GF(2^16): `t^2 + t + 0x2001`, distinct
@@ -1066,6 +1075,7 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
     let src = noise(1024, 0xf40);
     let mut dst = noise(1024, 0xf41);
     let mut dirty = noise(1024, 0xf42);
+    let mut copied = noise(1024, 0xf43);
     let coeff12 = Elem::<F12>::from_index(0x9AB).expect("index below the order");
     let coeff13 = Elem::<F13>::from_index(0x1A5B).expect("index below the order");
 
@@ -1073,6 +1083,7 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
     ops::mul_add::<F12>(&mut dst, coeff12, &src);
     ops::mul_add::<F13>(&mut dst, coeff13, &src);
     assert!(!ops::is_zero::<F12>(&dirty));
+    ops::canonicalize_into::<F12>(&mut copied, &dirty);
     ops::canonicalize_assign::<F12>(&mut dirty);
 
     let allocations = count_allocations(|| {
@@ -1080,6 +1091,7 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
         ops::mul_add::<F13>(&mut dst, coeff13, &src);
         let _ = ops::is_zero::<F12>(&dst);
         let _ = ops::is_equal::<F12>(&dst, &src);
+        ops::canonicalize_into::<F13>(&mut copied, &dirty);
         ops::canonicalize_assign::<F13>(&mut dirty);
     });
     assert_eq!(allocations, 0, "flat polynomial rows allocated");

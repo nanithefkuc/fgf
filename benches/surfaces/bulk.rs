@@ -931,7 +931,7 @@ fn register_packed_values() {
         usize,
         fn(&Case, &CaseCtx),
     );
-    let cases: [CaseSpec; 3] = [
+    let cases: [CaseSpec; 4] = [
         ("is-zero", &["fgf::ops::is_zero"], 1, 0, |case, ctx| {
             let row = P.to_le_bytes().repeat(LANES);
             assert!(ops::is_zero::<F>(&row), "{}: modulus is zero", case.case);
@@ -970,6 +970,24 @@ fn register_packed_values() {
                     // per-iteration setup hook to rebuild the alias.
                     ops::canonicalize_assign::<F>(black_box(&mut row));
                     fixture::observe(&row);
+                });
+            },
+        ),
+        (
+            "canonicalize-into",
+            &["fgf::ops::canonicalize_into"],
+            1,
+            1,
+            |case, ctx| {
+                let src = (P + 1).to_le_bytes().repeat(LANES);
+                let want = 1u32.to_le_bytes().repeat(LANES);
+                let mut dst = vec![0xA5u8; src.len()];
+                ops::canonicalize_into::<F>(&mut dst, &src);
+                fixture::assert_bytes_equal(&case.case, &dst, &want);
+                let backend = fields::backend_name::<F>();
+                registry::time(case, ctx, &backend, || {
+                    ops::canonicalize_into::<F>(black_box(&mut dst), black_box(&src));
+                    fixture::observe(&dst);
                 });
             },
         ),
