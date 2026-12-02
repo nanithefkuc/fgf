@@ -6,19 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Accelerate bulk addition and subtraction for four-byte prime residues
+  when a row contains a full vector on supported x86-64 backends.
+  [#164](https://github.com/nanithefkuc/fgf/issues/164),
+  [#172](https://github.com/nanithefkuc/fgf/pull/172).
+
 ### Added
 
 - Canonicalize a packed row into a separate destination with
   `ops::canonicalize_into`.
   [#168](https://github.com/nanithefkuc/fgf/issues/168),
   [#169](https://github.com/nanithefkuc/fgf/pull/169).
-
-### Changed
-
-- Accelerate bulk addition and subtraction for four-byte prime residues on
-  supported x86-64 backends when a row contains a full vector.
-  [#164](https://github.com/nanithefkuc/fgf/issues/164),
-  [#165](https://github.com/nanithefkuc/fgf/pull/165).
 
 ## [4.1.0] - 2026-11-29
 
