@@ -297,6 +297,12 @@ fn unpack_bits(word: u64, out: &mut [u64]) {
 // The evaluation engine
 // ---------------------------------------------------------------------------
 
+/// Lifts a prime coordinate into the target, with the same characteristic.
+#[inline]
+fn prime_image<T: Field>(coordinate: u64) -> Elem<T> {
+    Elem::<T>::from_residue(coordinate).expect("a prime coordinate sits below the target")
+}
+
 /// Embeds flattened `coords` of the presentation rooted at `at` into the
 /// target row, through the level `images` in level order.
 fn embed_coordinates<T: Field>(
@@ -308,13 +314,10 @@ fn embed_coordinates<T: Field>(
     images: &[Elem<T>],
 ) -> Elem<T> {
     match descriptor.node(at) {
-        Node::Unused | Node::Prime { .. } => {
-            Elem::<T>::from_residue(coords[0]).expect("a prime coordinate sits below the target")
-        }
+        Node::Unused | Node::Prime { .. } => prime_image(coords[0]),
         Node::Polynomial { degree, .. } => {
             if *degree == 1 {
-                Elem::<T>::from_residue(coords[0])
-                    .expect("a prime coordinate sits below the target")
+                prime_image(coords[0])
             } else {
                 let image =
                     images[level_of(levels, count, at).expect("a polynomial level owns an image")];
@@ -1179,10 +1182,15 @@ impl<S: Field, T: Field<Characteristic = S::Characteristic>> Embedding<S, T> {
         T::DEGREE / S::DEGREE
     }
 
-    /// Maps `value` into the target field by Horner evaluation in the
-    /// target's arithmetic, recursing into the base.
+    /// Maps `value` into the target field.
     #[must_use]
     pub fn embed(&self, value: Elem<S>) -> Elem<T> {
+        if S::DEGREE == 1 {
+            // A map fixes the prime subfield, independently of its images.
+            let mut coordinate = [0];
+            S::prime_coordinates_into(&mut coordinate, value.to_raw());
+            return prime_image(coordinate[0]);
+        }
         let descriptor = S::DESCRIPTOR;
         let (source_levels, source_count) = levels(descriptor);
         let mut coords = [0u64; 128];
@@ -1795,5 +1803,92 @@ impl<S: Field, T: Field<Characteristic = S::Characteristic>> Isomorphism<S, T> {
             target_count,
             &self.reverse,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Elem, Embedding, Field, embed_coordinates, levels};
+    use crate::binary::{Normal, Polynomial};
+    use crate::extension::{Components, Extension, ExtensionSpec, QuadMersenne31, Relation};
+    use crate::prime::{Goldilocks, Mersenne31, Residue};
+    use crate::{FieldBuffer, FiniteField};
+
+    type R7 = FiniteField<7, 1, Residue>;
+    struct G49Spec;
+    impl ExtensionSpec<2> for G49Spec {
+        type Base = R7;
+        type Storage = Components;
+        const NAME: &'static str = "GF(49)";
+        const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
+    }
+    type G49 = FiniteField<7, 2, Extension<G49Spec, 2>>;
+
+    struct G2401Spec;
+    impl ExtensionSpec<2> for G2401Spec {
+        type Base = G49;
+        type Storage = Components;
+        const NAME: &'static str = "GF(2401)";
+        const RELATION: Relation = Relation::from_coordinates(&[6, 6, 0, 0]);
+    }
+    type G2401 = FiniteField<7, 4, Extension<G2401Spec, 2>>;
+
+    const GOLDILOCKS: u64 = 0xffff_ffff_0000_0001;
+    struct GoldilocksSquareSpec;
+    impl ExtensionSpec<2> for GoldilocksSquareSpec {
+        type Base = Goldilocks;
+        type Storage = Components;
+        const NAME: &'static str = "Goldilocks square";
+        const RELATION: Relation = Relation::from_coordinates(&[GOLDILOCKS - 7, 0]);
+    }
+    type GoldilocksSquare = FiniteField<GOLDILOCKS, 2, Extension<GoldilocksSquareSpec, 2>>;
+
+    fn compare<S: Field, T: Field<Characteristic = S::Characteristic>>(
+        values: impl IntoIterator<Item = Elem<S>>,
+    ) {
+        let canonical = Embedding::<S, T>::new();
+        let supplied = Embedding::<S, T>::from_images(&[]).unwrap();
+        let descriptor = S::DESCRIPTOR;
+        let (source_levels, count) = levels(descriptor);
+        for value in values {
+            let mut coords = [0; 128];
+            let coords = &mut coords[..S::DEGREE as usize];
+            S::prime_coordinates_into(coords, value.to_raw());
+            let expected = embed_coordinates(
+                descriptor,
+                descriptor.root_index(),
+                coords,
+                &source_levels,
+                count,
+                canonical.to_images(),
+            );
+            assert_eq!(canonical.embed(value).to_raw(), expected.to_raw());
+            assert_eq!(supplied.embed(value).to_raw(), expected.to_raw());
+        }
+    }
+
+    #[test]
+    fn prime_embedding_matches_horner_storage() {
+        const M31: u32 = (1 << 31) - 1;
+        type WideResidue = FiniteField<GOLDILOCKS, 1, Residue>;
+        type Gf2 = FiniteField<2, 1, Polynomial<3>>;
+        type Residue2 = FiniteField<2, 1, Residue>;
+        type Normal8 = FiniteField<2, 8, Normal<0x11b, 0x20>>;
+
+        compare::<Mersenne31, QuadMersenne31>(
+            [0, 1, 0x1234_5678, M31 - 1, M31, M31 + 1, u32::MAX]
+                .map(|raw| Mersenne31::decode(&raw.to_le_bytes())),
+        );
+        compare::<R7, G49>((0..7).map(|raw| Elem::<R7>::from_residue(raw).unwrap()));
+        compare::<R7, G2401>((0..7).map(|raw| Elem::<R7>::from_residue(raw).unwrap()));
+        let wide = [0, 1, 1 << 32, GOLDILOCKS - 1];
+        compare::<Goldilocks, GoldilocksSquare>(
+            wide.map(|raw| Elem::<Goldilocks>::from_residue(raw).unwrap()),
+        );
+        compare::<WideResidue, GoldilocksSquare>(
+            wide.map(|raw| Elem::<WideResidue>::from_residue(raw).unwrap()),
+        );
+        compare::<Gf2, Normal8>([Elem::ZERO, Elem::ONE]);
+        compare::<Residue2, Normal8>([Elem::ZERO, Elem::ONE]);
     }
 }

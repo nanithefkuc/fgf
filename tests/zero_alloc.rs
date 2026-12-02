@@ -678,6 +678,7 @@ fn embedding_construction_and_application_allocate_nothing() {
     let byte_tower = Embedding::<FiniteField<2, 8, Polynomial<AES>>, Gf64>::new();
     let fanpaar_tower = Embedding::<FanPaar8Row, Gf64>::new();
     let absolute = Embedding::<Gf1, Gf64>::new();
+    let prime = Embedding::<Mersenne31, QuadMersenne31>::new();
     let source = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53);
     let target = Elem::<Gf64>::from_raw(u64::MAX);
 
@@ -704,6 +705,8 @@ fn embedding_construction_and_application_allocate_nothing() {
     assert_eq!(constructions, 0, "embedding construction allocated");
 
     let applications = count_allocations(|| {
+        let lifted_prime = prime.embed(std::hint::black_box(Elem::<Mersenne31>::ONE));
+        assert_eq!(lifted_prime.to_raw(), [1, 0]);
         let lifted = byte_tower.embed(source);
         let _ = byte_tower.contains(lifted);
         let _ = byte_tower.restrict(lifted);
