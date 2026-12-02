@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
   [#168](https://github.com/nanithefkuc/fgf/issues/168),
   [#169](https://github.com/nanithefkuc/fgf/pull/169).
 
+### Changed
+
+- Speed up `Embedding::embed` for prime-field sources.
+  [#170](https://github.com/nanithefkuc/fgf/issues/170),
+  [#171](https://github.com/nanithefkuc/fgf/pull/171).
+
 ## [4.1.0] - 2026-11-29
 
 ### Added

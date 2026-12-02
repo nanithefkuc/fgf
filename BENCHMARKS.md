@@ -1903,6 +1903,7 @@
 - [Calibration sessions](benchmarks/calibration.md)
 - [Layout exceptions](benchmarks/exceptions.md)
 - [Threshold evidence](benchmarks/thresholds.md)
+- [Prime-source embedding measurements](https://github.com/nanithefkuc/fgf/pull/171#paired-field-map-measurements)
 - [Competitor measurements](benchmarks/competitors.md)
 
 ## Caveats
