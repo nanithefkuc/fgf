@@ -1905,6 +1905,7 @@
 - [Threshold evidence](benchmarks/thresholds.md)
 - [Prime-source embedding measurements](https://github.com/nanithefkuc/fgf/pull/171#paired-field-map-measurements)
 - [Competitor measurements](benchmarks/competitors.md)
+- [Four-byte residue add/sub dispatch measurements](https://github.com/nanithefkuc/fgf/pull/165#willow-cove-benchmarks-on-the-merge-candidate)
 
 ## Caveats
 

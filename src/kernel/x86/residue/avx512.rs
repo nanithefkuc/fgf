@@ -60,6 +60,33 @@ pub(super) fn combine_halves_avx512(ev: __m512i, od: __m512i) -> __m512i {
     _mm512_or_si512(ev, _mm512_slli_epi64::<32>(od))
 }
 
+/// Widen two canonical 32-bit lane sets to 64-bit lanes and subtract them
+/// modulo `p`: each pairwise difference wraps below zero exactly when `b`
+/// exceeds `a`, so one unsigned comparison adds `p` back. The result is
+/// sixteen canonical 32-bit lanes in element order.
+#[archmage::rite(v4)]
+pub(super) fn widen_sub_avx512(a: __m512i, b: __m512i, p64: __m512i) -> __m512i {
+    let ae = _mm512_mul_epu32(a, _mm512_set1_epi64(1));
+    let ao = _mm512_mul_epu32(_mm512_shuffle_epi32::<0xB1>(a), _mm512_set1_epi64(1));
+    let be = _mm512_mul_epu32(b, _mm512_set1_epi64(1));
+    let bo = _mm512_mul_epu32(_mm512_shuffle_epi32::<0xB1>(b), _mm512_set1_epi64(1));
+    let de = _mm512_sub_epi64(ae, be);
+    let do_ = _mm512_sub_epi64(ao, bo);
+    let de = _mm512_mask_add_epi64(
+        de,
+        _mm512_cmp_epu64_mask::<{ _MM_CMPINT_LT }>(ae, be),
+        de,
+        p64,
+    );
+    let do_ = _mm512_mask_add_epi64(
+        do_,
+        _mm512_cmp_epu64_mask::<{ _MM_CMPINT_LT }>(ao, bo),
+        do_,
+        p64,
+    );
+    combine_halves_avx512(de, do_)
+}
+
 /// Widen two canonical 32-bit lane sets to 64-bit lanes and add them
 /// modulo `p`: each pairwise sum sits below `2P < 2^33`, so one unsigned
 /// 64-bit comparison canonicalizes it. The result is sixteen canonical

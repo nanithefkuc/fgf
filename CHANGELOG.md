@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Accelerate bulk addition and subtraction for four-byte prime residues
+  when a row contains a full vector on supported x86-64 backends.
+  [#164](https://github.com/nanithefkuc/fgf/issues/164),
+  [#172](https://github.com/nanithefkuc/fgf/pull/172).
+
 ### Added
 
 - Canonicalize a packed row into a separate destination with
