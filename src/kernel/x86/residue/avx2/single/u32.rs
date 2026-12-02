@@ -11,7 +11,9 @@
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use super::super::{combine_halves_avx2, narrow_avx2, normalize_avx2, widen_add_avx2};
+use super::super::{
+    combine_halves_avx2, narrow_avx2, normalize_avx2, widen_add_avx2, widen_sub_avx2,
+};
 use crate::kernel::proven_checks::check_equal;
 use crate::kernel::x86::residue::U32Params;
 
@@ -354,4 +356,108 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], c: u32, q: 
         let x = u32::from_le_bytes(d.as_ref().try_into().unwrap());
         d.copy_from_slice(&scalar_shoup32(x, c, q, p).to_le_bytes());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Word modular add/sub
+// ---------------------------------------------------------------------------
+
+/// The portable tail: canonicalize both raw words, then modular add.
+#[allow(clippy::cast_possible_truncation)]
+fn tail_add(dest: &mut [u8], src: &[u8], modulus: u32) {
+    let wide = u64::from(modulus);
+    for (lane, word) in dest.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let a = u64::from(u32::from_le_bytes(lane.try_into().unwrap())) % wide;
+        let b = u64::from(u32::from_le_bytes(word.try_into().unwrap())) % wide;
+        let sum = a + b;
+        lane.copy_from_slice(
+            &u32::try_from(if sum >= wide { sum - wide } else { sum })
+                .expect("modular tail below P")
+                .to_le_bytes(),
+        );
+    }
+}
+
+/// The portable tail: canonicalize both raw words, then modular subtract.
+#[allow(clippy::cast_possible_truncation)]
+fn tail_sub(dest: &mut [u8], src: &[u8], modulus: u32) {
+    let wide = u64::from(modulus);
+    for (lane, word) in dest.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let a = u64::from(u32::from_le_bytes(lane.try_into().unwrap())) % wide;
+        let b = u64::from(u32::from_le_bytes(word.try_into().unwrap())) % wide;
+        let diff = if a >= b { a - b } else { a + wide - b };
+        lane.copy_from_slice(
+            &u32::try_from(diff)
+                .expect("modular tail below P")
+                .to_le_bytes(),
+        );
+    }
+}
+
+/// `dst[i] = dst[i] + src[i] (mod p)` over four-byte residue lanes, AVX2.
+///
+/// Eight lanes per vector. Both operands canonicalize on load through the
+/// portable Barrett quotient estimate, so every raw lane bit pattern is
+/// legal; the widened 64-bit sums cannot wrap and one unsigned comparison
+/// canonicalizes each. Every stored lane is canonical.
+///
+/// # Panics
+///
+/// Panics unless `dst` and `src` have equal lengths holding whole
+/// four-byte lanes.
+#[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], p: u32) {
+    check_geometry_u32(
+        "residue::avx2::single::u32::add_assign_avx2",
+        dst.len(),
+        "src",
+        src.len(),
+    );
+    let p64 = _mm256_set1_epi64x(i64::from(p));
+    let p_m1 = _mm256_set1_epi64x(i64::from(p.wrapping_sub(1)));
+    let norm_mu = _mm256_set1_epi64x(i64::from(norm_mu32(p)));
+    let p32 = _mm256_set1_epi32(p as i32);
+    let (dst_lanes, dst_tail) = dst.as_chunks_mut::<32>();
+    let (src_lanes, src_tail) = src.as_chunks::<32>();
+    for (d, s) in dst_lanes.iter_mut().zip(src_lanes) {
+        let a = normalize_avx2(_mm256_loadu_si256(&*d), norm_mu, p32);
+        let b = normalize_avx2(_mm256_loadu_si256(s), norm_mu, p32);
+        _mm256_storeu_si256(d, widen_add_avx2(a, b, p64, p_m1));
+    }
+    tail_add(dst_tail, src_tail, p);
+}
+
+/// `dst[i] = dst[i] - src[i] (mod p)` over four-byte residue lanes, AVX2.
+///
+/// Eight lanes per vector. Both operands canonicalize on load through the
+/// portable Barrett quotient estimate, so every raw lane bit pattern is
+/// legal; each widened 64-bit difference wraps below zero exactly when the
+/// source lane exceeds the destination lane, and one unsigned comparison
+/// adds `p` back. Every stored lane is canonical.
+///
+/// # Panics
+///
+/// Panics unless `dst` and `src` have equal lengths holding whole
+/// four-byte lanes.
+#[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], p: u32) {
+    check_geometry_u32(
+        "residue::avx2::single::u32::sub_assign_avx2",
+        dst.len(),
+        "src",
+        src.len(),
+    );
+    let p64 = _mm256_set1_epi64x(i64::from(p));
+    let norm_mu = _mm256_set1_epi64x(i64::from(norm_mu32(p)));
+    let p32 = _mm256_set1_epi32(p as i32);
+    let (dst_lanes, dst_tail) = dst.as_chunks_mut::<32>();
+    let (src_lanes, src_tail) = src.as_chunks::<32>();
+    for (d, s) in dst_lanes.iter_mut().zip(src_lanes) {
+        let a = normalize_avx2(_mm256_loadu_si256(&*d), norm_mu, p32);
+        let b = normalize_avx2(_mm256_loadu_si256(s), norm_mu, p32);
+        _mm256_storeu_si256(d, widen_sub_avx2(a, b, p64));
+    }
+    tail_sub(dst_tail, src_tail, p);
 }
