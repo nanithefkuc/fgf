@@ -318,6 +318,7 @@ pub(crate) const FANPAAR8_DESC: &BinaryDescription =
 // matches the pinned Rijndael presentation, keeping the existing tower
 // arithmetic (Karatsuba with the relation fold, single base inversion).
 
+#[inline]
 const fn aes_mul(a: u8, b: u8) -> u8 {
     Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
         .mul(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(b))
@@ -342,6 +343,7 @@ const fn aes_sqrt(a: u8) -> u8 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_mul(a: u16, b: u16) -> u16 {
     let (x0, x1) = (a as u8, (a >> 8) as u8);
