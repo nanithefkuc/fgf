@@ -6,12 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- Accelerate bulk addition and subtraction for four-byte prime residues
-  when a row contains a full vector on supported x86-64 backends.
-  [#164](https://github.com/nanithefkuc/fgf/issues/164),
-  [#172](https://github.com/nanithefkuc/fgf/pull/172).
+## [4.2.0] - 2026-12-02
 
 ### Added
 
@@ -25,6 +20,13 @@ All notable changes to this project are documented here. The format follows
 - Speed up `Embedding::embed` for prime-field sources.
   [#170](https://github.com/nanithefkuc/fgf/issues/170),
   [#171](https://github.com/nanithefkuc/fgf/pull/171).
+
+### Fixed
+
+- Accelerate bulk addition and subtraction for four-byte prime residues
+  when a row contains a full vector on supported x86-64 backends.
+  [#164](https://github.com/nanithefkuc/fgf/issues/164),
+  [#172](https://github.com/nanithefkuc/fgf/pull/172).
 
 ## [4.1.0] - 2026-11-29
 
@@ -2186,7 +2188,8 @@ behaviour.
 
 Initial public release.
 
-[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/nanithefkuc/fgf/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/nanithefkuc/fgf/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/nanithefkuc/fgf/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/nanithefkuc/fgf/compare/v3.0.2...v4.0.0
