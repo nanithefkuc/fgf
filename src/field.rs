@@ -781,7 +781,7 @@ impl<F: Field> FieldElem for Elem<F> {
 
 impl<F: Field> core::ops::Add for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         Elem {
             raw: F::add_raw(self.raw, rhs.raw),
@@ -811,7 +811,7 @@ impl<F: Field> core::ops::Neg for Elem<F> {
 
 impl<F: Field> core::ops::Mul for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
         Elem {
             raw: F::mul_raw(self.raw, rhs.raw),
@@ -828,7 +828,7 @@ impl<F: Field> core::ops::Div for Elem<F> {
 }
 
 impl<F: Field> core::ops::AddAssign for Elem<F> {
-    #[inline]
+    #[inline(always)]
     fn add_assign(&mut self, rhs: Self) {
         *self = *self + rhs;
     }
@@ -842,7 +842,7 @@ impl<F: Field> core::ops::SubAssign for Elem<F> {
 }
 
 impl<F: Field> core::ops::MulAssign for Elem<F> {
-    #[inline]
+    #[inline(always)]
     fn mul_assign(&mut self, rhs: Self) {
         *self = *self * rhs;
     }
