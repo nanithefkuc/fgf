@@ -11,7 +11,10 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Restore inlining of scalar Rijndael16 multiplication in downstream crates.
-  [#175](https://github.com/nanithefkuc/fgf/issues/175).
+  [#175](https://github.com/nanithefkuc/fgf/issues/175),
+  [#176](https://github.com/nanithefkuc/fgf/pull/176).
+
+Release PR: [#179](https://github.com/nanithefkuc/fgf/pull/179).
 
 ## [4.2.0] - 2026-12-02
 
@@ -2195,7 +2198,8 @@ behaviour.
 
 Initial public release.
 
-[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.2.1...v4
+[4.2.1]: https://github.com/nanithefkuc/fgf/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/nanithefkuc/fgf/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/nanithefkuc/fgf/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/nanithefkuc/fgf/compare/v4.0.0...v4.0.1
