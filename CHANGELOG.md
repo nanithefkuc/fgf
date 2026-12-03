@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.2.1] - 2026-12-03
+
 ### Fixed
 
 - Restore inlining of scalar Rijndael16 multiplication in downstream crates.
