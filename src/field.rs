@@ -668,14 +668,14 @@ impl<F: Field> FieldElem for Elem<F> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Elem {
             raw: F::sub_raw(self.raw, rhs.raw),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn neg(self) -> Self {
         Elem {
             raw: F::neg_raw(self.raw),
@@ -689,14 +689,14 @@ impl<F: Field> FieldElem for Elem<F> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn inv(self) -> Self {
         Elem {
             raw: F::inv_raw(self.raw),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Self) -> Self {
         if rhs.raw == F::ZERO_RAW {
             Self::ZERO
@@ -791,7 +791,7 @@ impl<F: Field> core::ops::Add for Elem<F> {
 
 impl<F: Field> core::ops::Sub for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Elem {
             raw: F::sub_raw(self.raw, rhs.raw),
@@ -801,7 +801,7 @@ impl<F: Field> core::ops::Sub for Elem<F> {
 
 impl<F: Field> core::ops::Neg for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn neg(self) -> Self {
         Elem {
             raw: F::neg_raw(self.raw),
@@ -821,7 +821,7 @@ impl<F: Field> core::ops::Mul for Elem<F> {
 
 impl<F: Field> core::ops::Div for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Self) -> Self {
         <Self as FieldElem>::div(self, rhs)
     }
@@ -835,7 +835,7 @@ impl<F: Field> core::ops::AddAssign for Elem<F> {
 }
 
 impl<F: Field> core::ops::SubAssign for Elem<F> {
-    #[inline]
+    #[inline(always)]
     fn sub_assign(&mut self, rhs: Self) {
         *self = *self - rhs;
     }
@@ -849,7 +849,7 @@ impl<F: Field> core::ops::MulAssign for Elem<F> {
 }
 
 impl<F: Field> core::ops::DivAssign for Elem<F> {
-    #[inline]
+    #[inline(always)]
     fn div_assign(&mut self, rhs: Self) {
         *self = *self / rhs;
     }
