@@ -64,4 +64,4 @@ pub use count::{dot_product, weight};
 pub use gather::xor_gather;
 pub use geometry::bytes_for;
 pub use logic::{and_assign, and_into, andnot_assign, xor_assign};
-pub use range::{XorRange, clear_range, set_range, xor_range, xor_range_with};
+pub use range::{XorRange, clear_range, copy_range_into, set_range, xor_range, xor_range_with};

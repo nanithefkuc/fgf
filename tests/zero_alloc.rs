@@ -612,6 +612,7 @@ fn bits_steady_state_allocates_nothing() {
     // Warm dispatch before counting.
     fgf::ops::bits::xor_assign(&mut dst, &a);
     fgf::ops::bits::xor_range(&mut dst, bits, 100, 4000, &a);
+    fgf::ops::bits::copy_range_into(&mut dst, bits, 100..1000, bits, 200, &a);
     fgf::ops::bits::and_into(&mut dst, &a, &b);
     fgf::ops::bits::and_assign(&mut dst, &a);
     fgf::ops::bits::andnot_assign(&mut dst, &a);
@@ -624,6 +625,7 @@ fn bits_steady_state_allocates_nothing() {
     let allocations = count_allocations(|| {
         fgf::ops::bits::xor_assign(&mut dst, &a);
         fgf::ops::bits::xor_range(&mut dst, bits, 100, 4000, &a);
+        fgf::ops::bits::copy_range_into(&mut dst, bits, 100..1000, bits, 200, &a);
         fgf::ops::bits::and_into(&mut dst, &a, &b);
         fgf::ops::bits::and_assign(&mut dst, &a);
         fgf::ops::bits::andnot_assign(&mut dst, &a);

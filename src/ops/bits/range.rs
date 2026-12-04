@@ -119,3 +119,63 @@ pub fn set_range(dst: &mut [u8], bits: usize, from: usize, to: usize) {
     check_holds("bits::set_range", "dst", dst.len(), bits);
     gf1::set_range(dst, from, to);
 }
+
+/// Copies the bits `src[src_from .. src_from + dst_range.len()]` into
+/// `dst[dst_range]`, LSB-first: bit `i` is bit `i % 8` of byte `i / 8`.
+///
+/// The destination range is overwritten, not `XORed`: prior contents inside
+/// `dst_range` are gone, while every bit outside it — padding and surplus
+/// bytes included — is preserved. Source bits outside the copied span,
+/// however dirty, never reach `dst`. `dst` and `src` must not alias. The
+/// two offsets need not share their bit phase: a span whose offsets share
+/// it copies whole bytes, otherwise the interior moves whole words through
+/// a funnel shift. Steady state allocates nothing.
+///
+/// # Panics
+///
+/// Panics if `dst` is shorter than
+/// [`bytes_for`](super::bytes_for)`(dst_bits)`, if `src` is shorter than
+/// [`bytes_for`](super::bytes_for)`(src_bits)`, if `dst_range.start >
+/// dst_range.end` or `dst_range.end > dst_bits`, or if `src_from >
+/// src_bits` or `src_from + dst_range.len() > src_bits` — the span
+/// overflow of `usize` panics rather than wrapping. An empty `dst_range`,
+/// including one at `dst_bits` or `src_bits`, is a valid no-op.
+///
+/// # Examples
+///
+/// ```
+/// use fgf::ops::bits;
+/// // Bits 3..8 of `src` are 1,0,1,1,0; copy them over the low five bits.
+/// let src = [0b0110_1000];
+/// let mut dst = [0b1111_1111];
+/// bits::copy_range_into(&mut dst, 8, 0..5, 8, 3, &src);
+/// assert_eq!(dst[0], 0b1110_1101);
+/// ```
+#[inline]
+pub fn copy_range_into(
+    dst: &mut [u8],
+    dst_bits: usize,
+    dst_range: core::ops::Range<usize>,
+    src_bits: usize,
+    src_from: usize,
+    src: &[u8],
+) {
+    check_holds("bits::copy_range_into", "dst", dst.len(), dst_bits);
+    check_holds("bits::copy_range_into", "src", src.len(), src_bits);
+    assert!(
+        dst_range.start <= dst_range.end && dst_range.end <= dst_bits,
+        "bits::copy_range_into: dst_range {}..{} does not fit the {dst_bits} live bits of dst",
+        dst_range.start,
+        dst_range.end
+    );
+    let len = dst_range.end - dst_range.start;
+    match src_from.checked_add(len) {
+        Some(end) if end <= src_bits => gf1::copy_range(dst, dst_range.start, src, src_from, len),
+        Some(end) => panic!(
+            "bits::copy_range_into: src needs the bits [{src_from}, {end}) but src holds {src_bits} live bits"
+        ),
+        None => panic!(
+            "bits::copy_range_into: the span from src bit {src_from} overflows usize but src holds {src_bits} live bits"
+        ),
+    }
+}

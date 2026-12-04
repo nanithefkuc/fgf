@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Copy a shifted bit range into a destination range with
+  `ops::bits::copy_range_into`.
+  [#182](https://github.com/nanithefkuc/fgf/issues/182).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed
