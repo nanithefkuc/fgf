@@ -164,6 +164,7 @@ mod private {
 /// [`RangeError`] otherwise. The inherent `const` residue constructors and
 /// the [`FieldElem::from_residue`] blanket implementation share this range
 /// check; construction and readout share each row's conversion body.
+#[inline]
 pub(crate) const fn check_residue(value: u64, characteristic: u64) -> Result<u64, RangeError> {
     if value < characteristic {
         Ok(value)
@@ -177,6 +178,7 @@ pub(crate) const fn check_residue(value: u64, characteristic: u64) -> Result<u64
 /// `Σ_i coordinates[i] · characteristic^i`, evaluated widening so the full
 /// `u128` order range never overflows. Shared by the [`FieldElem::to_index`]
 /// blanket implementation.
+#[inline]
 pub(crate) fn coordinates_index(coordinates: &[u64], characteristic: u64) -> u128 {
     let mut index = 0u128;
     let mut place = 1u128;
@@ -195,6 +197,7 @@ pub(crate) fn coordinates_index(coordinates: &[u64], characteristic: u64) -> u12
 /// digits, least significant first. The buffer is the shared coordinate
 /// capacity, so every degree at or under the total cap fits. Shared by the
 /// [`FieldElem::from_index`] blanket implementation.
+#[inline]
 pub(crate) fn index_coordinates(
     index: u128,
     degree: u32,
@@ -761,6 +764,16 @@ impl<F: Field> FieldElem for Elem<F> {
             return Err(RangeError);
         }
         let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
+        if characteristic == 2 {
+            // The binary cap holds the order at or below `2^64`, so every
+            // in-range index fits the coordinate word, and the word is the
+            // flattened coordinate index: bit `i` is coordinate `i`.
+            #[allow(clippy::cast_possible_truncation)]
+            let word = index as u64;
+            return Ok(Elem {
+                raw: F::from_coordinate_word(word),
+            });
+        }
         let coordinates = index_coordinates(index, F::DEGREE, characteristic);
         Ok(Elem {
             raw: F::canonical_raw(F::from_prime_coordinates(
@@ -773,6 +786,11 @@ impl<F: Field> FieldElem for Elem<F> {
     fn to_index(self) -> u128 {
         use crate::field::extension::descriptor::COORDINATES;
         let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
+        if characteristic == 2 {
+            // The coordinate word is the flattened coordinate index: bit
+            // `i` is coordinate `i`, and the characteristic is two.
+            return u128::from(F::coordinate_word(self.raw));
+        }
         let mut coordinates = [0u64; COORDINATES];
         F::prime_coordinates_into(&mut coordinates[..F::DEGREE as usize], self.raw);
         coordinates_index(&coordinates[..F::DEGREE as usize], characteristic)

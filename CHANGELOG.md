@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Restore cross-crate inlining for the wider Rijndael scalar arithmetic and
+  the binary index conversions; `FieldElem::from_index` and
+  `FieldElem::to_index` gain a characteristic-two fast path.
+  [#187](https://github.com/nanithefkuc/fgf/issues/187).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed
