@@ -395,6 +395,31 @@ where
     }
 
     #[inline]
+    fn butterfly_dit_stage(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<Self>],
+    ) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::butterfly_dit_stage::<Self>(
+            proof, rows, row_len, twiddles,
+        );
+    }
+
+    #[inline]
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
+    ) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::butterfly_dit_stage_with::<Self>(
+            proof, rows, row_len, twiddles,
+        );
+    }
+
+    #[inline]
     fn is_zero(proof: RawDispatch, row: &[u8]) -> bool {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::is_zero::<Self>(proof, row)
     }

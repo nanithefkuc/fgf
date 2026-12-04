@@ -202,6 +202,7 @@ macro_rules! prime_dispatch {
                 mul_into_gather, mul_into_gather_plan, mul_add_matrix_plan,
                 mul_into_matrix, mul_into_matrix_plan, mul_add_matrix_at,
                 mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan,
+                butterfly_dit_stage, butterfly_dit_stage_with,
             );
 
             #[inline]

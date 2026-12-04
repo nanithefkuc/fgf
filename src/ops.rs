@@ -1,9 +1,7 @@
 //! The public vector operation surface.
 //!
-//! Most entries are generic over [`FieldBuffer`](crate::FieldBuffer) alone.
-//! Buffers are plain `&[u8]` holding packed elements in the stable
-//! Every entry is generic over [`FieldBuffer`](crate::FieldBuffer); the
-//! `butterfly_additive_*` pair additionally requires
+//! Most entries are generic over [`FieldBuffer`](crate::FieldBuffer) alone;
+//! the `butterfly_additive_*` pair additionally requires
 //! [`BinaryField`](crate::binary::BinaryField), because its steps are
 //! characteristic-two crosses. Buffers are plain `&[u8]` holding packed
 //! elements in the stable
@@ -73,6 +71,10 @@
 //! over its buffers, and it is what these kernels preserve. Scalar element
 //! arithmetic shares the same totality: the [`FieldElem`](crate::FieldElem) operations accept
 //! any raw lane value and always reduce canonically.
+//! The butterfly stage keeps the totality with no byte-preserving
+//! exception at all: every written lane is canonical, zero and unit
+//! twiddles included, because its outputs are consumed as encoded values
+//! by the next stage rather than as preserved payload.
 //!
 //! [`is_zero`] and [`is_equal`] compare packed rows by decoded value rather
 //! than by their bytes. [`canonicalize_assign`] normalizes a row in place and
@@ -95,6 +97,7 @@ pub mod bits;
 pub use butterfly::{
     butterfly_additive_forward_assign, butterfly_additive_forward_assign_with,
     butterfly_additive_inverse_assign, butterfly_additive_inverse_assign_with,
+    butterfly_dit_stage,
 };
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;
@@ -115,6 +118,8 @@ pub use single::{
     sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
 };
 
+#[cfg(feature = "alloc")]
+pub use butterfly::butterfly_dit_stage_with;
 #[cfg(feature = "alloc")]
 pub use coefficient::{CoeffMatrix, CoeffRef, CoeffVec, CoeffVecRef};
 #[cfg(feature = "alloc")]

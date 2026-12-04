@@ -472,6 +472,23 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         value: &Self::Prepared,
     );
 
+    /// `KernelDispatch::butterfly_dit_stage`.
+    fn butterfly_dit_stage<F: StorageRow<B, D, Self>>(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<F>],
+    );
+
+    /// `KernelDispatch::butterfly_dit_stage_with`.
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with<F: StorageRow<B, D, Self>>(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
+    );
+
     /// `KernelDispatch::is_zero`.
     fn is_zero<F: StorageRow<B, D, Self>>(proof: RawDispatch, row: &[u8]) -> bool;
 

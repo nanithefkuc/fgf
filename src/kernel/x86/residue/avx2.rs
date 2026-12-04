@@ -60,36 +60,31 @@ pub(super) fn combine_halves_avx2(ev: __m256i, od: __m256i) -> __m256i {
     _mm256_unpacklo_epi64(_mm256_unpacklo_epi32(ev, od), _mm256_unpackhi_epi32(ev, od))
 }
 
-/// Widen two canonical 32-bit lane sets to 64-bit lanes and subtract them
-/// modulo `p`: each pairwise difference wraps below zero exactly when `b`
-/// exceeds `a`, so one unsigned comparison adds `p` back. The result is
-/// eight canonical 32-bit lanes in element order.
+/// Subtract two canonical 32-bit lane sets modulo `p` in 32-bit lanes: the
+/// wrapping difference borrows exactly when `b` exceeds `a`, and one
+/// unsigned comparison adds `p` back. `p64` holds `p` in each 64-bit lane.
+/// The result is eight canonical lanes in element order.
 #[archmage::rite(v3)]
-pub(super) fn widen_sub_avx2(a: __m256i, b: __m256i, p64: __m256i) -> __m256i {
-    let ae = _mm256_mul_epu32(a, _mm256_set1_epi64x(1));
-    let ao = _mm256_mul_epu32(_mm256_shuffle_epi32(a, 0xB1), _mm256_set1_epi64x(1));
-    let be = _mm256_mul_epu32(b, _mm256_set1_epi64x(1));
-    let bo = _mm256_mul_epu32(_mm256_shuffle_epi32(b, 0xB1), _mm256_set1_epi64x(1));
-    let de = _mm256_sub_epi64(ae, be);
-    let do_ = _mm256_sub_epi64(ao, bo);
-    let de = _mm256_add_epi64(de, _mm256_and_si256(_mm256_cmpgt_epi64(be, ae), p64));
-    let do_ = _mm256_add_epi64(do_, _mm256_and_si256(_mm256_cmpgt_epi64(bo, ao), p64));
-    combine_halves_avx2(de, do_)
+pub(super) fn sub_mod_avx2(a: __m256i, b: __m256i, p64: __m256i) -> __m256i {
+    let sign = _mm256_set1_epi32(i32::MIN);
+    let p = _mm256_shuffle_epi32(p64, 0xa0);
+    let borrow = _mm256_cmpgt_epi32(_mm256_xor_si256(b, sign), _mm256_xor_si256(a, sign));
+    _mm256_add_epi32(_mm256_sub_epi32(a, b), _mm256_and_si256(borrow, p))
 }
 
-/// Widen two canonical 32-bit lane sets to 64-bit lanes and add them
-/// modulo `p`: each pairwise sum sits below `2P < 2^33`, so one unsigned
-/// 64-bit comparison canonicalizes it. The result is eight canonical
-/// 32-bit lanes in element order.
+/// Add two canonical 32-bit lane sets modulo `p` in 32-bit lanes: the sum
+/// exceeds `p - 1` exactly when the wrapping add carries or the wrapped sum
+/// does, and one subtraction of `p` canonicalizes it. `p64` and `p_m1`
+/// hold `p` and `p - 1` in each 64-bit lane. The result is eight canonical
+/// lanes in element order.
 #[archmage::rite(v3)]
-pub(super) fn widen_add_avx2(a: __m256i, b: __m256i, p64: __m256i, p_m1: __m256i) -> __m256i {
-    let ae = _mm256_mul_epu32(a, _mm256_set1_epi64x(1));
-    let ao = _mm256_mul_epu32(_mm256_shuffle_epi32(a, 0xB1), _mm256_set1_epi64x(1));
-    let be = _mm256_mul_epu32(b, _mm256_set1_epi64x(1));
-    let bo = _mm256_mul_epu32(_mm256_shuffle_epi32(b, 0xB1), _mm256_set1_epi64x(1));
-    let se = _mm256_add_epi64(ae, be);
-    let so = _mm256_add_epi64(ao, bo);
-    let se = _mm256_sub_epi64(se, _mm256_and_si256(_mm256_cmpgt_epi64(se, p_m1), p64));
-    let so = _mm256_sub_epi64(so, _mm256_and_si256(_mm256_cmpgt_epi64(so, p_m1), p64));
-    combine_halves_avx2(se, so)
+pub(super) fn add_mod_avx2(a: __m256i, b: __m256i, p64: __m256i, p_m1: __m256i) -> __m256i {
+    let sign = _mm256_set1_epi32(i32::MIN);
+    let p = _mm256_shuffle_epi32(p64, 0xa0);
+    let limit = _mm256_shuffle_epi32(p_m1, 0xa0);
+    let sum = _mm256_add_epi32(a, b);
+    let biased = _mm256_xor_si256(sum, sign);
+    let carry = _mm256_cmpgt_epi32(_mm256_xor_si256(a, sign), biased);
+    let ge = _mm256_cmpgt_epi32(biased, _mm256_xor_si256(limit, sign));
+    _mm256_sub_epi32(sum, _mm256_and_si256(_mm256_or_si256(carry, ge), p))
 }

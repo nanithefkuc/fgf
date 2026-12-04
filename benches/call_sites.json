@@ -968,6 +968,22 @@
       "module": "fgf::kernel::residue"
     },
     {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage_with",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
       "call": "crate::kernel::x86::residue::avx2::single::u32::mul_add_avx2",
       "caller": "mul_add_prepared",
       "count": 1,
@@ -1412,6 +1428,14 @@
       "caller": "add_assign",
       "count": 1,
       "entry": "fgf::kernel::x86::residue::avx512::single::u32::add_assign_avx512",
+      "file": "src/kernel/x86/residue/avx512/single.rs",
+      "module": "fgf::kernel::x86::residue::avx512::single"
+    },
+    {
+      "call": "u32::butterfly_dit_stage_avx512",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx512::single::u32::butterfly_dit_stage_avx512",
       "file": "src/kernel/x86/residue/avx512/single.rs",
       "module": "fgf::kernel::x86::residue::avx512::single"
     },

@@ -6,7 +6,7 @@
 //! without reduction for up to `K` sources; each group of `K` sources
 //! reduces through narrow Barrett and folds into a running canonical value
 //! modulo `P`. The shared helpers (`normalize_avx2`, `narrow_avx2`,
-//! `combine_halves_avx2`, `widen_add_avx2`) live in the parent module.
+//! `combine_halves_avx2`, `add_mod_avx2`) live in the parent module.
 //!
 //! The delay bound: prepared coefficients resolve to canonical `Elem`
 //! values, so each product sits below `(P-1)^2` and after `K` sources each
@@ -21,7 +21,7 @@
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use super::{combine_halves_avx2, narrow_avx2, normalize_avx2, widen_add_avx2};
+use super::{add_mod_avx2, combine_halves_avx2, narrow_avx2, normalize_avx2};
 use crate::kernel::Matrix;
 use crate::kernel::proven_checks::check_equal;
 use crate::kernel::residue::PreparedResidue;
@@ -63,7 +63,7 @@ fn check_terms<M: Matrix<PreparedResidue> + ?Sized>(name: &str, row_len: usize, 
 /// Fold one group of `terms.len()` sources at column `offset` into the
 /// running canonical sums: normalize each source once, widen-multiply by
 /// each output's canonical coefficient into 64-bit accumulators without
-/// reduction, then reduce through `narrow` and fold with `widen_add`.
+/// reduction, then reduce through `narrow` and fold with `add_mod`.
 ///
 /// The caller guarantees `terms.len() <= k` and the delay bound keeps
 /// every accumulator below `2^32 * P`.
@@ -114,7 +114,7 @@ fn tile_group<M: Matrix<PreparedResidue> + ?Sized>(
             narrow_avx2(acc_e[slot], barrett_mu, p64, shift),
             narrow_avx2(acc_o[slot], barrett_mu, p64, shift),
         );
-        *sum = widen_add_avx2(*sum, reduced, p64, p64_m1);
+        *sum = add_mod_avx2(*sum, reduced, p64, p64_m1);
     }
 }
 

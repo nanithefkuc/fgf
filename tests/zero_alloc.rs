@@ -1250,3 +1250,45 @@ fn butterfly_steady_state_does_not_allocate() {
     });
     assert_eq!(allocations, 0, "butterfly steady state allocated");
 }
+
+/// Both butterfly-stage forms and the coefficient window borrow run
+/// allocation-free on the host's selected backend.
+#[test]
+fn butterfly_stage_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    fn run<F: FieldBuffer>(row_len: usize, half: usize, seed: u64) {
+        let elems = 2 * half * (row_len / F::BYTES);
+        let mut rows = noise(elems * F::BYTES, seed);
+        let twiddles: Vec<Elem<F>> = (0..half)
+            .map(|j| Elem::<F>::from_index((j as u128 + 2) % F::ORDER).unwrap_or(Elem::<F>::ONE))
+            .collect();
+        let vector = ops::CoeffVec::<F>::new(&twiddles);
+        let view = vector.as_ref();
+
+        // Resolve dispatch and warm both paths before counting.
+        ops::butterfly_dit_stage::<F>(&mut rows, row_len, &twiddles);
+        ops::butterfly_dit_stage_with::<F>(&mut rows, row_len, view);
+        let _ = view.slice(0..half);
+
+        let allocations = count_allocations(|| {
+            ops::butterfly_dit_stage::<F>(&mut rows, row_len, &twiddles);
+            ops::butterfly_dit_stage_with::<F>(&mut rows, row_len, view);
+            let _ = view.slice(0..half);
+            let _ = view.slice(1..half);
+            let _ = view.slice(0..view.len() + 1);
+        });
+        assert_eq!(allocations, 0, "butterfly stage allocated");
+    }
+
+    run::<FiniteField<1_000_000_007, 1, Residue>>(64, 4, 0xB10);
+    run::<FiniteField<0xFFF0_0001, 1, Residue>>(64, 33, 0xB11);
+    run::<Mersenne31>(64, 2, 0xB12);
+    run::<Goldilocks>(64, 2, 0xB13);
+    run::<QuadMersenne31>(64, 2, 0xB14);
+    run::<Gf16>(64, 2, 0xB15);
+    run::<FanPaar8Row>(32, 2, 0xB16);
+    run::<ResidueTwo>(64, 2, 0xB17);
+}

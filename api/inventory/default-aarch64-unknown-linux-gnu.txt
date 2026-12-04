@@ -1128,9 +1128,7 @@ pub fn fgf::ops::bits::andnot_assign(&mut [u8], &[u8])
 pub const fn fgf::ops::bits::bytes_for(usize) -> usize
 pub fn fgf::ops::bits::clear_range(&mut [u8], usize, usize, usize)
 pub fn fgf::ops::bits::dot_product(&[u8], &[u8], usize) -> fgf::Elem<fgf::FiniteField<2, 1, fgf::binary::Polynomial<3>>>
-pub fn fgf::ops::bits::pack_bytes_into(&mut [u8], &[u8])
 pub fn fgf::ops::bits::set_range(&mut [u8], usize, usize, usize)
-pub fn fgf::ops::bits::unpack_bytes_into(&mut [u8], &[u8])
 pub fn fgf::ops::bits::weight(&[u8], usize) -> usize
 pub fn fgf::ops::bits::xor_assign(&mut [u8], &[u8])
 pub fn fgf::ops::bits::xor_gather(&mut [u8], usize, u64, &[&[u8]])
@@ -1217,6 +1215,7 @@ pub fn fgf::ops::CoeffVecRef<'a, F>::get(self, usize) -> core::option::Option<fg
 pub fn fgf::ops::CoeffVecRef<'a, F>::into_coeffs(self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = fgf::ops::CoeffRef<'a, F>>
 pub fn fgf::ops::CoeffVecRef<'a, F>::is_empty(self) -> bool
 pub fn fgf::ops::CoeffVecRef<'a, F>::len(self) -> usize
+pub fn fgf::ops::CoeffVecRef<'a, F>::slice(self, core::ops::range::Range<usize>) -> core::option::Option<Self>
 pub fn fgf::ops::CoeffVecRef<'a, F>::values(self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = fgf::Elem<F>> + 'a
 impl<'a, F: core::clone::Clone + fgf::FieldBuffer> core::clone::Clone for fgf::ops::CoeffVecRef<'a, F>
 pub fn fgf::ops::CoeffVecRef<'a, F>::clone(&self) -> Self
@@ -1240,10 +1239,8 @@ pub fn fgf::ops::add_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::add_assign_rows<F: fgf::FieldBuffer>(&mut [u8], usize, &[u8])
 pub fn fgf::ops::add_assign_scalar<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>)
 pub fn fgf::ops::add_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[u32], &[u8])
-pub fn fgf::ops::butterfly_additive_forward_assign<F: fgf::binary::BinaryField + fgf::FieldBuffer>(&mut [u8], &mut [u8], fgf::Elem<F>)
-pub fn fgf::ops::butterfly_additive_forward_assign_with<F: fgf::binary::BinaryField + fgf::FieldBuffer>(&mut [u8], &mut [u8], &impl fgf::ops::PreparedCoefficient<F>)
-pub fn fgf::ops::butterfly_additive_inverse_assign<F: fgf::binary::BinaryField + fgf::FieldBuffer>(&mut [u8], &mut [u8], fgf::Elem<F>)
-pub fn fgf::ops::butterfly_additive_inverse_assign_with<F: fgf::binary::BinaryField + fgf::FieldBuffer>(&mut [u8], &mut [u8], &impl fgf::ops::PreparedCoefficient<F>)
+pub fn fgf::ops::butterfly_dit_stage<F: fgf::FieldBuffer>(&mut [u8], usize, &[fgf::Elem<F>])
+pub fn fgf::ops::butterfly_dit_stage_with<F: fgf::FieldBuffer>(&mut [u8], usize, fgf::ops::CoeffVecRef<'_, F>)
 pub fn fgf::ops::canonicalize_assign<F: fgf::FieldBuffer>(&mut [u8])
 pub fn fgf::ops::canonicalize_into<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::div_elementwise_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
@@ -1255,7 +1252,6 @@ pub fn fgf::ops::is_equal<F: fgf::FieldBuffer>(&[u8], &[u8]) -> bool
 pub fn fgf::ops::is_zero<F: fgf::FieldBuffer>(&[u8]) -> bool
 pub fn fgf::ops::mul_add<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>, &[u8])
 pub fn fgf::ops::mul_add_gather<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[&[u8]])
-pub fn fgf::ops::mul_add_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[u32], &[u8])
 pub fn fgf::ops::mul_add_gather_with<F: fgf::FieldBuffer>(&mut [u8], fgf::ops::CoeffVecRef<'_, F>, &[&[u8]])
 pub fn fgf::ops::mul_add_matrix<F: fgf::FieldBuffer>(&mut [u8], usize, usize, &[(&[fgf::Elem<F>], &[u8])])
 pub fn fgf::ops::mul_add_matrix_at<F: fgf::FieldBuffer>(&mut [u8], usize, &[usize], &[(&[fgf::Elem<F>], &[u8])])
@@ -1270,7 +1266,6 @@ pub fn fgf::ops::mul_elementwise_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::mul_elementwise_into<F: fgf::FieldBuffer>(&mut [u8], &[u8], &[u8])
 pub fn fgf::ops::mul_into<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>, &[u8])
 pub fn fgf::ops::mul_into_gather<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[&[u8]])
-pub fn fgf::ops::mul_into_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[u32], &[u8])
 pub fn fgf::ops::mul_into_gather_with<F: fgf::FieldBuffer>(&mut [u8], fgf::ops::CoeffVecRef<'_, F>, &[&[u8]])
 pub fn fgf::ops::mul_into_matrix<F: fgf::FieldBuffer>(&mut [u8], usize, usize, &[(&[fgf::Elem<F>], &[u8])])
 pub fn fgf::ops::mul_into_matrix_at<F: fgf::FieldBuffer>(&mut [u8], usize, &[usize], &[(&[fgf::Elem<F>], &[u8])])
@@ -1283,7 +1278,6 @@ pub fn fgf::ops::pack_to_vec<F: fgf::FieldBuffer>(&[fgf::Elem<F>]) -> alloc::vec
 pub fn fgf::ops::sub_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::sub_assign_rows<F: fgf::FieldBuffer>(&mut [u8], usize, &[u8])
 pub fn fgf::ops::sub_assign_scalar<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>)
-pub fn fgf::ops::sub_into<F: fgf::FieldBuffer>(&mut [u8], &[u8], &[u8])
 pub fn fgf::ops::unpack<F: fgf::FieldBuffer>(&mut [fgf::Elem<F>], &[u8])
 pub fn fgf::ops::unpack_to_vec<F: fgf::FieldBuffer>(&[u8]) -> alloc::vec::Vec<fgf::Elem<F>>
 pub mod fgf::prime
