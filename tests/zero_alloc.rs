@@ -457,6 +457,32 @@ fn residue_steady_state_allocates_nothing() {
     assert_prime_steady_state_zero_alloc::<ResidueTwo>(Elem::<ResidueTwo>::ONE);
 }
 
+/// The out-of-place subtraction falls back to a copy and an in-place fold,
+/// both allocation-free; the counted window follows the warm-up calls that
+/// resolve each field's dispatch.
+#[test]
+fn sub_into_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let len = 4096;
+    let a = noise(len, 0x1550);
+    let b = noise(len, 0x1551);
+
+    let mut dst = noise(len, 0x1552);
+    ops::sub_into::<Mersenne31>(&mut dst, &a, &b);
+    let allocations = count_allocations(|| {
+        ops::sub_into::<Mersenne31>(&mut dst, &a, &b);
+    });
+    assert_eq!(allocations, 0, "prime sub_into allocated");
+
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &a, &b);
+    let allocations = count_allocations(|| {
+        ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &a, &b);
+    });
+    assert_eq!(allocations, 0, "binary sub_into allocated");
+}
+
 /// Residue rows: prepared coefficients resolve into the row's one-word
 /// backend form (the canonical element on byte rows, the Shoup pair on
 /// word rows, the Montgomery word on doubleword rows), so preparation and

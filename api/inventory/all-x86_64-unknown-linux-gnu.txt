@@ -1277,6 +1277,7 @@ pub fn fgf::ops::pack_to_vec<F: fgf::FieldBuffer>(&[fgf::Elem<F>]) -> alloc::vec
 pub fn fgf::ops::sub_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::sub_assign_rows<F: fgf::FieldBuffer>(&mut [u8], usize, &[u8])
 pub fn fgf::ops::sub_assign_scalar<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>)
+pub fn fgf::ops::sub_into<F: fgf::FieldBuffer>(&mut [u8], &[u8], &[u8])
 pub fn fgf::ops::unpack<F: fgf::FieldBuffer>(&mut [fgf::Elem<F>], &[u8])
 pub fn fgf::ops::unpack_to_vec<F: fgf::FieldBuffer>(&[u8]) -> alloc::vec::Vec<fgf::Elem<F>>
 pub mod fgf::prime

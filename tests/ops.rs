@@ -33,6 +33,12 @@ type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::bin
 type FanPaar32Field = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::FanPaar32, 2>>;
 type FanPaar64Field = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::FanPaar64, 2>>;
 
+/// Generic residue fields, one per raw lane width (u8, u16, u32, u64).
+type ResidueU8 = FiniteField<101, 1, Residue>;
+type ResidueU16 = FiniteField<65_521, 1, Residue>;
+type ResidueU32 = FiniteField<1_000_000_007, 1, Residue>;
+type ResidueU64 = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1, Residue>;
+
 #[path = "../src/kernel/tests/fixtures.rs"]
 mod fixtures;
 
@@ -2193,6 +2199,17 @@ fn oracle_mul_elementwise<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
     }
 }
 
+fn oracle_sub_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    for ((d, x), y) in dst
+        .chunks_exact_mut(F::BYTES)
+        .zip(a.chunks_exact(F::BYTES))
+        .zip(b.chunks_exact(F::BYTES))
+    {
+        let v = F::decode(x).sub(F::decode(y));
+        F::encode(d, v);
+    }
+}
+
 fn oracle_add_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     for d in dst.chunks_exact_mut(F::BYTES) {
         F::encode(d, F::decode(d).add(value));
@@ -2729,6 +2746,118 @@ fn goldilocks_public_ops_match_oracle() {
     check_prime_shapes::<Goldilocks>(64, &coeffs[1..6]);
     check_prime_shapes::<Goldilocks>(24, &coeffs[1..6]);
     check_prime_recovery::<Goldilocks>(64, gld(3), gld(0x1234_5678_9abc_def0));
+}
+
+/// `sub_into` over one field: the field-definition difference with a dirty
+/// destination overwritten, at whole-vector, mixed-tail, and tail-only
+/// element counts.
+fn check_sub_into<F: FieldBuffer>(lens: &[usize]) {
+    for &n in lens {
+        let len = n * F::BYTES;
+        // Canonical fixtures: a padded binary lane's padding bits pass
+        // through the XOR unchanged, exactly as in `sub_assign`, so both
+        // operands canonicalize before the field difference is taken.
+        let mut a = noise(len, 0x7a00 + u64::from(F::STORAGE_BITS));
+        let mut b = noise(len, 0x7b00 + u64::from(F::STORAGE_BITS));
+        ops::canonicalize_assign::<F>(&mut a);
+        ops::canonicalize_assign::<F>(&mut b);
+
+        let mut got = vec![0xAAu8; len];
+        ops::sub_into::<F>(&mut got, &a, &b);
+        let mut want = vec![0u8; len];
+        oracle_sub_into::<F>(&mut want, &a, &b);
+        assert_eq!(
+            got,
+            want,
+            "{} sub_into overwrites a dirty dst at {n} elements",
+            F::NAME
+        );
+    }
+}
+
+#[test]
+fn sub_into_matches_field_difference_on_every_field() {
+    // Element counts straddling every SIMD lane boundary and tail width:
+    // 8 u32 lanes (Mersenne31, residue u32), 4 u64 lanes (Goldilocks),
+    // 2 QuadMersenne31 limbs, plus the odd tails in between.
+    const LENS: [usize; 12] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 31, 32, 100];
+    check_sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&LENS);
+    check_sub_into::<Gf16>(&LENS);
+    check_sub_into::<FanPaar16Field>(&LENS);
+    check_sub_into::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(&LENS);
+    check_sub_into::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>(&LENS);
+    check_sub_into::<Flat24>(&LENS);
+    check_sub_into::<Flat64>(&LENS);
+    check_sub_into::<Mersenne31>(&LENS);
+    check_sub_into::<Goldilocks>(&LENS);
+    check_sub_into::<QuadMersenne31>(&LENS);
+    check_sub_into::<ResidueU8>(&LENS);
+    check_sub_into::<ResidueU16>(&LENS);
+    check_sub_into::<ResidueU32>(&LENS);
+    check_sub_into::<ResidueU64>(&LENS);
+}
+
+/// Non-canonical raw prime lanes canonicalize on output, exactly as the
+/// portable decode-reduce load does.
+#[test]
+fn sub_into_canonicalizes_noncanonical_prime_lanes() {
+    let m31_a: Vec<u8> = [0xFFFF_FFFFu32, 0x7FFF_FFFF, 3, 0]
+        .map(|w| w.to_le_bytes())
+        .concat();
+    let m31_b: Vec<u8> = [0x7FFF_FFFFu32, 0x8000_0000, 1, 0xFFFF_FFFD]
+        .map(|w| w.to_le_bytes())
+        .concat();
+
+    let mut got = vec![0u8; m31_a.len()];
+    ops::sub_into::<Mersenne31>(&mut got, &m31_a, &m31_b);
+
+    let mut want = vec![0u8; m31_a.len()];
+    oracle_sub_into::<Mersenne31>(&mut want, &m31_a, &m31_b);
+    assert_eq!(got, want, "Mersenne31 sub_into canonicalizes raw lanes");
+
+    let gld_a: Vec<u8> = [
+        u64::MAX,
+        0xFFFF_FFFF_0000_0000u64,
+        0xFFFF_FFFF_0000_0001, // non-canonical zero
+        7,
+    ]
+    .map(|w| w.to_le_bytes())
+    .concat();
+    let gld_b: Vec<u8> = [1, 0x7FFF_FFFF_FFFF_FFFFu64, 0x8000_0000_0000_0000, 2]
+        .map(|w| w.to_le_bytes())
+        .concat();
+
+    let mut got = vec![0u8; gld_a.len()];
+    ops::sub_into::<Goldilocks>(&mut got, &gld_a, &gld_b);
+
+    let mut want = vec![0u8; gld_a.len()];
+    oracle_sub_into::<Goldilocks>(&mut want, &gld_a, &gld_b);
+    assert_eq!(got, want, "Goldilocks sub_into canonicalizes raw lanes");
+}
+
+#[test]
+fn sub_into_accepts_empty_buffers() {
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut [], &[], &[]);
+    ops::sub_into::<Mersenne31>(&mut [], &[], &[]);
+    ops::sub_into::<ResidueU64>(&mut [], &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "sub_into:")]
+fn sub_into_rejects_length_mismatch_in_a() {
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut [0u8; 8], &[0u8; 7], &[0u8; 8]);
+}
+
+#[test]
+#[should_panic(expected = "sub_into:")]
+fn sub_into_rejects_length_mismatch_in_b() {
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut [0u8; 8], &[0u8; 8], &[0u8; 9]);
+}
+
+#[test]
+#[should_panic(expected = "sub_into:")]
+fn sub_into_rejects_partial_trailing_element() {
+    ops::sub_into::<Goldilocks>(&mut [0u8; 6], &[0u8; 6], &[0u8; 6]);
 }
 
 // ---------------------------------------------------------------------------
