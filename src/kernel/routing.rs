@@ -374,14 +374,17 @@ pub const STAGE_AVX512_MIN_BYTES: usize = 64;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 pub const STAGE_MAX_TWIDDLES: usize = 32;
 
-/// Select the butterfly stage kernel class for this four-byte row width.
+/// Select the butterfly stage kernel class for this stage row width.
 ///
 /// `Scalar` runs the portable stage body. On an AVX-512 host, a row below
 /// [`STAGE_AVX512_MIN_BYTES`] keeps the AVX2 route, so a shorter row never
 /// falls to the portable arm while any vector tier is available. The caller
-/// gates the row class — four-byte lanes only — and the prepared-form
-/// twiddle cap; this selector folds the host tier and the row width.
-/// Routing evidence is the 3.0.2 record at
+/// gates the row class — four-byte residue lanes and the eight-byte
+/// Goldilocks-lane and QM31-element rows alike — and the prepared-form
+/// twiddle cap; this selector folds the host tier and the row width. The
+/// byte floors reuse the measured four-byte stage floors of the 3.0.2
+/// record; a wide stage's own paired measurement owns the record link that
+/// revises them. Routing evidence is the 3.0.2 record at
 /// <https://github.com/nanithefkuc/fgf/blob/v3.0.2/benchmarks/v3/residue.md>.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[must_use]

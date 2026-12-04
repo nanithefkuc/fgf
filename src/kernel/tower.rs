@@ -281,6 +281,7 @@ macro_rules! wide_tower_dispatch {
                 storage: mul_add_scatter_plan, mul_add_gather_plan,
                 mul_add_matrix_plan, mul_elementwise_assign, add_assign_scalar,
                 sub_assign_scalar, is_zero, is_equal, canonicalize_assign,
+                butterfly_dit_stage, butterfly_dit_stage_with,
             );
         }
     };
@@ -1505,7 +1506,7 @@ pub mod gf16 {
 
         fallback_defaults!(
             storage: add_assign_scalar, sub_assign_scalar, is_zero, is_equal,
-            canonicalize_assign,
+            canonicalize_assign, butterfly_dit_stage, butterfly_dit_stage_with,
         );
     }
 }

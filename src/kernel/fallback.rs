@@ -1164,8 +1164,7 @@ macro_rules! fallback_defaults {
             mul_into_gather, mul_add_scatter_with, mul_add_gather_with,
             mul_into_gather_with, mul_into_gather_plan, mul_into_matrix,
             mul_into_matrix_plan, mul_add_matrix_at, mul_add_matrix_at_rows,
-            mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan,
-            butterfly_dit_stage, butterfly_dit_stage_with
+            mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan
             $(, $extra)*
         );
     };

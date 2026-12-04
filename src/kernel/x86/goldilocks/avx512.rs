@@ -359,3 +359,99 @@ pub fn sub_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], val
         sub_assign_scalar_avx2(token.v3(), dst_tail, value);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Radix-2 DIT butterfly stage
+// ---------------------------------------------------------------------------
+
+/// Whole-block butterfly geometry: a positive whole-lane row width, a
+/// nonempty twiddle table, and a whole number of `2 * half`-row blocks.
+fn check_stage_geometry(name: &str, rows_len: usize, row_width: usize, half: usize) {
+    assert!(
+        row_width > 0 && row_width.is_multiple_of(8),
+        "{name}: row_width is {row_width}, not a positive whole eight-byte lane width"
+    );
+    assert!(half > 0, "{name}: twiddles is empty");
+    let block = half
+        .checked_mul(row_width)
+        .and_then(|bytes| bytes.checked_mul(2))
+        .unwrap_or_else(|| panic!("{name}: the block byte length overflows usize"));
+    assert!(
+        rows_len.is_multiple_of(block),
+        "{name}: rows of {rows_len} bytes is not a whole number of {block}-byte blocks"
+    );
+}
+
+/// The portable tail of one butterfly row pair: decode both raw lanes, take
+/// the high lane's twiddle product, then add and subtract in the field.
+fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
+    for (l, h) in low.chunks_exact_mut(8).zip(high.chunks_exact_mut(8)) {
+        let u = Elem::<Goldilocks>::from_raw(u64::from_le_bytes(
+            l.try_into().expect("whole eight-byte lane"),
+        ));
+        let v = Elem::<Goldilocks>::from_raw(u64::from_le_bytes(
+            h.try_into().expect("whole eight-byte lane"),
+        ));
+        let w = v * tw;
+        l.copy_from_slice(&(u + w).to_raw().to_le_bytes());
+        h.copy_from_slice(&(u - w).to_raw().to_le_bytes());
+    }
+}
+
+/// One radix-2 DIT butterfly stage over Goldilocks lanes, AVX-512.
+///
+/// `rows` holds whole blocks of `2 * twiddles.len()` contiguous
+/// `row_len`-byte rows: `twiddles.len()` low rows followed by
+/// `twiddles.len()` high rows. For every block and every `j`, the low row
+/// `j` becomes `low[j] + twiddles[j] * high[j]` and the high row `j`
+/// becomes `low[j] - twiddles[j] * high[j]`, all modulo `p`. Eight lanes
+/// per vector share the fused single-pass body: each vector loads its low
+/// and high lanes once, the raw low lane canonicalizes through the
+/// one-subtraction range proof, the raw high lane joins the product without
+/// normalizing, and the canonical add and subtract complete both outputs.
+/// Every raw lane bit pattern is legal, and every stored lane is canonical
+/// — zero and unit twiddles included. The sub-lane remainder of each row
+/// pair runs the portable tail.
+///
+/// # Panics
+///
+/// Panics if `row_len` is zero or holds a partial eight-byte lane, if
+/// `twiddles` is empty, or if `rows.len()` is not a whole number of
+/// `2 * twiddles.len() * row_len`-byte blocks.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn butterfly_dit_stage_avx512(
+    _token: archmage::X64V4Token,
+    rows: &mut [u8],
+    row_len: usize,
+    twiddles: &[Elem<Goldilocks>],
+) {
+    check_stage_geometry(
+        "goldilocks::avx512::butterfly_dit_stage_avx512",
+        rows.len(),
+        row_len,
+        twiddles.len(),
+    );
+    let c = consts();
+    let half_bytes = twiddles.len() * row_len;
+    for block in rows.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), &tw) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            let cvec = _mm512_set1_epi64(tw.to_raw().cast_signed());
+            let (low_lanes, low_tail) = low.as_chunks_mut::<64>();
+            let (high_lanes, high_tail) = high.as_chunks_mut::<64>();
+            for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
+                let u = canon(_mm512_loadu_si512(&*dl), c);
+                // The raw high lane joins the product without normalizing.
+                let w = mulmod(cvec, _mm512_loadu_si512(&*dh), c);
+                _mm512_storeu_si512(dl, addmod(u, w, c));
+                _mm512_storeu_si512(dh, submod(u, w, c));
+            }
+            tail_butterfly(low_tail, high_tail, tw);
+        }
+    }
+}

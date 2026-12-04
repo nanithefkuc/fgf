@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Run `ops::butterfly_dit_stage[_with]` over Goldilocks and QuadMersenne31
+  rows through fused single-pass AVX2 and AVX-512 butterfly stage kernels at
+  the vector row widths, shorter rows and other targets keeping the portable
+  stage body. Outputs are unchanged on every backend.
+
 ## [4.3.0] - 2026-12-04
 
 ### Added

@@ -467,3 +467,103 @@ pub fn sub_assign_scalar_avx2(
     }
     prime::sub_assign_scalar::<QuadMersenne31>(dst_tail, value);
 }
+
+// ---------------------------------------------------------------------------
+// Radix-2 DIT butterfly stage
+// ---------------------------------------------------------------------------
+
+/// Whole-block butterfly geometry: a positive whole-element row width, a
+/// nonempty twiddle table, and a whole number of `2 * half`-row blocks.
+fn check_stage_geometry(name: &str, rows_len: usize, row_width: usize, half: usize) {
+    assert!(
+        row_width > 0 && row_width.is_multiple_of(8),
+        "{name}: row_width is {row_width}, not a positive whole eight-byte element width"
+    );
+    assert!(half > 0, "{name}: twiddles is empty");
+    let block = half
+        .checked_mul(row_width)
+        .and_then(|bytes| bytes.checked_mul(2))
+        .unwrap_or_else(|| panic!("{name}: the block byte length overflows usize"));
+    assert!(
+        rows_len.is_multiple_of(block),
+        "{name}: rows of {rows_len} bytes is not a whole number of {block}-byte blocks"
+    );
+}
+
+/// The portable tail of one butterfly row pair: decode both raw elements,
+/// take the high element's twiddle product, then add and subtract.
+fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<QuadMersenne31>) {
+    for (l, h) in low.chunks_exact_mut(8).zip(high.chunks_exact_mut(8)) {
+        let u = Elem::<QuadMersenne31>::from_bytes(l.try_into().expect("whole eight-byte element"));
+        let v = Elem::<QuadMersenne31>::from_bytes(h.try_into().expect("whole eight-byte element"));
+        let w = v * tw;
+        l.copy_from_slice(&(u + w).to_bytes());
+        h.copy_from_slice(&(u - w).to_bytes());
+    }
+}
+
+/// One radix-2 DIT butterfly stage over QM31 elements, AVX2.
+///
+/// `rows` holds whole blocks of `2 * half` contiguous `row_len`-byte rows:
+/// `half` low rows followed by `half` high rows. For every block and every
+/// `j`, the low row `j` becomes `low[j] + twiddles[j] * high[j]` and the
+/// high row `j` becomes `low[j] - twiddles[j] * high[j]`, all in the field.
+/// The twiddles enter through `twiddle` as canonical `(re, im)` limbs, so a
+/// structurally matched component row reads its raw words in place. Every
+/// row pair runs one fused single-pass body: each vector loads its low and
+/// high elements once, both canonicalize through the min chain, the
+/// canonical high element joins the deferred complex product, and the
+/// min-chain add and the borrow-aware subtract complete both outputs. Every
+/// raw element bit pattern is legal, and every stored limb is canonical —
+/// zero and unit twiddles included.
+///
+/// # Panics
+///
+/// Panics if `row_len` is zero or holds a partial eight-byte element, if
+/// `half` is zero, or if `rows.len()` is not a whole number of
+/// `2 * half * row_len`-byte blocks.
+#[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn butterfly_dit_stage_avx2(
+    _token: archmage::X64V3Token,
+    rows: &mut [u8],
+    row_len: usize,
+    half: usize,
+    twiddle: impl Fn(usize) -> [u32; 2],
+) {
+    check_stage_geometry(
+        "quad_mersenne31::avx2::butterfly_dit_stage_avx2",
+        rows.len(),
+        row_len,
+        half,
+    );
+    let p = _mm256_set1_epi32(P);
+    let half_bytes = half * row_len;
+    for block in rows.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for (j, (low, high)) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .enumerate()
+        {
+            let [cr, ci] = twiddle(j);
+            let (cr_v, ci_mixed) = coeff_vectors(cr, ci);
+            let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
+            let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
+            for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
+                let u = min_chain_avx2(_mm256_loadu_si256(&*dl), p);
+                let v = min_chain_avx2(_mm256_loadu_si256(&*dh), p);
+                let w = cmul(v, cr_v, ci_mixed, p);
+                // Canonical limbs sum to at most `2p - 2` per lane, so one
+                // subtract-and-min completes the reduction.
+                let sum = _mm256_add_epi32(u, w);
+                _mm256_storeu_si256(dl, _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p)));
+                // The unsigned min of the wrapping difference and its `+p`
+                // fixup is already canonical for canonical limbs.
+                let diff = _mm256_sub_epi32(u, w);
+                _mm256_storeu_si256(dh, _mm256_min_epu32(diff, _mm256_add_epi32(diff, p)));
+            }
+            tail_butterfly(low_tail, high_tail, Elem { raw: [cr, ci] });
+        }
+    }
+}
