@@ -19,4 +19,4 @@ use crate::field::mersenne31::Mersenne31;
 // site.
 use crate::field::Elem;
 
-prime_dispatch!(Mersenne31, mersenne31, u32);
+prime_dispatch!(Mersenne31, mersenne31, u32, fallback);

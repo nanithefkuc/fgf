@@ -6979,7 +6979,7 @@ fn butterfly_dit_stage_matches_scalar_oracle() {
     const BLOCKS: usize = 2;
     fn run<F: FieldBuffer>(label: &str, raw_words: Option<Vec<u64>>) {
         let elem_bytes = F::BYTES;
-        for &row_elems in &[1usize, 2, 3, 8, 16] {
+        for &row_elems in &[1usize, 2, 3, 4, 5, 8, 9, 16, 17] {
             let row_len = row_elems * elem_bytes;
             for &half in &[1usize, 2, 4] {
                 let twiddles = butterfly_twiddles::<F>(half);
@@ -7094,6 +7094,7 @@ fn butterfly_dit_stage_with_matches_unprepared() {
     }
     run::<FiniteField<2, 8, Polynomial<AES>>>(64, 2);
     run::<FiniteField<1_000_000_007, 1>>(64, 4);
+    run::<Goldilocks>(64, 2);
     run::<QuadMersenne31>(64, 2);
     run::<FiniteField<2, 16, Extension<fgf::binary::Rijndael16, 2>>>(64, 2);
 }
