@@ -7,7 +7,7 @@
 
 // Toolchain-drift lint (not in the MSRV); see `src/lib.rs`.
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
-use fgf::binary::{AES, RS};
+use fgf::binary::{AES, BinaryField, RS};
 use fgf::binary::{Cantor, Normal, Polynomial};
 use fgf::extension::{Components, Extension, ExtensionSpec, Packed, QuadMersenne31, Relation};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
@@ -6148,4 +6148,233 @@ fn flat_rows_report_scalar_and_accept_empty_rows() {
     ops::canonicalize_assign::<Flat24>(&mut []);
     ops::mul_add::<Flat64>(&mut [], Elem::<Flat64>::ONE, &[]);
     ops::mul_into::<Flat12>(&mut [], Elem::<Flat12>::ZERO, &[]);
+}
+
+// ---------------------------------------------------------------------------
+// additive butterflies
+// ---------------------------------------------------------------------------
+
+/// Independent per-lane forward butterfly: `low ← u + c·v`, `high ← v + low`.
+fn oracle_butterfly_forward<F: FieldBuffer>(low: &mut [u8], high: &mut [u8], coeff: Elem<F>) {
+    for (l, h) in low
+        .chunks_exact_mut(F::BYTES)
+        .zip(high.chunks_exact_mut(F::BYTES))
+    {
+        let (u, v) = (F::decode(l), F::decode(h));
+        let crossed = u.add(v.mul(coeff));
+        F::encode(l, crossed);
+        F::encode(h, v.add(crossed));
+    }
+}
+
+/// Independent per-lane inverse butterfly: `high ← v + u`, `low ← u + c·high`.
+fn oracle_butterfly_inverse<F: FieldBuffer>(low: &mut [u8], high: &mut [u8], coeff: Elem<F>) {
+    for (l, h) in low
+        .chunks_exact_mut(F::BYTES)
+        .zip(high.chunks_exact_mut(F::BYTES))
+    {
+        let (u, v) = (F::decode(l), F::decode(h));
+        let crossed = v.add(u);
+        F::encode(h, crossed);
+        F::encode(l, u.add(crossed.mul(coeff)));
+    }
+}
+
+/// Canonical packed lanes of `F`: deterministic indices below the order,
+/// encoded through the field's own representation. Sub-byte flat rows keep
+/// their padding bits zero, the form the kernels require.
+fn canonical_butterfly_lanes<F: FieldBuffer>(lanes: usize, seed: u64) -> Vec<u8> {
+    let mut out = vec![0u8; lanes * F::BYTES];
+    let mut state = u128::from(seed);
+    for lane in out.chunks_exact_mut(F::BYTES) {
+        let value =
+            <Elem<F> as FieldElem>::from_index(state % F::ORDER).expect("index below the order");
+        F::encode(lane, value);
+        state = state.wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(1);
+    }
+    out
+}
+
+/// Differential butterfly sweep over one binary field: the oracles above,
+/// prepared forms matching the raw coefficient, the zero and unit
+/// coefficients, and both directional round trips, at every length in
+/// [`LENGTHS`] the field's lanes divide.
+fn butterfly_differential_for<F: BinaryField + FieldBuffer>(tag: &str) {
+    let coeffs = [
+        <Elem<F> as FieldElem>::ZERO,
+        <Elem<F> as FieldElem>::ONE,
+        <Elem<F> as FieldElem>::from_index(F::ORDER / 2).expect("half the order is a valid index"),
+    ];
+    for len in LENGTHS {
+        if !len.is_multiple_of(F::BYTES) {
+            continue;
+        }
+        let lanes = len / F::BYTES;
+        let low = canonical_butterfly_lanes::<F>(lanes, 0x71);
+        let high = canonical_butterfly_lanes::<F>(lanes, 0x72);
+        for coeff in coeffs {
+            let prepared = ops::Coeff::<F>::new(coeff);
+
+            let mut forward = (low.clone(), high.clone());
+            ops::butterfly_additive_forward_assign::<F>(&mut forward.0, &mut forward.1, coeff);
+            let mut want = (low.clone(), high.clone());
+            oracle_butterfly_forward::<F>(&mut want.0, &mut want.1, coeff);
+            assert_eq!(
+                forward, want,
+                "{tag}: forward lanes len {len} coeff {coeff:?}"
+            );
+
+            let mut forward_prepared = (low.clone(), high.clone());
+            ops::butterfly_additive_forward_assign_with::<F>(
+                &mut forward_prepared.0,
+                &mut forward_prepared.1,
+                &prepared,
+            );
+            assert_eq!(
+                forward_prepared, forward,
+                "{tag}: prepared forward len {len}"
+            );
+
+            ops::butterfly_additive_inverse_assign::<F>(&mut forward.0, &mut forward.1, coeff);
+            assert_eq!(
+                forward.0, low,
+                "{tag}: forward-inverse round trip len {len}"
+            );
+            assert_eq!(
+                forward.1, high,
+                "{tag}: forward-inverse round trip len {len}"
+            );
+
+            let mut inverse = (low.clone(), high.clone());
+            ops::butterfly_additive_inverse_assign::<F>(&mut inverse.0, &mut inverse.1, coeff);
+            let mut want = (low.clone(), high.clone());
+            oracle_butterfly_inverse::<F>(&mut want.0, &mut want.1, coeff);
+            assert_eq!(
+                inverse, want,
+                "{tag}: inverse lanes len {len} coeff {coeff:?}"
+            );
+
+            let mut inverse_prepared = (low.clone(), high.clone());
+            ops::butterfly_additive_inverse_assign_with::<F>(
+                &mut inverse_prepared.0,
+                &mut inverse_prepared.1,
+                &prepared,
+            );
+            assert_eq!(
+                inverse_prepared, inverse,
+                "{tag}: prepared inverse len {len}"
+            );
+
+            ops::butterfly_additive_forward_assign::<F>(&mut inverse.0, &mut inverse.1, coeff);
+            assert_eq!(
+                inverse.0, low,
+                "{tag}: inverse-forward round trip len {len}"
+            );
+            assert_eq!(
+                inverse.1, high,
+                "{tag}: inverse-forward round trip len {len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn butterfly_matches_the_oracle_on_every_binary_family() {
+    butterfly_differential_for::<FiniteField<2, 8, Polynomial<AES>>>("gf2p8-aes");
+    butterfly_differential_for::<FiniteField<2, 8, Polynomial<RS>>>("gf2p8-rs");
+    butterfly_differential_for::<Gf16>("gf2p16-rijndael");
+    butterfly_differential_for::<Gf32>("gf2p32-rijndael");
+    butterfly_differential_for::<Gf64>("gf2p64-rijndael");
+    butterfly_differential_for::<FanPaar8Field>("gf2p8-fanpaar");
+    butterfly_differential_for::<FanPaar16Field>("gf2p16-fanpaar");
+    butterfly_differential_for::<Flat2>("flat2");
+    butterfly_differential_for::<Flat16>("flat16");
+    butterfly_differential_for::<FiniteField<2, 2, Normal<0x7, 2>>>("normal2");
+    butterfly_differential_for::<FiniteField<2, 4, Cantor<0x13, 8>>>("cantor4");
+    butterfly_differential_for::<Custom8Row>("custom-gf8-extension");
+    butterfly_differential_for::<Custom32Row>("custom-gf32-extension");
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_forward_assign: low")]
+fn butterfly_forward_rejects_mismatched_lanes() {
+    let mut low = [0u8; 8];
+    let mut high = [0u8; 9];
+    ops::butterfly_additive_forward_assign::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut low,
+        &mut high,
+        <Elem<FiniteField<2, 8, Polynomial<AES>>> as FieldElem>::ZERO,
+    );
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_inverse_assign: low")]
+fn butterfly_inverse_rejects_a_partial_trailing_element() {
+    let mut low = [0u8; 1];
+    let mut high = [0u8; 1];
+    ops::butterfly_additive_inverse_assign::<Gf16>(
+        &mut low,
+        &mut high,
+        <Elem<Gf16> as FieldElem>::ZERO,
+    );
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_forward_assign_with: low")]
+fn butterfly_prepared_rejects_mismatched_lanes() {
+    let mut low = [0u8; 4];
+    let mut high = [0u8; 8];
+    let prepared = ops::Coeff::<Gf16>::new(<Elem<Gf16> as FieldElem>::ZERO);
+    ops::butterfly_additive_forward_assign_with::<Gf16>(&mut low, &mut high, &prepared);
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_inverse_assign_with: low")]
+fn butterfly_prepared_rejects_a_partial_trailing_element() {
+    let mut low = [0u8; 1];
+    let mut high = [0u8; 1];
+    let prepared = ops::Coeff::<Gf16>::new(<Elem<Gf16> as FieldElem>::ZERO);
+    ops::butterfly_additive_inverse_assign_with::<Gf16>(&mut low, &mut high, &prepared);
+}
+
+#[test]
+fn butterfly_writes_canonical_lanes_over_the_padded_flat_field() {
+    // GF(4)/0x7 stores one element in a byte with six padding bits. A
+    // padded input lane must not leak its padding into either output
+    // lane, on any entry: with `c = 0`, `low = [0x81]` (element 1 with
+    // padding) and `high = [0x02]` (element 2), the forward step is
+    // `(1, 2 ^ 1) = ([0x01], [0x03])`.
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    ops::butterfly_additive_forward_assign::<Flat2>(
+        &mut low,
+        &mut high,
+        <Elem<Flat2> as FieldElem>::ZERO,
+    );
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    let prepared = ops::Coeff::<Flat2>::new(<Elem<Flat2> as FieldElem>::ZERO);
+    ops::butterfly_additive_forward_assign_with::<Flat2>(&mut low, &mut high, &prepared);
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+
+    // The inverse step crosses first: `high ← 2 ^ 1`, `low ← 1`.
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    ops::butterfly_additive_inverse_assign::<Flat2>(
+        &mut low,
+        &mut high,
+        <Elem<Flat2> as FieldElem>::ZERO,
+    );
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    ops::butterfly_additive_inverse_assign_with::<Flat2>(&mut low, &mut high, &prepared);
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
 }

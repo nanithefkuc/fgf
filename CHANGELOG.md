@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Add characteristic-two radix-2 additive butterflies to `ops`:
+  `butterfly_additive_forward_assign[_with]` and
+  `butterfly_additive_inverse_assign[_with]` rewrite two byte lanes in
+  place around one coefficient, writing canonical lanes on every layout.
+  [#181](https://github.com/nanithefkuc/fgf/issues/181).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed
