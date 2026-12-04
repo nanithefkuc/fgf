@@ -96,8 +96,7 @@ pub mod bits;
 
 pub use butterfly::{
     butterfly_additive_forward_assign, butterfly_additive_forward_assign_with,
-    butterfly_additive_inverse_assign, butterfly_additive_inverse_assign_with,
-    butterfly_dit_stage,
+    butterfly_additive_inverse_assign, butterfly_additive_inverse_assign_with, butterfly_dit_stage,
 };
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;

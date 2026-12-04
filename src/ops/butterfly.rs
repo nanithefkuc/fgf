@@ -1,6 +1,9 @@
-//! Additive radix-2 butterflies over characteristic-two fields.
+//! Butterfly steps over paired rows: additive characteristic-two
+//! butterflies and multiplicative radix-2 DIT stages over any
+//! [`FieldBuffer`](crate::FieldBuffer).
 //!
-//! One butterfly step rewrites two lanes `(u, v)` held in `(low, high)`
+//! The additive butterflies work over characteristic-two fields. One
+//! butterfly step rewrites two lanes `(u, v)` held in `(low, high)`
 //! around one coefficient. The forward direction mixes the coefficient
 //! product of the high lane into the low lane and then crosses the low
 //! result into the high lane; the inverse direction undoes the same
@@ -12,12 +15,22 @@
 //! input, so a noncanonical input lane never leaks its padding bits
 //! into the result.
 //!
-//! Every entry composes the single-row operations — the same
+//! The additive entries compose the single-row operations — the same
 //! [`mul_add`](super::mul_add) a caller writes by hand, with its zero
 //! and unit coefficient shortcuts, and the crossing
 //! [`add_assign`](super::add_assign) — so each step runs the host
 //! backend's vector kernels with no allocation and no scratch beyond
 //! what a single-row operation already uses.
+//!
+//! The multiplicative DIT stages dispatch differently: where the host
+//! backend offers a fused stage kernel for the field family, a stage
+//! call goes directly to it rather than composing single-row
+//! operations. One stage call replaces the separate multiply, add, and
+//! subtract over the same rows: each `(low, high, twiddle)` triple
+//! becomes `low' = low + twiddle * high` and
+//! `high' = low - twiddle * high` in one pass, the shape a
+//! multiplicative radix-2 NTT walks once per stage, so the row geometry
+//! is stated as blocks instead of separate buffers.
 //!
 //! # Examples
 //!
@@ -62,16 +75,6 @@
 //! assert_eq!(low[0], 0x53);
 //! assert_eq!(high[0], 0xCA);
 //! ```
-//!
-//! # Discrete stages
-//!
-//!
-//! One stage call replaces the separate multiply, add, and subtract over
-//! the same rows: each `(low, high, twiddle)` triple becomes
-//! `low' = low + twiddle * high` and
-//! `high' = low - twiddle * high` in one pass. This is the shape a
-//! multiplicative radix-2 NTT walks once per stage, so the row geometry is
-//! stated as blocks instead of separate buffers.
 
 use crate::field::binary::BinaryField;
 use crate::field::dispatch::RawDispatch;
