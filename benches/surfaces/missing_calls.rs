@@ -42,6 +42,11 @@ const API_COEFFMATRIX_OUTPUT_COUNT: &[&str] = &["fgf::ops::CoeffMatrix::output_c
 const API_COEFFMATRIX_IS_EMPTY: &[&str] = &["fgf::ops::CoeffMatrix::is_empty"];
 const API_COEFFMATRIX_TO_SOURCE_MAJOR: &[&str] = &["fgf::ops::CoeffMatrix::to_source_major"];
 const API_MATRIX_INTO_ONE_SHOT: &[&str] = &["fgf::ops::mul_into_matrix"];
+const API_BATCH_INVERT_ASSIGN: &[&str] = &["fgf::ops::batch_invert_assign_scratch"];
+const API_BATCH_INVERT_INTO: &[&str] = &["fgf::ops::batch_invert_into_scratch"];
+
+/// Elements in flight for one batch-inversion steady case.
+const BATCH_LEN: usize = 32;
 
 fn row_bytes<F: FieldBuffer>() -> usize {
     ROW_TARGET - ROW_TARGET % F::BYTES
@@ -333,6 +338,92 @@ fn run_coeffmatrix_to_source_major(case: &Case, ctx: &CaseCtx) {
     });
 }
 
+/// Deterministic batch entries with every fifth entry zero, so the zero
+/// shortcut and the shared inversion both run in the timed body.
+fn batch_case_values<F: Field>(case: &str) -> Vec<Elem<F>> {
+    let mut seed = seed_for(case);
+    let mut values = fixture::elements::<F>(BATCH_LEN, &mut seed);
+    for (index, value) in values.iter_mut().enumerate() {
+        if index % 5 == 4 {
+            *value = <Elem<F> as FieldElem>::ZERO;
+        }
+    }
+    values
+}
+
+fn run_batch_invert_assign<F: Field>(case: &Case, ctx: &CaseCtx) {
+    let values = batch_case_values::<F>(&case.case);
+    let mut scratch = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
+    {
+        let mut got = values.clone();
+        ops::batch_invert_assign_scratch::<F>(&mut got, &mut scratch);
+        for (index, value) in values.iter().enumerate() {
+            assert_eq!(
+                got[index],
+                <Elem<F> as FieldElem>::inv(*value),
+                "{}: entry {index}",
+                case.case
+            );
+        }
+    }
+    let mut got = values;
+    let backend = scalar_backend();
+    registry::time(case, ctx, &backend, || {
+        ops::batch_invert_assign_scratch::<F>(black_box(&mut got), black_box(&mut scratch));
+        fixture::observe(got.len());
+    });
+}
+
+fn run_batch_invert_into<F: Field>(case: &Case, ctx: &CaseCtx) {
+    let src = batch_case_values::<F>(&case.case);
+    let mut scratch = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
+    {
+        let mut got = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
+        ops::batch_invert_into_scratch::<F>(&mut got, &src, &mut scratch);
+        for (index, value) in src.iter().enumerate() {
+            assert_eq!(
+                got[index],
+                <Elem<F> as FieldElem>::inv(*value),
+                "{}: entry {index}",
+                case.case
+            );
+        }
+    }
+    let mut dst = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
+    let backend = scalar_backend();
+    registry::time(case, ctx, &backend, || {
+        ops::batch_invert_into_scratch::<F>(
+            black_box(&mut dst),
+            black_box(&src),
+            black_box(&mut scratch),
+        );
+        fixture::observe(dst.len());
+    });
+}
+
+/// One registered steady case over the panel's batch-inversion field.
+fn add_batch_case(
+    op: &'static str,
+    api: &'static [&'static str],
+    operation: &'static str,
+    run: fn(&Case, &CaseCtx),
+) {
+    registry::add(Case {
+        case: format!("scalar/batch-{op}/gf2p16-rijndael"),
+        api,
+        field: "gf2p16-rijndael".to_string(),
+        operation: operation.to_string(),
+        scope: Scope::Steady,
+        bytes: 0,
+        lanes: BATCH_LEN,
+        sources: 1,
+        destinations: 1,
+        control: false,
+        phase: None,
+        run,
+    });
+}
+
 fn register_matrix_into_one_shot<F>(label: &'static str)
 where
     F: FieldBuffer,
@@ -465,6 +556,19 @@ pub fn register() {
         API_COEFFMATRIX_TO_SOURCE_MAJOR,
         SOURCES * OUTPUTS,
         run_coeffmatrix_to_source_major,
+    );
+
+    add_batch_case(
+        "invert-assign",
+        API_BATCH_INVERT_ASSIGN,
+        "batch inversion in place",
+        run_batch_invert_assign::<Gf2p16Rijndael>,
+    );
+    add_batch_case(
+        "invert-into",
+        API_BATCH_INVERT_INTO,
+        "batch inversion overwrite",
+        run_batch_invert_into::<Gf2p16Rijndael>,
     );
 
     macro_rules! bulk {

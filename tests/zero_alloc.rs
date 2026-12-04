@@ -1,11 +1,11 @@
 #![cfg(feature = "std")]
 
 use fgf::binary::{AES, RS};
-use fgf::binary::{Normal, Polynomial};
+use fgf::binary::{FanPaar2, Normal, Polynomial};
 use fgf::extension::{Components, Extension, ExtensionSpec, Packed, QuadMersenne31, Relation};
 use fgf::maps::{Embedding, Isomorphism};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
-use fgf::{Elem, FieldBuffer, FieldElem, FiniteField, ops};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, ops};
 
 #[path = "common/zero_alloc.rs"]
 mod common;
@@ -1098,4 +1098,47 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
         ops::canonicalize_assign::<F13>(&mut dirty);
     });
     assert_eq!(allocations, 0, "flat polynomial rows allocated");
+}
+
+/// Montgomery batch inversion over `Elem` slices is a core scalar path: both
+/// public forms over a prime field, a binary tower, and a padded packed row
+/// allocate nothing in their steady state.
+#[test]
+fn batch_invert_scratch_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    type FanPaar2Tower = FiniteField<2, 2, Extension<FanPaar2, 2>>;
+
+    fn check<F: Field>(tag: &str) {
+        let mut values: Vec<Elem<F>> = (0..9usize)
+            .map(|index| {
+                if index % 3 == 2 {
+                    Elem::<F>::ZERO
+                } else {
+                    let span = F::ORDER - 1;
+                    let lane = (index as u128 * 7 % span) + 1;
+                    Elem::<F>::from_index(lane).expect("index below the order")
+                }
+            })
+            .collect();
+
+        // Warm the calls once so first-touch and lazy state land before
+        // counting; the steady-state work is pure scalar.
+        let mut scratch: Vec<Elem<F>> = vec![Elem::<F>::ZERO; values.len() + 3];
+        let mut dst: Vec<Elem<F>> = vec![Elem::<F>::ZERO; values.len()];
+        ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+        ops::batch_invert_into_scratch(&mut dst, &values, &mut scratch);
+
+        let allocations = count_allocations(|| {
+            ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+            ops::batch_invert_into_scratch(&mut dst, &values, &mut scratch);
+        });
+        assert_eq!(allocations, 0, "{tag}: batch inversion allocated");
+    }
+
+    check::<Goldilocks>("goldilocks");
+    check::<Aes8>("aes8");
+    check::<FanPaar2Tower>("fanpaar2");
 }
