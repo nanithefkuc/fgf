@@ -606,6 +606,7 @@ fn bits_steady_state_allocates_nothing() {
     let a = noise(len, 0x100);
     let b = noise(len, 0x200);
     let mut dst = noise(len, 0x300);
+    let mut byte_view = noise(bits, 0x500);
     let sources: Vec<Vec<u8>> = (0..4).map(|i| noise(len, 0x400 + i)).collect();
     let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
 
@@ -622,6 +623,8 @@ fn bits_steady_state_allocates_nothing() {
     let _ = fgf::ops::bits::is_zero(&dst, bits);
     let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
     fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
+    fgf::ops::bits::pack_bytes_into(&mut dst, &byte_view);
+    fgf::ops::bits::unpack_bytes_into(&mut byte_view, &dst);
 
     let allocations = count_allocations(|| {
         fgf::ops::bits::xor_assign(&mut dst, &a);
@@ -636,6 +639,8 @@ fn bits_steady_state_allocates_nothing() {
         let _ = fgf::ops::bits::is_zero(&dst, bits);
         let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
         fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
+        fgf::ops::bits::pack_bytes_into(&mut dst, &byte_view);
+        fgf::ops::bits::unpack_bytes_into(&mut byte_view, &dst);
     });
     assert_eq!(allocations, 0, "bits steady-state op allocated");
 }

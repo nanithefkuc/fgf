@@ -651,6 +651,119 @@ fn xor_gather_accepts_a_full_u64_selector() {
 }
 
 // ---------------------------------------------------------------------------
+// Byte conversion (pack_bytes_into / unpack_bytes_into)
+// ---------------------------------------------------------------------------
+
+/// Byte `i` packs to element `i`: one when nonzero, zero when zero.
+fn pack_oracle(src: &[u8]) -> Vec<u8> {
+    let mut packed = vec![0u8; src.len().div_ceil(8)];
+    for (i, &byte) in src.iter().enumerate() {
+        if byte != 0 {
+            packed[i / 8] |= 1 << (i % 8);
+        }
+    }
+    packed
+}
+
+#[test]
+fn pack_matches_per_bit_oracle() {
+    for &bits in BIT_LENGTHS {
+        let src = noise(bits, 0xb00);
+        // Dirty destination with nonzero sentinel bytes: pack must overwrite
+        // every written byte and leave the surplus sentinel intact.
+        let surplus = 2;
+        let mut dst = vec![0xA5u8; bits.div_ceil(8) + surplus];
+
+        bits::pack_bytes_into(&mut dst, &src);
+
+        assert_eq!(
+            dst[..bits.div_ceil(8)],
+            pack_oracle(&src)[..],
+            "bits {bits}"
+        );
+        assert_eq!(
+            dst[bits.div_ceil(8)..],
+            vec![0xA5u8; surplus],
+            "surplus bytes {bits}"
+        );
+        // The padding invariant holds over the written region; surplus
+        // bytes are untouched and keep their sentinel.
+        assert_padding_zero(&dst[..bits.div_ceil(8)], bits);
+    }
+}
+
+#[test]
+fn pack_maps_every_nonzero_byte_to_one() {
+    let mut dst = [0xFF; 1];
+    bits::pack_bytes_into(&mut dst, &[0x02, 0x80, 0xFF, 0x00, 1]);
+    assert_eq!(dst, [0b1_0111]);
+}
+
+#[test]
+fn pack_clears_padding_bits_of_a_dirty_tail_byte() {
+    let mut dst = [0xFF; 1];
+    bits::pack_bytes_into(&mut dst, &[0, 5]);
+    assert_eq!(dst, [0b10]);
+}
+
+#[test]
+fn pack_with_empty_src_is_a_noop() {
+    let mut dst = [0x5A; 3];
+    bits::pack_bytes_into(&mut dst, &[]);
+    assert_eq!(dst, [0x5A; 3]);
+}
+
+#[test]
+fn unpack_matches_per_bit_oracle() {
+    for &bits in BIT_LENGTHS {
+        let src = noise(bits.div_ceil(8), 0xb02); // padding deliberately dirty
+        let mut dst = noise(bits, 0xb03);
+
+        bits::unpack_bytes_into(&mut dst, &src);
+
+        let expected: Vec<u8> = (0..bits).map(|i| u8::from(bit(&src, i))).collect();
+        assert_eq!(dst, expected, "bits {bits}");
+    }
+}
+
+#[test]
+fn unpack_ignores_dirty_padding_and_surplus_bytes() {
+    let mut dst = [7; 5];
+    // Bits 0 and 3 live; bit 5 padding is set and byte 1 is garbage.
+    bits::unpack_bytes_into(&mut dst, &[0b10_1001, 0xFF, 0xFF]);
+    assert_eq!(dst, [1, 0, 0, 1, 0]);
+}
+
+#[test]
+fn unpack_with_empty_dst_is_a_noop() {
+    let mut dst: [u8; 0] = [];
+    bits::unpack_bytes_into(&mut dst, &[0xFF]);
+}
+
+#[test]
+fn pack_and_unpack_round_trip_both_ways() {
+    for &bits in BIT_LENGTHS {
+        // Byte view -> packed view -> byte view: values become 0 or 1.
+        let src = noise(bits, 0xb04);
+        let mut packed = vec![0u8; bits.div_ceil(8)];
+        bits::pack_bytes_into(&mut packed, &src);
+        let mut bytes = vec![0xFF; bits];
+        bits::unpack_bytes_into(&mut bytes, &packed);
+        let canonical: Vec<u8> = src.iter().map(|&byte| u8::from(byte != 0)).collect();
+        assert_eq!(bytes, canonical, "byte round trip {bits}");
+
+        // Packed view -> byte view -> packed view: exact recovery, since the
+        // fixture keeps the padding invariant.
+        let live = live(bits, 0xb05, false);
+        let mut bytes = vec![0u8; bits];
+        bits::unpack_bytes_into(&mut bytes, &live);
+        let mut repacked = vec![0u8; bits.div_ceil(8)];
+        bits::pack_bytes_into(&mut repacked, &bytes);
+        assert_eq!(repacked, live, "packed round trip {bits}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Geometry panics
 // ---------------------------------------------------------------------------
 
@@ -919,5 +1032,41 @@ fn xor_gather_rejects_short_dst() {
     let mut dst = live(16, 0x1e19, false);
     rejects_unchanged(&mut dst, "bits::xor_gather:", |got| {
         bits::xor_gather(got, 17, 1, &srcs);
+    });
+}
+
+/// Asserts `body` panics with the operation's message fragment and leaves
+/// the nonzero sentinel bytes untouched, proving the rejection preceded
+/// every write.
+fn rejects_without_writing(sentinel: &[u8], fragment: &str, body: impl FnOnce(&mut [u8])) {
+    let mut got = sentinel.to_vec();
+    let outcome = catch_unwind(AssertUnwindSafe(|| body(&mut got)));
+    let err = outcome.expect_err("a short operand must panic");
+    let message = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains(fragment),
+        "panic message {message:?} lacks the {fragment:?} fragment"
+    );
+    assert_eq!(
+        got, sentinel,
+        "a rejected call must not write any destination byte"
+    );
+}
+
+#[test]
+fn pack_rejects_short_dst_without_writing() {
+    rejects_without_writing(&[0xA5u8; 1], "bits::pack_bytes_into:", |dst| {
+        bits::pack_bytes_into(dst, &[0u8; 9]);
+    });
+}
+
+#[test]
+fn unpack_rejects_short_src_without_writing() {
+    rejects_without_writing(&[0xA5u8; 9], "bits::unpack_bytes_into:", |dst| {
+        bits::unpack_bytes_into(dst, &[0u8; 1]);
     });
 }

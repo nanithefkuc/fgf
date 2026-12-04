@@ -1127,10 +1127,10 @@ pub fn fgf::ops::bits::and_into(&mut [u8], &[u8], &[u8])
 pub fn fgf::ops::bits::andnot_assign(&mut [u8], &[u8])
 pub const fn fgf::ops::bits::bytes_for(usize) -> usize
 pub fn fgf::ops::bits::clear_range(&mut [u8], usize, usize, usize)
-pub fn fgf::ops::bits::copy_range_into(&mut [u8], usize, core::ops::range::Range<usize>, usize, usize, &[u8])
 pub fn fgf::ops::bits::dot_product(&[u8], &[u8], usize) -> fgf::Elem<fgf::FiniteField<2, 1, fgf::binary::Polynomial<3>>>
-pub fn fgf::ops::bits::is_zero(&[u8], usize) -> bool
+pub fn fgf::ops::bits::pack_bytes_into(&mut [u8], &[u8])
 pub fn fgf::ops::bits::set_range(&mut [u8], usize, usize, usize)
+pub fn fgf::ops::bits::unpack_bytes_into(&mut [u8], &[u8])
 pub fn fgf::ops::bits::weight(&[u8], usize) -> usize
 pub fn fgf::ops::bits::xor_assign(&mut [u8], &[u8])
 pub fn fgf::ops::bits::xor_gather(&mut [u8], usize, u64, &[&[u8]])
@@ -1161,8 +1161,6 @@ pub fn fgf::ops::add_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::add_assign_rows<F: fgf::FieldBuffer>(&mut [u8], usize, &[u8])
 pub fn fgf::ops::add_assign_scalar<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>)
 pub fn fgf::ops::add_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[u32], &[u8])
-pub fn fgf::ops::batch_invert_assign_scratch<F: fgf::Field>(&mut [fgf::Elem<F>], &mut [fgf::Elem<F>])
-pub fn fgf::ops::batch_invert_into_scratch<F: fgf::Field>(&mut [fgf::Elem<F>], &[fgf::Elem<F>], &mut [fgf::Elem<F>])
 pub fn fgf::ops::canonicalize_assign<F: fgf::FieldBuffer>(&mut [u8])
 pub fn fgf::ops::canonicalize_into<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::div_elementwise_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
