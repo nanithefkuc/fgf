@@ -1,7 +1,8 @@
 //! The bit-packed GF(2) surface: whole-buffer and range XOR, elementwise
-//! AND, the prepared [`XorRange`], weight, the zero test, dot product, and
-//! subset-XOR gather, at short, resident, and nonresident geometries, plus the
-//! empty-range and zero-length special routes.
+//! AND, the prepared [`XorRange`], the range copy in its equal-phase and
+//! shifted routes, weight, the zero test, dot product, and subset-XOR gather,
+//! at short, resident, and nonresident geometries, plus the empty-range and
+//! zero-length special routes.
 //!
 //! The field label of every case is `gf2-packed-bits`: elements are bits,
 //! eight per byte, LSB-first, with caller-maintained zero padding past the
@@ -35,6 +36,7 @@ const API_AND_INTO: &[&str] = &["fgf::ops::bits::and_into"];
 const API_AND_ASSIGN: &[&str] = &["fgf::ops::bits::and_assign"];
 const API_ANDNOT: &[&str] = &["fgf::ops::bits::andnot_assign"];
 const API_CLEAR_RANGE: &[&str] = &["fgf::ops::bits::clear_range"];
+const API_COPY_RANGE_INTO: &[&str] = &["fgf::ops::bits::copy_range_into"];
 const API_SET_RANGE: &[&str] = &["fgf::ops::bits::set_range"];
 const API_WEIGHT: &[&str] = &["fgf::ops::bits::weight"];
 const API_IS_ZERO: &[&str] = &["fgf::ops::bits::is_zero"];
@@ -45,6 +47,7 @@ const API_EMPTY_ROUTES: &[&str] = &[
     "fgf::ops::bits::xor_range_with",
     "fgf::ops::bits::xor_gather",
     "fgf::ops::bits::xor_assign",
+    "fgf::ops::bits::copy_range_into",
 ];
 
 const FIELD_LABEL: &str = "gf2-packed-bits";
@@ -68,6 +71,17 @@ fn xor_range_oracle(dst: &mut [u8], src: &[u8], from: usize, to: usize) {
         let byte = bit / 8;
         let mask = 1u8 << (bit % 8);
         dst[byte] ^= src[byte] & mask;
+    }
+}
+
+/// Byte-level oracle for a range copy: `len` bits from `src[src_from ..]`
+/// overwrite `dst[dst_from ..]`, and no other bit changes.
+fn copy_range_oracle(dst: &mut [u8], src: &[u8], dst_from: usize, src_from: usize, len: usize) {
+    for j in 0..len {
+        let bit = dst_from + j;
+        let mask = 1u8 << (bit % 8);
+        let value = (src[(src_from + j) / 8] >> ((src_from + j) % 8)) & 1;
+        dst[bit / 8] = (dst[bit / 8] & !mask) | (value << (bit % 8));
     }
 }
 
@@ -205,6 +219,28 @@ pub fn register() {
         1,
         Scope::Steady,
         run_set_range,
+    );
+    bits_case(
+        "copy-range-equal",
+        "resident",
+        API_COPY_RANGE_INTO,
+        RESIDENT_BITS,
+        bits::bytes_for(RESIDENT_BITS),
+        1,
+        1,
+        Scope::Steady,
+        run_copy_range_equal,
+    );
+    bits_case(
+        "copy-range-shifted",
+        "resident",
+        API_COPY_RANGE_INTO,
+        RESIDENT_BITS,
+        bits::bytes_for(RESIDENT_BITS),
+        1,
+        1,
+        Scope::Steady,
+        run_copy_range_shifted,
     );
     bits_case(
         "weight",
@@ -522,6 +558,59 @@ fn run_dot_product(case: &Case, ctx: &CaseCtx) {
     });
 }
 
+fn run_copy_range_equal(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    let (from, to) = window(bits);
+    let mut seed = seed_for(&case.case);
+    let mut dst = packed_bits(bytes, bits, fixture::lcg(&mut seed));
+    let src = packed_bits(bytes, bits, fixture::lcg(&mut seed));
+    {
+        let mut expected = dst.clone();
+        copy_range_oracle(&mut expected, &src, from, from, to - from);
+        bits::copy_range_into(&mut dst, bits, from..to, bits, from, &src);
+        assert_eq!(dst, expected, "{}: equal-phase copy oracle", case.case);
+    }
+    registry::time(case, ctx, BACKEND, || {
+        bits::copy_range_into(
+            black_box(&mut dst),
+            bits,
+            from..to,
+            bits,
+            from,
+            black_box(&src),
+        );
+        fixture::observe(dst.len());
+    });
+}
+
+fn run_copy_range_shifted(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    let (from, to) = window(bits);
+    let mut seed = seed_for(&case.case);
+    let mut dst = packed_bits(bytes, bits, fixture::lcg(&mut seed));
+    let src = packed_bits(bytes, bits, fixture::lcg(&mut seed));
+    let src_from = from + 3;
+    {
+        let mut expected = dst.clone();
+        copy_range_oracle(&mut expected, &src, from, src_from, to - from);
+        bits::copy_range_into(&mut dst, bits, from..to, bits, src_from, &src);
+        assert_eq!(dst, expected, "{}: shifted copy oracle", case.case);
+    }
+    registry::time(case, ctx, BACKEND, || {
+        bits::copy_range_into(
+            black_box(&mut dst),
+            bits,
+            from..to,
+            bits,
+            src_from,
+            black_box(&src),
+        );
+        fixture::observe(dst.len());
+    });
+}
+
 fn run_xor_gather(case: &Case, ctx: &CaseCtx) {
     let bits = case.lanes;
     let bytes = case.bytes;
@@ -563,6 +652,12 @@ fn run_empty_range(case: &Case, ctx: &CaseCtx) {
         assert_eq!(
             dst, untouched,
             "{}: prepared empty range is a no-op",
+            case.case
+        );
+        bits::copy_range_into(&mut dst, 64, 31..31, 64, 31, &src);
+        assert_eq!(
+            dst, untouched,
+            "{}: copied empty range is a no-op",
             case.case
         );
     }
