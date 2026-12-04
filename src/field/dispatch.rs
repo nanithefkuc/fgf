@@ -84,6 +84,14 @@ pub(crate) trait KernelDispatch: Field {
     /// body, for the same reason.
     fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
+    /// `dst = a - b`, out of place, elementwise field subtraction.
+    ///
+    /// The engine fallback copies `a` into `dst` and runs
+    /// [`KernelDispatch::sub_assign`] — two passes over the destination.
+    /// Backends with a fused single-pass kernel override this to write the
+    /// destination in one pass.
+    fn sub_into(_proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]);
+
     /// Pairwise row addition over two equal flat row buffers.
     ///
     /// Both buffers hold the same whole number of contiguous `row_len`-byte
@@ -399,6 +407,40 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst[i] -= value`, one field element broadcast across every lane.
     fn sub_assign_scalar(_proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared);
+
+    /// One radix-2 DIT butterfly stage over paired row groups.
+    ///
+    /// `rows` holds whole blocks of `2 * twiddles.len()` contiguous
+    /// `row_len`-byte rows: `twiddles.len()` low rows followed by
+    /// `twiddles.len()` high rows. For every block and every `j`, low row
+    /// `j` becomes `low[j] + twiddles[j] * high[j]` and high row `j`
+    /// becomes `low[j] - twiddles[j] * high[j]`, all in the field. The
+    /// engine fallback decodes each lane, computes `w = twiddles[j] *
+    /// high[j]`, and encodes `low + w` and `low - w`, so it serves every
+    /// row; vectorized four-byte residue rows run one fused single-pass
+    /// stage kernel.
+    ///
+    /// Every raw lane bit pattern [`FieldBuffer::decode`] accepts is legal
+    /// in `rows`, and every written lane is canonical — zero and unit
+    /// twiddles included, so no caller runs a canonicalization pre-pass.
+    fn butterfly_dit_stage(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<Self>],
+    ) where
+        Self: FieldBuffer;
+
+    /// [`KernelDispatch::butterfly_dit_stage`] over already-prepared
+    /// coefficients.
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
+    ) where
+        Self: FieldBuffer;
 
     /// Whether every lane decodes to zero.
     fn is_zero(_proof: RawDispatch, row: &[u8]) -> bool

@@ -6,6 +6,64 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-04
+
+### Added
+
+- Batch-invert `Elem` slices with `ops::batch_invert_assign_scratch` and
+  `ops::batch_invert_into_scratch`: Montgomery's trick over a
+  caller-provided scratch workspace, generic over `Field` alone and
+  allocation-free.
+  [#180](https://github.com/nanithefkuc/fgf/issues/180),
+  [#189](https://github.com/nanithefkuc/fgf/pull/189).
+- Detect all-zero packed bit vectors with `ops::bits::is_zero`.
+  [#186](https://github.com/nanithefkuc/fgf/issues/186),
+  [#190](https://github.com/nanithefkuc/fgf/pull/190).
+- Copy a shifted bit range into a destination range with
+  `ops::bits::copy_range_into`.
+  [#182](https://github.com/nanithefkuc/fgf/issues/182),
+  [#191](https://github.com/nanithefkuc/fgf/pull/191).
+- Convert between byte-per-element vectors and bit-packed GF(2) buffers with
+  `ops::bits::pack_bytes_into` and `ops::bits::unpack_bytes_into`.
+  [#183](https://github.com/nanithefkuc/fgf/issues/183),
+  [#193](https://github.com/nanithefkuc/fgf/pull/193).
+- Add the out-of-place row subtraction `ops::sub_into`.
+  [#185](https://github.com/nanithefkuc/fgf/issues/185),
+  [#194](https://github.com/nanithefkuc/fgf/pull/194).
+- Fold coefficient-weighted rows of one backing region into a single row
+  with `ops::mul_add_gather_offsets`, and overwrite the row with
+  `ops::mul_into_gather_offsets`.
+  [#184](https://github.com/nanithefkuc/fgf/issues/184),
+  [#195](https://github.com/nanithefkuc/fgf/pull/195).
+- Add characteristic-two radix-2 additive butterflies to `ops`:
+  `butterfly_additive_forward_assign[_with]` and
+  `butterfly_additive_inverse_assign[_with]` rewrite two byte lanes in
+  place around one coefficient, writing canonical lanes on every layout.
+  [#181](https://github.com/nanithefkuc/fgf/issues/181),
+  [#196](https://github.com/nanithefkuc/fgf/pull/196).
+- Apply one radix-2 DIT butterfly stage over paired row groups with
+  `ops::butterfly_dit_stage` and the prepared
+  `ops::butterfly_dit_stage_with`, with every output lane canonical —
+  zero and unit twiddles included.
+  [#166](https://github.com/nanithefkuc/fgf/issues/166),
+  [#197](https://github.com/nanithefkuc/fgf/pull/197).
+- Borrow one window of a prepared coefficient vector with
+  `ops::CoeffVecRef::slice`.
+  [#166](https://github.com/nanithefkuc/fgf/issues/166),
+  [#197](https://github.com/nanithefkuc/fgf/pull/197).
+
+### Changed
+
+- Mark the `Elem` scalar `Add`, `Mul`, `AddAssign`, and `MulAssign`
+  implementations `#[inline(always)]` so downstream crates inline them.
+  [#177](https://github.com/nanithefkuc/fgf/issues/177),
+  [#178](https://github.com/nanithefkuc/fgf/pull/178).
+- Restore cross-crate inlining for the wider Rijndael scalar arithmetic and
+  the binary index conversions; `FieldElem::from_index` and
+  `FieldElem::to_index` gain a characteristic-two fast path.
+  [#187](https://github.com/nanithefkuc/fgf/issues/187),
+  [#192](https://github.com/nanithefkuc/fgf/pull/192).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed
@@ -2195,7 +2253,9 @@ behaviour.
 
 Initial public release.
 
-[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.3.0...HEAD
+[4.3.0]: https://github.com/nanithefkuc/fgf/compare/v4.2.1...v4.3.0
+[4.2.1]: https://github.com/nanithefkuc/fgf/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/nanithefkuc/fgf/compare/v4.1.0...v4.2.0
 [4.1.0]: https://github.com/nanithefkuc/fgf/compare/v4.0.1...v4.1.0
 [4.0.1]: https://github.com/nanithefkuc/fgf/compare/v4.0.0...v4.0.1

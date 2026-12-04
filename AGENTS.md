@@ -135,8 +135,8 @@ change of its own, and never extend the disagreement.
 | `fgf::binary` | Shipped characteristic-two presentations | `Polynomial`, `AES`, `RS`, `Normal`, `Cantor`, `BinaryRepr`, `BinaryField`, `BinaryDegree`, `Rijndael16`, `Rijndael32`, `Rijndael64`, `FanPaar2`, `FanPaar4`, `FanPaar8`, `FanPaar16`, `FanPaar32`, `FanPaar64` |
 | `fgf::extension` | The kit for user-defined fields and the shipped odd-characteristic extensions | `Extension`, `ExtensionSpec`, `ExtensionField`, `ExtensionStorage`, `Relation`, `Components`, `Packed`, `PackedPadded`, `PackedWord`, `QuadMersenne31`, `ComplexMersenne31` |
 | `fgf::maps` | Maps between fields | `Embedding`, `Isomorphism`, `Postcompose`, `ImageError` |
-| `fgf::ops` | Bulk operations over byte lanes and their prepared operands | the row functions; `Coeff`, `CoeffVec`, `CoeffMatrix`, `CoeffRef`, `CoeffVecRef`, `PreparedCoefficient` |
-| `fgf::ops::bits` | Bulk operations over bit-packed GF(2) | `bytes_for`, `xor_assign`, `xor_range`, `XorRange`, `xor_range_with`, `xor_gather`, `and_into`, `and_assign`, `andnot_assign`, `clear_range`, `set_range`, `weight`, `dot_product` |
+| `fgf::ops` | Bulk operations over byte lanes and their prepared operands | the row functions, including `sub_into`; the `butterfly_additive_*` pair; `butterfly_dit_stage`, `butterfly_dit_stage_with`; `Coeff`, `CoeffVec`, `CoeffMatrix`, `CoeffRef`, `CoeffVecRef`, `PreparedCoefficient` |
+| `fgf::ops::bits` | Bulk operations over bit-packed GF(2) | `bytes_for`, `xor_assign`, `xor_range`, `XorRange`, `xor_range_with`, `xor_gather`, `and_into`, `and_assign`, `andnot_assign`, `clear_range`, `copy_range_into`, `set_range`, `weight`, `is_zero`, `dot_product`, `pack_bytes_into`, `unpack_bytes_into` |
 | `fgf::internals` | Feature-gated and visibility-only, with no compatibility promise | kernels, tiers, thresholds, tables, descriptors, raw-lane helpers |
 
 `FieldBuffer` is the sole stable bound for byte-lane operations: for arbitrary
@@ -270,7 +270,7 @@ under A6.
 | `Embedding`: source degree divides target degree and differs from it | E1 | `tests/compile_fail/embedding_equal_new.rs`, `embedding_equal_images.rs`, `embedding_reverse_new.rs`, `embedding_reverse_images.rs`, `embedding_unsupported_nondividing.rs`, `map_field_before_degree.rs` (field validity precedes the degree assertions) |
 | `Isomorphism`: source and target degrees are equal | E1 | `tests/compile_fail/isomorphism_unequal_new.rs`, `isomorphism_unequal_images.rs` |
 | A canonical map exists for the pair (`Embedding::new`, `Isomorphism::new`) | E2 | `tests/relations.rs::embedding_new_panics_on_an_unrelated_odd_pair`, `isomorphism_new_panics_on_an_unrelated_odd_pair`; `tests/embedding.rs::uncovered_presentations_reject_canonical_construction` |
-| Row geometry, lengths, offsets, overlap, coefficient counts | E3 | `tests/ops.rs::mul_into_scatter_rejects_wrong_row_count`, `matrix_scattered_rejects_overlapping_rows`, `tests/bits.rs` geometry cases, `tests/embedding.rs::generator_rejects_a_level_at_the_count` |
+| Row geometry, lengths, offsets, overlap, coefficient counts | E3 | `tests/ops.rs::mul_into_scatter_rejects_wrong_row_count`, `matrix_scattered_rejects_overlapping_rows`, `tests/bits.rs` geometry cases, `tests/embedding.rs::generator_rejects_a_level_at_the_count`, `tests/gather_validation.rs` (every offset gather rejects the whole table before any destination write), `tests/ops.rs::butterfly_dit_stage_rejects_geometry_without_writing`, `tests/internals.rs::proven_residue_butterfly_stage_rejects_bad_geometry` |
 | Residue or index range | E4, `RangeError` | `tests/residue.rs::residue_conversions_reject_out_of_range`, `range_error_is_a_std_error`; `tests/residue_index.rs::residue_rows_round_trip_indices_and_residues`, `mersenne31_rejects_the_shifted_alias`; `tests/named_rows.rs::residue_conversions_reject_out_of_range` |
 | Supplied generator images: count and transported relations | E4, `ImageError` | `tests/relations.rs::image_sequences_reject_or_rebuild_across_both_constructors`, `gf9_conjugate_images_reach_gf81` |
 | Partial restriction, prime-subfield readout, collection lookups | E4, `Option` | `tests/embedding.rs::restrict_rejects_elements_outside_the_subfield`; `tests/residue_index.rs::extension_rows_round_trip_every_index`, `normal_seven_two_marks_the_index_residue_split` (prime-subfield readout split) |
@@ -453,6 +453,7 @@ Tests must defend observable contracts, not implementation wiring.
 - `tests/algebra.rs`: field laws, representations, generators, independent
   arithmetic oracles.
 - `tests/ops.rs`: checked public operations, geometry failures, prepared forms,
+  butterfly stages over every row family against the per-lane oracle,
   empty inputs, and zero/one coefficients.
 - `tests/bits.rs`: bit-packed GF(2) behavior and frozen layout conventions.
 - `tests/tower_forward.rs`: frozen raw-word fixtures pinning the unified

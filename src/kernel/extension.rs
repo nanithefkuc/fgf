@@ -83,6 +83,11 @@ where
     }
 
     #[inline]
+    fn sub_into(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_into::<Self>(proof, dst, a, b);
+    }
+
+    #[inline]
     fn add_assign_rows(proof: RawDispatch, dst: &mut [u8], src: &[u8], row_len: usize) {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_assign_rows::<Self>(
             proof, dst, src, row_len,
@@ -386,6 +391,31 @@ where
     fn sub_assign_scalar(proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared) {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_assign_scalar::<Self>(
             proof, dst, value,
+        );
+    }
+
+    #[inline]
+    fn butterfly_dit_stage(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<Self>],
+    ) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::butterfly_dit_stage::<Self>(
+            proof, rows, row_len, twiddles,
+        );
+    }
+
+    #[inline]
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
+    ) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::butterfly_dit_stage_with::<Self>(
+            proof, rows, row_len, twiddles,
         );
     }
 

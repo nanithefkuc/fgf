@@ -715,6 +715,71 @@ fn add_residue_delayed<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static st
     }
 }
 
+/// Butterfly stage cells over the four-byte residue row class the fused
+/// stage kernels serve.
+///
+/// The row lengths straddle the stage routing floors in
+/// `kernel/routing.rs`: a 16-byte row runs the portable arm, 32 bytes the
+/// AVX2 stage, and 64 bytes and up the AVX-512 stage on a capable host, so
+/// every floor is covered both ways. The 32- and 33-twiddle shapes straddle
+/// the unprepared form's prepared-word stack chunk. `rows` carries two
+/// twiddle rows per block and `sources` the block count, so `bytes` is the
+/// stage buffer's length.
+#[allow(clippy::too_many_arguments)]
+fn push_butterfly<F: FieldBuffer>(
+    cells: &mut Vec<Cell>,
+    field: &'static str,
+    family: &'static str,
+    operation: &'static str,
+    prep: &'static str,
+    row_len: usize,
+    half: usize,
+    blocks: usize,
+    align_offset: usize,
+) {
+    push(
+        cells,
+        Meta {
+            field,
+            operation,
+            prep,
+            row_len,
+            rows: 2 * half,
+            sources: blocks,
+            align_offset,
+            family,
+        },
+        run_butterfly::<F>,
+    );
+}
+
+fn add_butterfly_stage<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str) {
+    for (operation, prep, row_len, half, blocks) in [
+        ("butterfly_dit_stage", "unprepared", 16, 8, 8),
+        ("butterfly_dit_stage", "unprepared", 32, 8, 8),
+        ("butterfly_dit_stage", "unprepared", 64, 8, 8),
+        ("butterfly_dit_stage", "unprepared", MID, 8, 8),
+        ("butterfly_dit_stage_with", "prepared", 16, 8, 8),
+        ("butterfly_dit_stage_with", "prepared", 32, 8, 8),
+        ("butterfly_dit_stage_with", "prepared", 64, 8, 8),
+        ("butterfly_dit_stage_with", "prepared", MID, 8, 8),
+        ("butterfly_dit_stage", "unprepared", 64, 32, 2),
+        ("butterfly_dit_stage", "unprepared", 64, 33, 2),
+    ] {
+        push_butterfly::<F>(
+            cells,
+            field,
+            fields::FAMILY_PRIME,
+            operation,
+            prep,
+            row_len,
+            half,
+            blocks,
+            0,
+        );
+    }
+}
+
 /// Add one `add_assign` cell over a binary field.
 fn push_xor_axis<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str, row_len: usize) {
     push_single::<F>(
@@ -1233,6 +1298,7 @@ pub fn registry() -> Vec<Cell> {
     add_qm31_thresholds(&mut cells);
     add_residue_delayed::<fields::ResidueU32>(&mut cells, fields::RESIDUE_1E9P7);
     add_residue_delayed::<fields::ResidueU64>(&mut cells, fields::RESIDUE_MAX);
+    add_butterfly_stage::<fields::ResidueU32>(&mut cells, fields::RESIDUE_1E9P7);
     add_recip::<fgf::prime::Mersenne31>(&mut cells, fields::M31, fields::FAMILY_M31);
     add_recip::<fields::Gf8Aes>(&mut cells, fields::GF8_AES, fields::FAMILY_GF);
     // One streaming-store cell per routing family: GF(2^8) and GF(2^16).
@@ -1456,6 +1522,40 @@ fn run_rows<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
             |dst| ops::sub_assign_rows::<F>(dst, cell.row_len, src),
         ),
         other => panic!("unregistered row operation {other:?}"),
+    }
+}
+
+// --- butterfly runner -------------------------------------------------------
+
+fn run_butterfly<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
+    let seed = seed_for(&cell.id);
+    let half = cell.rows / 2;
+    let len = cell.rows * cell.row_len * cell.sources;
+    let rows = Aligned::from_packed::<F>(len, seed ^ 0xB0, Role::Dst, cell.align_offset);
+    let mut state = seed ^ 0xB1;
+    let twiddles: Vec<Elem<F>> = (0..half)
+        .map(|_| element::<F>(fixture::lcg(&mut state)))
+        .collect();
+    match cell.operation {
+        "butterfly_dit_stage" => run_case(
+            cell,
+            ctx,
+            rows.duplicate(),
+            |expected| oracle::butterfly_dit_stage::<F>(expected, cell.row_len, &twiddles),
+            |rows| ops::butterfly_dit_stage::<F>(rows, cell.row_len, &twiddles),
+        ),
+        "butterfly_dit_stage_with" => {
+            let prepared = ops::CoeffVec::<F>::new(&twiddles);
+            let view = prepared.as_ref();
+            run_case(
+                cell,
+                ctx,
+                rows.duplicate(),
+                |expected| oracle::butterfly_dit_stage::<F>(expected, cell.row_len, &twiddles),
+                |rows| ops::butterfly_dit_stage_with::<F>(rows, cell.row_len, view),
+            )
+        }
+        other => panic!("unregistered butterfly operation {other:?}"),
     }
 }
 

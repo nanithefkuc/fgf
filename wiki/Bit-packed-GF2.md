@@ -38,8 +38,8 @@ The buffer length cannot recover the exact live bit count. Range endpoints are h
 
 ## Padding belongs to the caller
 
-Padding is caller-owned. Range operations preserve bits outside the window;
-whole-buffer XOR includes all supplied bytes. `weight` and `dot_product` ignore
+Padding is caller-owned. Range operations (`xor_range_with`, `copy_range_into`, `set_range`, `clear_range`) preserve bits outside the window;
+whole-buffer XOR includes all supplied bytes. `weight`, `is_zero`, and `dot_product` ignore
 padding without repairing it:
 
 ```rust
@@ -111,6 +111,9 @@ let mut output = [0u8; 1];
 bits::xor_gather(&mut output, 7, 0b101, &sources);
 assert_eq!(output, [0b0010_1101]);
 ```
+
+Use `pack_bytes_into` and `unpack_bytes_into` to convert between byte-per-element
+vectors and bit-packed GF(2) buffers without allocating.
 
 Run the [binary syndrome example](https://github.com/nanithefkuc/fgf/blob/v4.0.0/examples/binary_syndrome.rs)
 with `just example binary_syndrome --no-default-features`. Exact range and

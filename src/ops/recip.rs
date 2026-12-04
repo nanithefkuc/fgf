@@ -7,7 +7,7 @@
 //! prefix skips zero lanes, the single inverted product only touches
 //! nonzero lanes, and zero lanes are written as zero on the way out.
 
-use crate::field::{Elem, FieldBuffer, FieldElem};
+use crate::field::{Elem, Field, FieldBuffer, FieldElem, Validate};
 
 use super::geometry::{check_pair, check_width};
 
@@ -159,5 +159,152 @@ fn batch_divide_into<F: FieldBuffer>(dst: &mut [u8], num: &[u8], den: &[u8]) {
             );
         }
         offset += count;
+    }
+}
+
+/// `values[i] = 1 / values[i]` for every entry, with `1 / 0 == 0`.
+///
+/// Montgomery's trick: one scalar inversion plus three multiplications per
+/// nonzero entry cover the whole batch. Zero entries are written as
+/// [`Elem::ZERO`] and never poison the shared batch product, so the result
+/// matches a per-entry [`FieldElem::inv`] on every input.
+///
+/// `scratch` is the caller-provided workspace the algorithm needs for its
+/// running prefix products. It must hold at least `values.len()` elements;
+/// a longer workspace is accepted and only the first `values.len()` slots
+/// are written. Nothing allocates, and every entry is generic over
+/// [`Field`] alone, so the call runs on every shipped presentation
+/// including the scalar-only and padded packed rows.
+///
+/// # Panics
+///
+/// Panics when `scratch` holds fewer than `values.len()` elements, naming
+/// [`batch_invert_assign_scratch`] and the smaller operand.
+///
+/// # Examples
+///
+/// ```
+/// use fgf::{Elem, FieldElem, prime::Goldilocks, ops};
+///
+/// let mut values = [
+///     Elem::<Goldilocks>::from_residue(2).expect("below the characteristic"),
+///     Elem::<Goldilocks>::ZERO,
+///     Elem::<Goldilocks>::from_residue(7).expect("below the characteristic"),
+/// ];
+/// let mut scratch = [Elem::<Goldilocks>::ZERO; 3];
+/// ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+/// let two = Elem::<Goldilocks>::from_residue(2).expect("below the characteristic");
+/// assert_eq!(values[0].mul(two), Elem::<Goldilocks>::ONE);
+/// assert!(values[1].is_zero());
+/// ```
+pub fn batch_invert_assign_scratch<F: Field>(values: &mut [Elem<F>], scratch: &mut [Elem<F>]) {
+    let () = Validate::<F>::OK;
+    let count = values.len();
+    assert!(
+        scratch.len() >= count,
+        "batch_invert_assign_scratch: scratch of {} elements is smaller than values of {} elements",
+        scratch.len(),
+        count
+    );
+    // The reslice keeps every later index provably in-bounds.
+    let scratch = &mut scratch[..count];
+
+    // Forward pass: `scratch[i]` holds the product of every nonzero entry
+    // before `i`; zero entries leave the running product unchanged.
+    let mut acc = Elem::<F>::ONE;
+    for (slot, value) in scratch.iter_mut().zip(&*values) {
+        *slot = acc;
+        if !value.is_zero() {
+            acc = acc.mul(*value);
+        }
+    }
+
+    // One inversion of the whole nonzero batch product. An all-zero input
+    // leaves `acc` at one, every entry below still reads zero, and the
+    // backward pass reads `values[i]` before overwriting it.
+    let mut inv_acc = acc.inv();
+    for index in (0..count).rev() {
+        let value = values[index];
+        if value.is_zero() {
+            values[index] = Elem::<F>::ZERO;
+        } else {
+            values[index] = scratch[index].mul(inv_acc);
+            inv_acc = inv_acc.mul(value);
+        }
+    }
+}
+
+/// `dst[i] = 1 / src[i]` for every entry, with `1 / 0 == 0`.
+///
+/// The overwrite form of [`batch_invert_assign_scratch`]: the source is
+/// untouched, the destination may hold any prior contents, and `dst` and
+/// `src` are disjoint by Rust's borrowing rules. `scratch` must hold at
+/// least `src.len()` elements; a longer workspace is accepted and only the
+/// first `src.len()` slots are written. Nothing allocates.
+///
+/// # Panics
+///
+/// Panics when `dst` and `src` differ in length, naming
+/// [`batch_invert_into_scratch`] and the operands, or when `scratch` holds
+/// fewer than `src.len()` elements.
+///
+/// # Examples
+///
+/// ```
+/// use fgf::{Elem, FieldElem, prime::Goldilocks, ops};
+///
+/// let src = [
+///     Elem::<Goldilocks>::from_residue(3).expect("below the characteristic"),
+///     Elem::<Goldilocks>::ZERO,
+///     Elem::<Goldilocks>::from_residue(11).expect("below the characteristic"),
+/// ];
+/// let mut dst = [Elem::<Goldilocks>::ONE; 3];
+/// let mut scratch = [Elem::<Goldilocks>::ZERO; 3];
+/// ops::batch_invert_into_scratch(&mut dst, &src, &mut scratch);
+/// let three = Elem::<Goldilocks>::from_residue(3).expect("below the characteristic");
+/// assert_eq!(dst[0].mul(three), Elem::<Goldilocks>::ONE);
+/// assert!(dst[1].is_zero());
+/// ```
+pub fn batch_invert_into_scratch<F: Field>(
+    dst: &mut [Elem<F>],
+    src: &[Elem<F>],
+    scratch: &mut [Elem<F>],
+) {
+    let () = Validate::<F>::OK;
+    let count = src.len();
+    assert!(
+        dst.len() == count,
+        "batch_invert_into_scratch: dst of {} elements is not equal to src of {} elements",
+        dst.len(),
+        count
+    );
+    assert!(
+        scratch.len() >= count,
+        "batch_invert_into_scratch: scratch of {} elements is smaller than src of {} elements",
+        scratch.len(),
+        count
+    );
+    // The reslice keeps every later index provably in-bounds.
+    let scratch = &mut scratch[..count];
+
+    // Forward pass over the source; the prefix products stage in `scratch`
+    // and the source is read again on the way out.
+    let mut acc = Elem::<F>::ONE;
+    for (slot, value) in scratch.iter_mut().zip(src) {
+        *slot = acc;
+        if !value.is_zero() {
+            acc = acc.mul(*value);
+        }
+    }
+
+    let mut inv_acc = acc.inv();
+    for index in (0..count).rev() {
+        let value = src[index];
+        if value.is_zero() {
+            dst[index] = Elem::<F>::ZERO;
+        } else {
+            dst[index] = scratch[index].mul(inv_acc);
+            inv_acc = inv_acc.mul(value);
+        }
     }
 }

@@ -215,6 +215,9 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
     /// `KernelDispatch::sub_assign`.
     fn sub_assign<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
+    /// `KernelDispatch::sub_into`.
+    fn sub_into<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]);
+
     /// `KernelDispatch::add_assign_rows`.
     fn add_assign_rows<F: StorageRow<B, D, Self>>(
         proof: RawDispatch,
@@ -467,6 +470,23 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         proof: RawDispatch,
         dst: &mut [u8],
         value: &Self::Prepared,
+    );
+
+    /// `KernelDispatch::butterfly_dit_stage`.
+    fn butterfly_dit_stage<F: StorageRow<B, D, Self>>(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<F>],
+    );
+
+    /// `KernelDispatch::butterfly_dit_stage_with`.
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with<F: StorageRow<B, D, Self>>(
+        proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
     );
 
     /// `KernelDispatch::is_zero`.

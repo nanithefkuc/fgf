@@ -7,11 +7,12 @@
 
 // Toolchain-drift lint (not in the MSRV); see `src/lib.rs`.
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
-use fgf::binary::{AES, RS};
-use fgf::binary::{Cantor, Normal, Polynomial};
+use fgf::binary::{AES, BinaryField, RS};
+use fgf::binary::{Cantor, FanPaar2, FanPaar4, Normal, Polynomial};
+use fgf::binary::{Rijndael16, Rijndael64};
 use fgf::extension::{Components, Extension, ExtensionSpec, Packed, QuadMersenne31, Relation};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
-use fgf::{Elem, FieldBuffer, FieldElem, FiniteField, ops};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, ops};
 
 type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
 type Gf32 = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::Rijndael32, 2>>;
@@ -31,6 +32,12 @@ type FanPaar8Field = fgf::FiniteField<2, 8, fgf::extension::Extension<fgf::binar
 type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
 type FanPaar32Field = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::FanPaar32, 2>>;
 type FanPaar64Field = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::FanPaar64, 2>>;
+
+/// Generic residue fields, one per raw lane width (u8, u16, u32, u64).
+type ResidueU8 = FiniteField<101, 1, Residue>;
+type ResidueU16 = FiniteField<65_521, 1, Residue>;
+type ResidueU32 = FiniteField<1_000_000_007, 1, Residue>;
+type ResidueU64 = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1, Residue>;
 
 #[path = "../src/kernel/tests/fixtures.rs"]
 mod fixtures;
@@ -2192,6 +2199,17 @@ fn oracle_mul_elementwise<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
     }
 }
 
+fn oracle_sub_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    for ((d, x), y) in dst
+        .chunks_exact_mut(F::BYTES)
+        .zip(a.chunks_exact(F::BYTES))
+        .zip(b.chunks_exact(F::BYTES))
+    {
+        let v = F::decode(x).sub(F::decode(y));
+        F::encode(d, v);
+    }
+}
+
 fn oracle_add_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     for d in dst.chunks_exact_mut(F::BYTES) {
         F::encode(d, F::decode(d).add(value));
@@ -2728,6 +2746,118 @@ fn goldilocks_public_ops_match_oracle() {
     check_prime_shapes::<Goldilocks>(64, &coeffs[1..6]);
     check_prime_shapes::<Goldilocks>(24, &coeffs[1..6]);
     check_prime_recovery::<Goldilocks>(64, gld(3), gld(0x1234_5678_9abc_def0));
+}
+
+/// `sub_into` over one field: the field-definition difference with a dirty
+/// destination overwritten, at whole-vector, mixed-tail, and tail-only
+/// element counts.
+fn check_sub_into<F: FieldBuffer>(lens: &[usize]) {
+    for &n in lens {
+        let len = n * F::BYTES;
+        // Canonical fixtures: a padded binary lane's padding bits pass
+        // through the XOR unchanged, exactly as in `sub_assign`, so both
+        // operands canonicalize before the field difference is taken.
+        let mut a = noise(len, 0x7a00 + u64::from(F::STORAGE_BITS));
+        let mut b = noise(len, 0x7b00 + u64::from(F::STORAGE_BITS));
+        ops::canonicalize_assign::<F>(&mut a);
+        ops::canonicalize_assign::<F>(&mut b);
+
+        let mut got = vec![0xAAu8; len];
+        ops::sub_into::<F>(&mut got, &a, &b);
+        let mut want = vec![0u8; len];
+        oracle_sub_into::<F>(&mut want, &a, &b);
+        assert_eq!(
+            got,
+            want,
+            "{} sub_into overwrites a dirty dst at {n} elements",
+            F::NAME
+        );
+    }
+}
+
+#[test]
+fn sub_into_matches_field_difference_on_every_field() {
+    // Element counts straddling every SIMD lane boundary and tail width:
+    // 8 u32 lanes (Mersenne31, residue u32), 4 u64 lanes (Goldilocks),
+    // 2 QuadMersenne31 limbs, plus the odd tails in between.
+    const LENS: [usize; 12] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 31, 32, 100];
+    check_sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&LENS);
+    check_sub_into::<Gf16>(&LENS);
+    check_sub_into::<FanPaar16Field>(&LENS);
+    check_sub_into::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(&LENS);
+    check_sub_into::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>(&LENS);
+    check_sub_into::<Flat24>(&LENS);
+    check_sub_into::<Flat64>(&LENS);
+    check_sub_into::<Mersenne31>(&LENS);
+    check_sub_into::<Goldilocks>(&LENS);
+    check_sub_into::<QuadMersenne31>(&LENS);
+    check_sub_into::<ResidueU8>(&LENS);
+    check_sub_into::<ResidueU16>(&LENS);
+    check_sub_into::<ResidueU32>(&LENS);
+    check_sub_into::<ResidueU64>(&LENS);
+}
+
+/// Non-canonical raw prime lanes canonicalize on output, exactly as the
+/// portable decode-reduce load does.
+#[test]
+fn sub_into_canonicalizes_noncanonical_prime_lanes() {
+    let m31_a: Vec<u8> = [0xFFFF_FFFFu32, 0x7FFF_FFFF, 3, 0]
+        .map(|w| w.to_le_bytes())
+        .concat();
+    let m31_b: Vec<u8> = [0x7FFF_FFFFu32, 0x8000_0000, 1, 0xFFFF_FFFD]
+        .map(|w| w.to_le_bytes())
+        .concat();
+
+    let mut got = vec![0u8; m31_a.len()];
+    ops::sub_into::<Mersenne31>(&mut got, &m31_a, &m31_b);
+
+    let mut want = vec![0u8; m31_a.len()];
+    oracle_sub_into::<Mersenne31>(&mut want, &m31_a, &m31_b);
+    assert_eq!(got, want, "Mersenne31 sub_into canonicalizes raw lanes");
+
+    let gld_a: Vec<u8> = [
+        u64::MAX,
+        0xFFFF_FFFF_0000_0000u64,
+        0xFFFF_FFFF_0000_0001, // non-canonical zero
+        7,
+    ]
+    .map(|w| w.to_le_bytes())
+    .concat();
+    let gld_b: Vec<u8> = [1, 0x7FFF_FFFF_FFFF_FFFFu64, 0x8000_0000_0000_0000, 2]
+        .map(|w| w.to_le_bytes())
+        .concat();
+
+    let mut got = vec![0u8; gld_a.len()];
+    ops::sub_into::<Goldilocks>(&mut got, &gld_a, &gld_b);
+
+    let mut want = vec![0u8; gld_a.len()];
+    oracle_sub_into::<Goldilocks>(&mut want, &gld_a, &gld_b);
+    assert_eq!(got, want, "Goldilocks sub_into canonicalizes raw lanes");
+}
+
+#[test]
+fn sub_into_accepts_empty_buffers() {
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut [], &[], &[]);
+    ops::sub_into::<Mersenne31>(&mut [], &[], &[]);
+    ops::sub_into::<ResidueU64>(&mut [], &[], &[]);
+}
+
+#[test]
+#[should_panic(expected = "sub_into:")]
+fn sub_into_rejects_length_mismatch_in_a() {
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut [0u8; 8], &[0u8; 7], &[0u8; 8]);
+}
+
+#[test]
+#[should_panic(expected = "sub_into:")]
+fn sub_into_rejects_length_mismatch_in_b() {
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut [0u8; 8], &[0u8; 8], &[0u8; 9]);
+}
+
+#[test]
+#[should_panic(expected = "sub_into:")]
+fn sub_into_rejects_partial_trailing_element() {
+    ops::sub_into::<Goldilocks>(&mut [0u8; 6], &[0u8; 6], &[0u8; 6]);
 }
 
 // ---------------------------------------------------------------------------
@@ -4084,6 +4214,371 @@ fn add_gather_accepts_empty_destination() {
     let region = [0x11u8; 16];
     let mut dst: [u8; 0] = [];
     ops::add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &[0, 8], &region);
+}
+
+// ---------------------------------------------------------------------------
+// mul gather offsets
+// ---------------------------------------------------------------------------
+
+/// Differential sweep for the coefficient-bearing offset gathers: the
+/// offsets form must equal the slice form over the staged rows, for
+/// accumulation and overwrite alike, at every destination size, source
+/// count past the sixteen-slot dispatch chunk, zero/unit/general
+/// coefficient, and repeated offset.
+fn check_mul_gather_offsets_matches_staged_for<F: FieldBuffer>(seed: u64) {
+    const SOURCE_COUNTS: [usize; 4] = [0, 1, 5, 41];
+    for &live in &GATHER_DST_BYTES {
+        if !live.is_multiple_of(F::BYTES) {
+            continue;
+        }
+        // Six rows the size of `dst`, so offsets repeat, overlap, and hit
+        // the last row exactly.
+        let region = noise(live * 6, seed ^ live as u64);
+        for &count in &SOURCE_COUNTS {
+            let coeffs: Vec<Elem<F>> = (0..count)
+                .map(|i| match i % 4 {
+                    0 => Elem::<F>::ZERO,
+                    1 => Elem::<F>::ONE,
+                    _ => pattern_elem::<F>((0x11u8).wrapping_mul(i as u8 + 1)),
+                })
+                .collect();
+            let offsets: Vec<u32> = (0..count).map(|i| ((i % 6) * live) as u32).collect();
+            let refs: Vec<&[u8]> = offsets
+                .iter()
+                .map(|&start| &region[start as usize..start as usize + live])
+                .collect();
+
+            // Accumulation into a dirty destination.
+            let mut got = noise(live, seed.wrapping_add(0xb1b) ^ count as u64);
+            let mut want = got.clone();
+            ops::mul_add_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+            ops::mul_add_gather::<F>(&mut want, &coeffs, &refs);
+            assert_eq!(got, want, "{}: add, {live} bytes, {count} sources", F::NAME);
+
+            // Overwrite ignores the prior destination.
+            ops::mul_into_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+            ops::mul_into_gather::<F>(&mut want, &coeffs, &refs);
+            assert_eq!(
+                got,
+                want,
+                "{}: into, {live} bytes, {count} sources",
+                F::NAME
+            );
+        }
+    }
+}
+
+#[test]
+fn gf8_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<FiniteField<2, 8, Polynomial<AES>>>(0x7701);
+    check_mul_gather_offsets_matches_staged_for::<FiniteField<2, 8, Polynomial<RS>>>(0x7702);
+}
+
+#[test]
+fn gf16_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<Gf16>(0x7703);
+}
+
+#[test]
+fn fan_paar16_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<FanPaar16Field>(0x7704);
+}
+
+/// The prime fields fold modularly, not by XOR: their offset gathers must
+/// stay exact through the defaulted semantic path.
+#[test]
+fn prime_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<Mersenne31>(0x7705);
+    check_mul_gather_offsets_matches_staged_for::<Goldilocks>(0x7706);
+    check_mul_gather_offsets_matches_staged_for::<QuadMersenne31>(0x7707);
+    check_mul_gather_offsets_matches_staged_for::<FiniteField<1_000_000_007, 1, Residue>>(0x7708);
+}
+
+/// Noncanonical prime lanes flow through the offset gathers exactly as
+/// through the staged slice gathers: alias lanes decode, outputs
+/// canonicalize, and the byte-preserving zero and unit dispositions hold.
+#[test]
+fn prime_mul_gather_offsets_keep_alias_lane_dispositions() {
+    // Mersenne31: 0xFFFF_FFFF aliases to one modulo 2^31 - 1.
+    let region = vec![0xFFu8; 24];
+    let live = 8;
+    let offsets = [0u32, live as u32];
+
+    // A zero coefficient in accumulation leaves the destination untouched,
+    // alias bytes included.
+    let mut got = vec![0xFFu8; live];
+    let mut want = got.clone();
+    ops::mul_add_gather_offsets::<Mersenne31>(
+        &mut got,
+        &[Elem::<Mersenne31>::ZERO; 2],
+        &offsets,
+        &region,
+    );
+    ops::mul_add_gather::<Mersenne31>(
+        &mut want,
+        &[Elem::<Mersenne31>::ZERO; 2],
+        &[&region[0..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+    assert_eq!(got, vec![0xFFu8; live]);
+
+    // A unit coefficient in accumulation adds and canonicalizes like any
+    // other accumulation.
+    let mut got = vec![0xFFu8; live];
+    let mut want = got.clone();
+    let coeffs = [Elem::<Mersenne31>::ONE, Elem::<Mersenne31>::ONE];
+    ops::mul_add_gather_offsets::<Mersenne31>(&mut got, &coeffs, &offsets, &region);
+    ops::mul_add_gather::<Mersenne31>(
+        &mut want,
+        &coeffs,
+        &[&region[0..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+
+    // A single unit coefficient in overwrite copies the source bytes
+    // unchanged, alias bytes included.
+    let mut got = noise(live, 0x7a1);
+    let mut want = got.clone();
+    ops::mul_into_gather_offsets::<Mersenne31>(
+        &mut got,
+        &[Elem::<Mersenne31>::ONE],
+        &offsets[..1],
+        &region,
+    );
+    ops::mul_into_gather::<Mersenne31>(&mut want, &[Elem::<Mersenne31>::ONE], &[&region[0..live]]);
+    assert_eq!(got, want);
+    assert_eq!(got, region[..live]);
+
+    // Goldilocks: the u64::MAX lane reduces to 2^32 - 2, not one.
+    let region = vec![0xFFu8; 32];
+    let live = 16;
+    let offsets = [0u32, live as u32];
+    let mut got = vec![0xFFu8; live];
+    let mut want = got.clone();
+    let coeffs = [Elem::<Goldilocks>::ZERO, Elem::<Goldilocks>::ONE];
+    ops::mul_add_gather_offsets::<Goldilocks>(&mut got, &coeffs, &offsets, &region);
+    ops::mul_add_gather::<Goldilocks>(
+        &mut want,
+        &coeffs,
+        &[&region[0..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+}
+
+#[test]
+#[should_panic(expected = "mul_add_gather_offsets:")]
+fn mul_add_gather_offsets_rejects_coefficient_count_mismatch() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE; 2],
+        &[0],
+        &region,
+    );
+}
+
+#[test]
+#[should_panic(expected = "mul_into_gather_offsets:")]
+fn mul_into_gather_offsets_rejects_coefficient_count_mismatch() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE],
+        &[0, 8],
+        &region,
+    );
+}
+
+#[test]
+#[should_panic(expected = "mul_add_gather_offsets: dst of 3 bytes")]
+fn mul_add_gather_offsets_rejects_partial_destination() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 3];
+    ops::mul_add_gather_offsets::<Gf16>(&mut dst, &[Elem::<Gf16>::ONE], &[0], &region);
+}
+
+#[test]
+#[should_panic(expected = "mul_add_gather_offsets: offset 1 (60) + 8 exceeds region")]
+fn mul_add_gather_offsets_rejects_offset_out_of_region() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE; 2],
+        &[0, 60],
+        &region,
+    );
+}
+
+#[test]
+#[should_panic(expected = "mul_into_gather_offsets: offset")]
+fn mul_into_gather_offsets_rejects_offset_out_of_region() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE],
+        &[u32::MAX],
+        &region,
+    );
+}
+
+/// Empty destination with valid offsets is a no-op, not an error.
+#[test]
+fn mul_gather_offsets_accept_empty_destination() {
+    let region = [0x11u8; 16];
+    let mut dst: [u8; 0] = [];
+    let one = Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE;
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[one, one],
+        &[0, 8],
+        &region,
+    );
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[one, one],
+        &[0, 8],
+        &region,
+    );
+}
+
+/// Empty source lists with a dirty destination: accumulation leaves it
+/// untouched, overwrite zeroes it.
+#[test]
+fn mul_gather_offsets_empty_source_lists_match_staged_gathers() {
+    let region = [0x11u8; 16];
+    let mut got = noise(8, 0x7a2);
+    let mut want = got.clone();
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(&mut got, &[], &[], &region);
+    ops::mul_add_gather::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, &[], &[]);
+    assert_eq!(got, want);
+
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(&mut got, &[], &[], &region);
+    ops::mul_into_gather::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, &[], &[]);
+    assert_eq!(got, want);
+    assert!(got.iter().all(|&byte| byte == 0));
+}
+
+/// The `[ONE, ZERO]` overwrite keeps the staged gather's exact
+/// dispositions, byte for byte: the destination holds the first source as
+/// the field's overwrite gather writes it. The plain `Residue` kernels keep
+/// their byte-preserving unit shortcut, so a non-canonical alias encoding
+/// of one stays; the Mersenne fold's overwrite kernel canonicalizes.
+#[test]
+fn mul_into_gather_offsets_unit_zero_matches_the_staged_disposition() {
+    type Q = FiniteField<1_000_000_007, 1, Residue>;
+    // 1_000_000_008 aliases to one modulo 1_000_000_007; its little-endian
+    // lane is not the canonical encoding of one.
+    let live = 4;
+    let region: Vec<u8> = [1_000_000_008u32, 0x1122_3344]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let mut got = noise(live, 0x7a3);
+    ops::mul_into_gather_offsets::<Q>(
+        &mut got,
+        &[Elem::<Q>::ONE, Elem::<Q>::ZERO],
+        &[0, live as u32],
+        &region,
+    );
+    assert_eq!(got, region[..live]);
+
+    let mut want = noise(live, 0x7a3);
+    ops::mul_into_gather::<Q>(
+        &mut want,
+        &[Elem::<Q>::ONE, Elem::<Q>::ZERO],
+        &[&region[..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+
+    // Mersenne31: 0xFFFF_FFFF aliases to one, and the staged overwrite
+    // gather writes canonical one lanes.
+    let live = 8;
+    let region = vec![0xFFu8; 2 * live];
+    let mut got = noise(live, 0x7a4);
+    ops::mul_into_gather_offsets::<Mersenne31>(
+        &mut got,
+        &[Elem::<Mersenne31>::ONE, Elem::<Mersenne31>::ZERO],
+        &[0, live as u32],
+        &region,
+    );
+    assert_eq!(got, vec![1u8, 0, 0, 0, 1, 0, 0, 0]);
+
+    let mut want = noise(live, 0x7a4);
+    ops::mul_into_gather::<Mersenne31>(
+        &mut want,
+        &[Elem::<Mersenne31>::ONE, Elem::<Mersenne31>::ZERO],
+        &[&region[..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+}
+
+/// A single nonzero coefficient through the offset gathers matches the
+/// single-source staged gathers: accumulation adds into a dirty
+/// destination, overwrite equals the staged overwrite.
+#[test]
+fn mul_gather_offsets_single_nonzero_source_matches_staged() {
+    fn check_for<F: FieldBuffer>(seed: u64) {
+        for &live in &GATHER_DST_BYTES {
+            if !live.is_multiple_of(F::BYTES) {
+                continue;
+            }
+            let coeff = pattern_elem::<F>(0x5c);
+            assert!(!coeff.is_zero(), "{}: single-source coefficient", F::NAME);
+            let region = noise(2 * live, seed ^ live as u64);
+            let mut got = noise(live, seed.wrapping_add(0x7b7));
+            let mut want = got.clone();
+            ops::mul_add_gather_offsets::<F>(&mut got, &[coeff], &[0], &region);
+            ops::mul_add_gather::<F>(&mut want, &[coeff], &[&region[..live]]);
+            assert_eq!(got, want, "{}: add, {live} bytes", F::NAME);
+
+            ops::mul_into_gather_offsets::<F>(&mut got, &[coeff], &[0], &region);
+            ops::mul_into_gather::<F>(&mut want, &[coeff], &[&region[..live]]);
+            assert_eq!(got, want, "{}: into, {live} bytes", F::NAME);
+        }
+    }
+    check_for::<FiniteField<2, 8, Polynomial<AES>>>(0x7a5);
+    check_for::<Gf16>(0x7a6);
+    check_for::<Mersenne31>(0x7a7);
+}
+
+/// Distinct starts closer than one destination length overlap byte-wise;
+/// both weighted offset gathers fold them like any other source list.
+#[test]
+fn mul_gather_offsets_overlapping_windows_match_staged_gathers() {
+    fn check_for<F: FieldBuffer>(seed: u64) {
+        let live = 4 * F::BYTES;
+        let region = noise(live + 2 * F::BYTES, seed);
+        let offsets: Vec<u32> = (0..3).map(|t| (t * F::BYTES) as u32).collect();
+        let refs: Vec<&[u8]> = offsets
+            .iter()
+            .map(|&start| &region[start as usize..start as usize + live])
+            .collect();
+        let coeffs: Vec<Elem<F>> = (0..3)
+            .map(|t| pattern_elem::<F>(0x2a + 3 * t as u8))
+            .collect();
+        assert!(
+            coeffs.iter().all(|c| !c.is_zero()),
+            "{}: overlapping-window coefficients",
+            F::NAME
+        );
+
+        let mut got = noise(live, seed.wrapping_add(0x7c9));
+        let mut want = got.clone();
+        ops::mul_add_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+        ops::mul_add_gather::<F>(&mut want, &coeffs, &refs);
+        assert_eq!(got, want, "{}: add", F::NAME);
+
+        ops::mul_into_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+        ops::mul_into_gather::<F>(&mut want, &coeffs, &refs);
+        assert_eq!(got, want, "{}: into", F::NAME);
+    }
+    check_for::<FiniteField<2, 8, Polynomial<AES>>>(0x7a8);
+    check_for::<Gf16>(0x7a9);
+    check_for::<Mersenne31>(0x7aa);
 }
 
 // ---------------------------------------------------------------------------
@@ -6148,4 +6643,668 @@ fn flat_rows_report_scalar_and_accept_empty_rows() {
     ops::canonicalize_assign::<Flat24>(&mut []);
     ops::mul_add::<Flat64>(&mut [], Elem::<Flat64>::ONE, &[]);
     ops::mul_into::<Flat12>(&mut [], Elem::<Flat12>::ZERO, &[]);
+}
+
+/// Deterministic batch entries for the batch-inversion cases: every fifth
+/// entry is zero and the rest lie in `1..ORDER`.
+fn batch_values<F: Field>(count: usize, seed: u64) -> Vec<Elem<F>> {
+    (0..count)
+        .map(|index| {
+            if index % 5 == 4 {
+                Elem::<F>::ZERO
+            } else {
+                let span = F::ORDER - 1;
+                let lane = ((index as u128).wrapping_mul(seed as u128).wrapping_add(7) % span) + 1;
+                Elem::<F>::from_index(lane).expect("index below the order")
+            }
+        })
+        .collect()
+}
+
+/// One field's batch-inversion case run: the scalar `inv` oracle over both
+/// public forms, dirty destination and dirty scratch never leaking into the
+/// result, and slots past the count in an oversized scratch left untouched.
+fn check_batch_invert<F: Field>(tag: &str, src: &[Elem<F>]) {
+    let dirty = Elem::<F>::from_index(F::ORDER - 1).expect("order above one");
+    assert!(!dirty.is_zero(), "{tag}: the dirty fill is nonzero");
+
+    // In place: dirty scratch and trailing oversized slots must not leak.
+    let mut got = src.to_vec();
+    let mut scratch = vec![dirty; src.len() + 3];
+    ops::batch_invert_assign_scratch(&mut got, &mut scratch);
+    for (index, (want, got)) in src.iter().zip(&got).enumerate() {
+        assert_eq!(*got, want.inv(), "{tag}: assign entry {index}");
+    }
+    assert!(
+        scratch[src.len()..].iter().all(|slot| *slot == dirty),
+        "{tag}: assign scratch past the count changed"
+    );
+
+    // Overwrite: dirty destination, dirty scratch, source untouched.
+    let mut got = vec![dirty; src.len()];
+    let mut scratch = vec![dirty; src.len() + 3];
+    ops::batch_invert_into_scratch(&mut got, src, &mut scratch);
+    for (index, (want, got)) in src.iter().zip(&got).enumerate() {
+        assert_eq!(*got, want.inv(), "{tag}: into entry {index}");
+    }
+    assert!(
+        scratch[src.len()..].iter().all(|slot| *slot == dirty),
+        "{tag}: into scratch past the count changed"
+    );
+}
+
+fn check_batch_invert_geometry<F: Field>(tag: &str) {
+    // Empty, singleton zero and nonzero, all-zero, and scattered zeros.
+    check_batch_invert::<F>(tag, &[]);
+    check_batch_invert::<F>(tag, &[Elem::<F>::ZERO]);
+    check_batch_invert::<F>(&format!("{tag} one"), &batch_values::<F>(1, 0x51));
+    let zeros = vec![Elem::<F>::ZERO; 7];
+    check_batch_invert::<F>(tag, &zeros);
+    for &count in &[2usize, 3, 8, 17, 33] {
+        let tag = format!("{tag} {count}");
+        check_batch_invert::<F>(&tag, &batch_values::<F>(count, 0x52 + count as u64));
+    }
+}
+
+/// The batch inversions match the scalar oracle across the binary families:
+/// the AES byte field, the Rijndael towers, and the padded Fan-Paar rows.
+#[test]
+fn batch_invert_scratch_matches_the_scalar_oracle_over_binary_rows() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    type Rijndael16Tower = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+    type Rijndael64Tower = FiniteField<2, 64, Extension<Rijndael64, 2>>;
+    type FanPaar2Tower = FiniteField<2, 2, Extension<FanPaar2, 2>>;
+    type FanPaar4Tower = FiniteField<2, 4, Extension<FanPaar4, 2>>;
+
+    check_batch_invert_geometry::<Aes8>("aes8");
+    check_batch_invert_geometry::<Rijndael16Tower>("rijndael16");
+    check_batch_invert_geometry::<Rijndael64Tower>("rijndael64");
+    check_batch_invert_geometry::<FanPaar2Tower>("fanpaar2");
+    check_batch_invert_geometry::<FanPaar4Tower>("fanpaar4");
+}
+
+/// The batch inversions match the scalar oracle across the odd
+/// characteristic families.
+#[test]
+fn batch_invert_scratch_matches_the_scalar_oracle_over_prime_rows() {
+    check_batch_invert_geometry::<Mersenne31>("m31");
+    check_batch_invert_geometry::<Goldilocks>("goldilocks");
+    check_batch_invert_geometry::<QuadMersenne31>("qm31");
+}
+
+#[test]
+#[should_panic(expected = "batch_invert_assign_scratch: scratch")]
+fn batch_invert_assign_scratch_rejects_a_short_scratch() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    let mut values = [Elem::<Aes8>::ONE; 2];
+    let mut scratch = [Elem::<Aes8>::ZERO; 1];
+    ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+}
+
+#[test]
+#[should_panic(expected = "batch_invert_into_scratch: dst")]
+fn batch_invert_into_scratch_rejects_a_length_mismatch() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    let src = [Elem::<Aes8>::ONE; 2];
+    let mut dst = [Elem::<Aes8>::ONE; 1];
+    let mut scratch = [Elem::<Aes8>::ZERO; 2];
+    ops::batch_invert_into_scratch(&mut dst, &src, &mut scratch);
+}
+
+#[test]
+#[should_panic(expected = "batch_invert_into_scratch: scratch")]
+fn batch_invert_into_scratch_rejects_a_short_scratch() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    let src = [Elem::<Aes8>::ONE; 2];
+    let mut dst = [Elem::<Aes8>::ONE; 2];
+    let mut scratch = [Elem::<Aes8>::ZERO; 1];
+    ops::batch_invert_into_scratch(&mut dst, &src, &mut scratch);
+}
+
+// ---------------------------------------------------------------------------
+// additive butterflies
+// ---------------------------------------------------------------------------
+
+/// Independent per-lane forward butterfly: `low ← u + c·v`, `high ← v + low`.
+fn oracle_butterfly_forward<F: FieldBuffer>(low: &mut [u8], high: &mut [u8], coeff: Elem<F>) {
+    for (l, h) in low
+        .chunks_exact_mut(F::BYTES)
+        .zip(high.chunks_exact_mut(F::BYTES))
+    {
+        let (u, v) = (F::decode(l), F::decode(h));
+        let crossed = u.add(v.mul(coeff));
+        F::encode(l, crossed);
+        F::encode(h, v.add(crossed));
+    }
+}
+
+/// Independent per-lane inverse butterfly: `high ← v + u`, `low ← u + c·high`.
+fn oracle_butterfly_inverse<F: FieldBuffer>(low: &mut [u8], high: &mut [u8], coeff: Elem<F>) {
+    for (l, h) in low
+        .chunks_exact_mut(F::BYTES)
+        .zip(high.chunks_exact_mut(F::BYTES))
+    {
+        let (u, v) = (F::decode(l), F::decode(h));
+        let crossed = v.add(u);
+        F::encode(h, crossed);
+        F::encode(l, u.add(crossed.mul(coeff)));
+    }
+}
+
+/// Canonical packed lanes of `F`: deterministic indices below the order,
+/// encoded through the field's own representation. Sub-byte flat rows keep
+/// their padding bits zero, the form the kernels require.
+fn canonical_butterfly_lanes<F: FieldBuffer>(lanes: usize, seed: u64) -> Vec<u8> {
+    let mut out = vec![0u8; lanes * F::BYTES];
+    let mut state = u128::from(seed);
+    for lane in out.chunks_exact_mut(F::BYTES) {
+        let value =
+            <Elem<F> as FieldElem>::from_index(state % F::ORDER).expect("index below the order");
+        F::encode(lane, value);
+        state = state.wrapping_mul(0x2545_F491_4F6C_DD1D).wrapping_add(1);
+    }
+    out
+}
+
+/// Differential butterfly sweep over one binary field: the oracles above,
+/// prepared forms matching the raw coefficient, the zero and unit
+/// coefficients, and both directional round trips, at every length in
+/// [`LENGTHS`] the field's lanes divide.
+fn butterfly_differential_for<F: BinaryField + FieldBuffer>(tag: &str) {
+    let coeffs = [
+        <Elem<F> as FieldElem>::ZERO,
+        <Elem<F> as FieldElem>::ONE,
+        <Elem<F> as FieldElem>::from_index(F::ORDER / 2).expect("half the order is a valid index"),
+    ];
+    for len in LENGTHS {
+        if !len.is_multiple_of(F::BYTES) {
+            continue;
+        }
+        let lanes = len / F::BYTES;
+        let low = canonical_butterfly_lanes::<F>(lanes, 0x71);
+        let high = canonical_butterfly_lanes::<F>(lanes, 0x72);
+        for coeff in coeffs {
+            let prepared = ops::Coeff::<F>::new(coeff);
+
+            let mut forward = (low.clone(), high.clone());
+            ops::butterfly_additive_forward_assign::<F>(&mut forward.0, &mut forward.1, coeff);
+            let mut want = (low.clone(), high.clone());
+            oracle_butterfly_forward::<F>(&mut want.0, &mut want.1, coeff);
+            assert_eq!(
+                forward, want,
+                "{tag}: forward lanes len {len} coeff {coeff:?}"
+            );
+
+            let mut forward_prepared = (low.clone(), high.clone());
+            ops::butterfly_additive_forward_assign_with::<F>(
+                &mut forward_prepared.0,
+                &mut forward_prepared.1,
+                &prepared,
+            );
+            assert_eq!(
+                forward_prepared, forward,
+                "{tag}: prepared forward len {len}"
+            );
+
+            ops::butterfly_additive_inverse_assign::<F>(&mut forward.0, &mut forward.1, coeff);
+            assert_eq!(
+                forward.0, low,
+                "{tag}: forward-inverse round trip len {len}"
+            );
+            assert_eq!(
+                forward.1, high,
+                "{tag}: forward-inverse round trip len {len}"
+            );
+
+            let mut inverse = (low.clone(), high.clone());
+            ops::butterfly_additive_inverse_assign::<F>(&mut inverse.0, &mut inverse.1, coeff);
+            let mut want = (low.clone(), high.clone());
+            oracle_butterfly_inverse::<F>(&mut want.0, &mut want.1, coeff);
+            assert_eq!(
+                inverse, want,
+                "{tag}: inverse lanes len {len} coeff {coeff:?}"
+            );
+
+            let mut inverse_prepared = (low.clone(), high.clone());
+            ops::butterfly_additive_inverse_assign_with::<F>(
+                &mut inverse_prepared.0,
+                &mut inverse_prepared.1,
+                &prepared,
+            );
+            assert_eq!(
+                inverse_prepared, inverse,
+                "{tag}: prepared inverse len {len}"
+            );
+
+            ops::butterfly_additive_forward_assign::<F>(&mut inverse.0, &mut inverse.1, coeff);
+            assert_eq!(
+                inverse.0, low,
+                "{tag}: inverse-forward round trip len {len}"
+            );
+            assert_eq!(
+                inverse.1, high,
+                "{tag}: inverse-forward round trip len {len}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// butterfly stage
+// ---------------------------------------------------------------------------
+
+/// Raw prime-field lane words that alias the modulus or exceed it: every
+/// decoded value is legal and every stage output must re-encode canonically.
+fn prime_lane_words(p: u64) -> Vec<u64> {
+    vec![
+        0,
+        1,
+        p - 1,
+        p,
+        p + 1,
+        p.wrapping_mul(2),
+        u64::from(u32::MAX),
+        u64::MAX,
+        7,
+        123_456_789,
+    ]
+}
+
+/// Packs one lane word per element: the low `F::BYTES` bytes of each word,
+/// cycling through the list.
+fn packed_raw_lanes<F: FieldBuffer>(lanes: usize, words: &[u64]) -> Vec<u8> {
+    let mut rows = Vec::with_capacity(lanes * F::BYTES);
+    for k in 0..lanes {
+        let bytes = words[k % words.len()].to_le_bytes();
+        rows.extend_from_slice(&bytes[..F::BYTES]);
+    }
+    rows
+}
+
+/// Independent butterfly expectation: per-lane scalar `Elem` arithmetic over
+/// the whole block layout, producing canonical bytes.
+fn butterfly_expectation<F: FieldBuffer>(
+    rows: &[u8],
+    row_len: usize,
+    twiddles: &[Elem<F>],
+) -> Vec<u8> {
+    let half = twiddles.len();
+    let half_bytes = half * row_len;
+    let mut want = rows.to_vec();
+    for block in want.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), &t) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            for (l, h) in low
+                .chunks_exact_mut(F::BYTES)
+                .zip(high.chunks_exact_mut(F::BYTES))
+            {
+                let u = F::decode(l);
+                let v = F::decode(h);
+                let w = v.mul(t);
+                F::encode(l, u.add(w));
+                F::encode(h, u.sub(w));
+            }
+        }
+    }
+    want
+}
+
+/// Deterministic twiddle elements: zero, one, and index-derived spread.
+fn butterfly_twiddles<F: FieldBuffer>(half: usize) -> Vec<Elem<F>> {
+    (0..half)
+        .map(|j| {
+            let index = match j % 6 {
+                0 => 0u128,
+                1 => 1,
+                2 => F::ORDER / 3,
+                3 => F::ORDER - 1,
+                4 => F::ORDER / 2,
+                _ => (7 * (j as u128 + 1)) % F::ORDER,
+            };
+            Elem::<F>::from_index(index % F::ORDER)
+                .unwrap_or_else(|_| Elem::<F>::from_index(1).expect("one is in range"))
+        })
+        .collect()
+}
+
+/// The stage matches independent per-lane arithmetic on every listed
+/// presentation, over several row lengths, halves, and two blocks, with raw
+/// alias lanes in and canonical lanes out.
+#[test]
+fn butterfly_dit_stage_matches_scalar_oracle() {
+    const BLOCKS: usize = 2;
+    fn run<F: FieldBuffer>(label: &str, raw_words: Option<Vec<u64>>) {
+        let elem_bytes = F::BYTES;
+        for &row_elems in &[1usize, 2, 3, 8, 16] {
+            let row_len = row_elems * elem_bytes;
+            for &half in &[1usize, 2, 4] {
+                let twiddles = butterfly_twiddles::<F>(half);
+                let lanes_per_row = row_elems;
+                let block_elems = 2 * half * lanes_per_row;
+                let rows = match &raw_words {
+                    Some(words) => packed_raw_lanes::<F>(BLOCKS * block_elems, words),
+                    None => noise(BLOCKS * block_elems * elem_bytes, 0x51),
+                };
+                let want = butterfly_expectation::<F>(&rows, row_len, &twiddles);
+                let mut got = rows.clone();
+                ops::butterfly_dit_stage::<F>(&mut got, row_len, &twiddles);
+                assert_eq!(got, want, "{label}: stage row_len {row_len} half {half}");
+            }
+        }
+    }
+
+    run::<FiniteField<2, 8, Polynomial<AES>>>("gf8/aes", Some(vec![u64::MAX]));
+    run::<Gf16>("gf16/rijndael", Some(vec![u64::MAX]));
+    run::<Mersenne31>("m31", Some(prime_lane_words(0x7FFF_FFFF)));
+    run::<Goldilocks>("goldilocks", Some(prime_lane_words(0xFFFF_FFFF_0000_0001)));
+    run::<FiniteField<0xFFF0_0001, 1>>("gf-fff00001", Some(prime_lane_words(0xFFF0_0001)));
+    run::<FiniteField<1_000_000_007, 1>>("gf-1e9p7", Some(prime_lane_words(1_000_000_007)));
+    run::<FiniteField<65_537, 1>>("gf-65537", Some(prime_lane_words(65_537)));
+    run::<FiniteField<251, 1>>("gf-251", Some(prime_lane_words(251)));
+    run::<QuadMersenne31>("qm31", Some(prime_lane_words(0x7FFF_FFFF)));
+}
+
+/// Zero and unit twiddles canonicalize the raw rows too: `t = 0` reduces
+/// both rows of the pair to their canonical residues and `t = 1` folds them
+/// exactly, so no caller needs a canonicalization pre-pass.
+#[test]
+fn butterfly_dit_stage_canonicalizes_raw_lanes_on_zero_and_unit_twiddles() {
+    type F = FiniteField<1_000_000_007, 1>;
+    let raw = packed_raw_lanes::<F>(8, &prime_lane_words(1_000_000_007));
+    for raw_twiddle in [0u64, 1] {
+        let twiddles = [Elem::<F>::from_raw(raw_twiddle)];
+        let mut got = raw.clone();
+        ops::butterfly_dit_stage::<F>(&mut got, 4, &twiddles);
+        for lane in got.chunks_exact(4) {
+            let stored = u32::from_le_bytes(lane.try_into().unwrap());
+            assert!(
+                stored < 1_000_000_007,
+                "twiddle {raw_twiddle}: lane {stored} is not canonical"
+            );
+        }
+        let want = butterfly_expectation::<F>(&raw, 4, &twiddles);
+        assert_eq!(got, want, "twiddle {raw_twiddle}: stage values");
+    }
+    // With the unit twiddle the values fold, not copy: `low' = low + high`.
+    let twiddles = [Elem::<F>::ONE];
+    let mut got = raw.clone();
+    ops::butterfly_dit_stage::<F>(&mut got, 4, &twiddles);
+    let want = butterfly_expectation::<F>(&raw, 4, &twiddles);
+    assert_eq!(got, want);
+}
+
+/// An empty row buffer is a valid no-op after geometry validation.
+#[test]
+fn butterfly_dit_stage_accepts_empty_rows() {
+    fn run<F: FieldBuffer>(row_len: usize) {
+        let twiddles = butterfly_twiddles::<F>(2);
+        let mut rows: Vec<u8> = Vec::new();
+        ops::butterfly_dit_stage::<F>(&mut rows, row_len, &twiddles);
+        assert!(rows.is_empty());
+    }
+    run::<FiniteField<2, 8, Polynomial<AES>>>(8);
+    run::<FiniteField<1_000_000_007, 1>>(4);
+    run::<QuadMersenne31>(8);
+}
+
+/// The prepared form matches the unprepared stage, including through one
+/// `slice` window of a larger coefficient vector whose neighbours hold
+/// different coefficients.
+#[cfg(feature = "alloc")]
+#[test]
+fn butterfly_dit_stage_with_matches_unprepared() {
+    const BLOCKS: usize = 2;
+    fn run<F: FieldBuffer>(row_len: usize, half: usize) {
+        let elems = BLOCKS * 2 * half * (row_len / F::BYTES);
+        let rows = noise(elems * F::BYTES, 0x77);
+        let twiddles = butterfly_twiddles::<F>(half);
+        let mut want = rows.clone();
+        ops::butterfly_dit_stage::<F>(&mut want, row_len, &twiddles);
+
+        let vector = ops::CoeffVec::<F>::new(&twiddles);
+        let mut got = rows.clone();
+        ops::butterfly_dit_stage_with::<F>(&mut got, row_len, vector.as_ref());
+        assert_eq!(got, want);
+
+        // One window of a longer prepared table drives the same stage. The
+        // window's neighbours are reversed copies, so a stage driven by the
+        // table's head cannot reproduce the window's coefficients.
+        let mut longer: Vec<Elem<F>> = butterfly_twiddles::<F>(3 * half);
+        longer[half..2 * half].copy_from_slice(&twiddles);
+        longer[..half].reverse();
+        longer[2 * half..].reverse();
+        let table = ops::CoeffVec::<F>::new(&longer);
+        let window = table
+            .as_ref()
+            .slice(half..2 * half)
+            .expect("window is in bounds");
+        let window_coeffs: Vec<Elem<F>> = window.into_coeffs().map(|coeff| coeff.value()).collect();
+        assert_eq!(
+            window_coeffs, twiddles,
+            "the window holds the stage twiddles"
+        );
+        let mut sliced = rows.clone();
+        ops::butterfly_dit_stage_with::<F>(&mut sliced, row_len, window);
+        assert_eq!(sliced, want);
+        assert!(table.as_ref().slice(half..longer.len() + 1).is_none());
+    }
+    run::<FiniteField<2, 8, Polynomial<AES>>>(64, 2);
+    run::<FiniteField<1_000_000_007, 1>>(64, 4);
+    run::<QuadMersenne31>(64, 2);
+    run::<FiniteField<2, 16, Extension<fgf::binary::Rijndael16, 2>>>(64, 2);
+}
+
+/// Four-byte routing edges: rows at and around the AVX2 and AVX-512 stage
+/// floors, and twiddle counts across the unprepared form's prepared-word
+/// stack chunk, against the independent oracle on GF(0xFFF00001).
+#[cfg(feature = "alloc")]
+#[test]
+fn butterfly_dit_stage_routes_four_byte_edges() {
+    type F = FiniteField<0xFFF0_0001, 1>;
+    for &row_len in &[32usize, 36, 60, 64] {
+        for &half in &[1usize, 32, 33] {
+            let twiddles = butterfly_twiddles::<F>(half);
+            let lanes = 2 * 2 * half * (row_len / 4);
+            let rows = noise(lanes * 4, 0x9C);
+            let want = butterfly_expectation::<F>(&rows, row_len, &twiddles);
+            let mut got = rows.clone();
+            ops::butterfly_dit_stage::<F>(&mut got, row_len, &twiddles);
+            assert_eq!(got, want, "unprepared stage row_len {row_len} half {half}");
+            let vector = ops::CoeffVec::<F>::new(&twiddles);
+            let mut got = rows;
+            ops::butterfly_dit_stage_with::<F>(&mut got, row_len, vector.as_ref());
+            assert_eq!(got, want, "prepared stage row_len {row_len} half {half}");
+        }
+    }
+}
+
+#[test]
+fn butterfly_matches_the_oracle_on_every_binary_family() {
+    butterfly_differential_for::<FiniteField<2, 8, Polynomial<AES>>>("gf2p8-aes");
+    butterfly_differential_for::<FiniteField<2, 8, Polynomial<RS>>>("gf2p8-rs");
+    butterfly_differential_for::<Gf16>("gf2p16-rijndael");
+    butterfly_differential_for::<Gf32>("gf2p32-rijndael");
+    butterfly_differential_for::<Gf64>("gf2p64-rijndael");
+    butterfly_differential_for::<FanPaar8Field>("gf2p8-fanpaar");
+    butterfly_differential_for::<FanPaar16Field>("gf2p16-fanpaar");
+    butterfly_differential_for::<Flat2>("flat2");
+    butterfly_differential_for::<Flat16>("flat16");
+    butterfly_differential_for::<FiniteField<2, 2, Normal<0x7, 2>>>("normal2");
+    butterfly_differential_for::<FiniteField<2, 4, Cantor<0x13, 8>>>("cantor4");
+    butterfly_differential_for::<Custom8Row>("custom-gf8-extension");
+    butterfly_differential_for::<Custom32Row>("custom-gf32-extension");
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_forward_assign: low")]
+fn butterfly_forward_rejects_mismatched_lanes() {
+    let mut low = [0u8; 8];
+    let mut high = [0u8; 9];
+    ops::butterfly_additive_forward_assign::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut low,
+        &mut high,
+        <Elem<FiniteField<2, 8, Polynomial<AES>>> as FieldElem>::ZERO,
+    );
+}
+
+/// Bad geometry rejects before any write, leaving the rows byte-identical.
+#[test]
+fn butterfly_dit_stage_rejects_geometry_without_writing() {
+    type F = FiniteField<1_000_000_007, 1>;
+    let rows_before = vec![0x5Au8; 32];
+    let twiddles = butterfly_twiddles::<F>(3);
+    let cases: [(usize, usize, &str); 4] = [
+        (0, 2, "row_len is 0"),
+        (3, 2, "not a whole number"),
+        (4, 0, "twiddles is empty"),
+        (4, 3, "not a whole number of"),
+    ];
+    for (row_len, half, fragment) in cases {
+        let twiddles: &[Elem<F>] = if half == 0 { &[] } else { &twiddles[..half] };
+        let mut rows = rows_before.clone();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops::butterfly_dit_stage::<F>(&mut rows, row_len, twiddles);
+        }));
+        let payload = outcome.expect_err("bad geometry must reject");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default();
+        assert!(message.contains(fragment), "{fragment}: {message}");
+        assert_eq!(rows, rows_before, "rows changed on rejected geometry");
+    }
+}
+
+#[test]
+#[should_panic(expected = "butterfly_dit_stage: row_len is 0")]
+fn butterfly_dit_stage_rejects_zero_row_len() {
+    let mut rows = [0u8; 16];
+    ops::butterfly_dit_stage::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut rows,
+        0,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE],
+    );
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_inverse_assign: low")]
+fn butterfly_inverse_rejects_a_partial_trailing_element() {
+    let mut low = [0u8; 1];
+    let mut high = [0u8; 1];
+    ops::butterfly_additive_inverse_assign::<Gf16>(
+        &mut low,
+        &mut high,
+        <Elem<Gf16> as FieldElem>::ZERO,
+    );
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_forward_assign_with: low")]
+fn butterfly_prepared_rejects_mismatched_lanes() {
+    let mut low = [0u8; 4];
+    let mut high = [0u8; 8];
+    let prepared = ops::Coeff::<Gf16>::new(<Elem<Gf16> as FieldElem>::ZERO);
+    ops::butterfly_additive_forward_assign_with::<Gf16>(&mut low, &mut high, &prepared);
+}
+
+#[test]
+#[should_panic(expected = "butterfly_additive_inverse_assign_with: low")]
+fn butterfly_prepared_rejects_a_partial_trailing_element() {
+    let mut low = [0u8; 1];
+    let mut high = [0u8; 1];
+    let prepared = ops::Coeff::<Gf16>::new(<Elem<Gf16> as FieldElem>::ZERO);
+    ops::butterfly_additive_inverse_assign_with::<Gf16>(&mut low, &mut high, &prepared);
+}
+
+#[test]
+fn butterfly_writes_canonical_lanes_over_the_padded_flat_field() {
+    // GF(4)/0x7 stores one element in a byte with six padding bits. A
+    // padded input lane must not leak its padding into either output
+    // lane, on any entry: with `c = 0`, `low = [0x81]` (element 1 with
+    // padding) and `high = [0x02]` (element 2), the forward step is
+    // `(1, 2 ^ 1) = ([0x01], [0x03])`.
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    ops::butterfly_additive_forward_assign::<Flat2>(
+        &mut low,
+        &mut high,
+        <Elem<Flat2> as FieldElem>::ZERO,
+    );
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    let prepared = ops::Coeff::<Flat2>::new(<Elem<Flat2> as FieldElem>::ZERO);
+    ops::butterfly_additive_forward_assign_with::<Flat2>(&mut low, &mut high, &prepared);
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+
+    // The inverse step crosses first: `high ← 2 ^ 1`, `low ← 1`.
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    ops::butterfly_additive_inverse_assign::<Flat2>(
+        &mut low,
+        &mut high,
+        <Elem<Flat2> as FieldElem>::ZERO,
+    );
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+
+    let mut low = [0x81u8];
+    let mut high = [0x02u8];
+    ops::butterfly_additive_inverse_assign_with::<Flat2>(&mut low, &mut high, &prepared);
+    assert_eq!(low, [0x01]);
+    assert_eq!(high, [0x03]);
+}
+
+#[test]
+#[should_panic(expected = "butterfly_dit_stage: row_len of 3 bytes is not a whole number")]
+fn butterfly_dit_stage_rejects_partial_lane_row_len() {
+    let mut rows = [0u8; 24];
+    ops::butterfly_dit_stage::<Gf16>(&mut rows, 3, &[Elem::<Gf16>::ONE]);
+}
+
+#[test]
+#[should_panic(expected = "butterfly_dit_stage: twiddles is empty")]
+fn butterfly_dit_stage_rejects_empty_twiddles() {
+    let mut rows = [0u8; 8];
+    ops::butterfly_dit_stage::<FiniteField<2, 8, Polynomial<AES>>>(&mut rows, 8, &[]);
+}
+
+#[test]
+#[should_panic(
+    expected = "butterfly_dit_stage: rows of 4 bytes is not a whole number of 16-byte blocks"
+)]
+fn butterfly_dit_stage_rejects_partial_block() {
+    let mut rows = [0u8; 4];
+    ops::butterfly_dit_stage::<FiniteField<1_000_000_007, 1>>(
+        &mut rows,
+        4,
+        &[Elem::<FiniteField<1_000_000_007, 1>>::ONE; 2],
+    );
+}
+
+#[test]
+#[should_panic(expected = "overflows usize")]
+fn butterfly_dit_stage_rejects_block_length_overflow() {
+    ops::butterfly_dit_stage::<FiniteField<1_000_000_007, 1>>(
+        &mut [],
+        usize::MAX - 3,
+        &[Elem::<FiniteField<1_000_000_007, 1>>::ONE; 4],
+    );
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+#[should_panic(expected = "butterfly_dit_stage_with: twiddles is empty")]
+fn butterfly_dit_stage_with_names_the_operation() {
+    let vector = ops::CoeffVec::<FiniteField<1_000_000_007, 1>>::new(&[]);
+    let mut rows: Vec<u8> = Vec::new();
+    ops::butterfly_dit_stage_with::<FiniteField<1_000_000_007, 1>>(&mut rows, 4, vector.as_ref());
 }
