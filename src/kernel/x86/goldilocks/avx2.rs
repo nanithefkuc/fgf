@@ -8,7 +8,7 @@
 //! capability-token function taking an `X64V3Token` and validating its own
 //! geometry.
 
-use super::{EPS, P, PM1};
+use super::{EPS, P, PM1, TwiddleKind};
 use crate::field::Elem;
 use crate::field::goldilocks::Goldilocks;
 use crate::kernel::proven_checks::{check_elem_multiple, check_equal};
@@ -52,9 +52,9 @@ fn canon_s(x_s: __m256i, sp: __m256i, eps: __m256i) -> __m256i {
     _mm256_add_epi64(x_s, _mm256_andnot_si256(mask, eps))
 }
 
-/// Full 64x64 -> 128 product over four lanes via three `vpmuludq` pairs;
-/// the high-limb gathers ride the float-domain shuffle port.
-/// Returns `(hi, lo)`.
+/// Full 64x64 -> 128 product over four lanes via four `vpmuludq`
+/// half-products; the high-limb gathers ride the float-domain shuffle
+/// port. Returns `(hi, lo)`.
 #[archmage::rite(v3)]
 fn mul_wide(x: __m256i, y: __m256i) -> (__m256i, __m256i) {
     let x_hi = _mm256_castps_si256(_mm256_movehdup_ps(_mm256_castsi256_ps(x)));
@@ -77,7 +77,8 @@ fn mul_wide(x: __m256i, y: __m256i) -> (__m256i, __m256i) {
 }
 
 /// Split-fold a 128-bit product into a shifted-domain lane in `0..2p`.
-/// `lo` enters shifted; everything below stays shifted.
+/// The raw `lo` joins shifted through the sign-bit XOR; everything below
+/// stays shifted. Exact for every 128-bit pair.
 #[archmage::rite(v3)]
 fn reduce_wide_s(hi: __m256i, lo: __m256i, eps: __m256i) -> __m256i {
     let lo_s = _mm256_xor_si256(lo, _mm256_set1_epi64x(SIGN));
@@ -535,17 +536,41 @@ fn check_stage_geometry(name: &str, rows_len: usize, row_width: usize, half: usi
     );
 }
 
+/// Fused canonical add and subtract over shifted lanes: `u_s` and `w_s`
+/// are canonical (below `p`), and `q_s` holds the shifted `p - u` prepared
+/// from `u_s`. Returns canonical raw `(u + w, u - w)` over four lanes.
+///
+/// The shifted biases of `u_s` and `w_s` add to `2^64 ≡ 0 (mod 2^64)`, so
+/// their wrapped sum is the raw `u + w`; adding `eps == 2^64 − p` there is
+/// the exact `u + w − p` whenever `u + w ≥ p`, whether or not `u + w`
+/// crossed `2^64`. A signed compare of shifted lanes is the unsigned
+/// compare of the canonical values, so `cmpgt(q_s, w_s)` marks
+/// `u + w < p` and its complement puts the `u + w == p` boundary on the
+/// corrected side. The wrapped `u_s − w_s` is the raw `u − w`; where it
+/// borrows (`w > u`) it carries `2^64 == p + eps`, so subtracting `eps`
+/// leaves the canonical `u − w + p`.
+#[archmage::rite(v3)]
+fn add_sub_s(u_s: __m256i, w_s: __m256i, q_s: __m256i, eps: __m256i) -> (__m256i, __m256i) {
+    let sum_mask = _mm256_cmpgt_epi64(q_s, w_s);
+    let sum = _mm256_add_epi64(
+        _mm256_add_epi64(u_s, w_s),
+        _mm256_andnot_si256(sum_mask, eps),
+    );
+    let d = _mm256_sub_epi64(u_s, w_s);
+    let diff = _mm256_sub_epi64(d, _mm256_and_si256(_mm256_cmpgt_epi64(w_s, u_s), eps));
+    (sum, diff)
+}
+
 /// One butterfly row pair over one 32-byte lane group, AVX2, from the raw
 /// low and high vectors and a canonical twiddle broadcast. Returns the
 /// canonical `low + tw · high` and `low - tw · high` lane vectors.
 ///
 /// The raw low lane canonicalizes through the shifted compare and the raw
 /// high lane joins the split-fold product without normalizing, so every raw
-/// lane bit pattern is legal. Both canonical operands stay shifted through
-/// the unsigned compares — a signed compare of shifted lanes is the
-/// unsigned compare of the canonical values — and the fused add and
-/// subtract complete in the raw domain, so both returned vectors are
-/// canonical and store directly.
+/// lane bit pattern is legal. `p - u` is prepared from the low lane before
+/// the product, keeping it off the product's critical path, and the fused
+/// add and subtract complete as in [`add_sub_s`]. Both returned vectors
+/// are canonical and store directly.
 #[archmage::rite(v3)]
 #[must_use]
 pub(super) fn butterfly_lanes_avx2(
@@ -559,26 +584,70 @@ pub(super) fn butterfly_lanes_avx2(
     let pcst = _mm256_set1_epi64x(P);
     // Canonical low: shifted compare. The canonical lane stays shifted.
     let u_s = canon_s(_mm256_xor_si256(u_raw, sign), sp_c, eps);
+    // `p - u`, shifted, ready before the product.
+    let q_s = _mm256_sub_epi64(pcst, u_s);
     // The raw high lane joins the product without normalizing; one
     // conditional subtract canonicalizes the shifted fold.
     let (hi, lo) = mul_wide(cvec, v_raw);
     let w_s = canon_s(reduce_wide_s(hi, lo, eps), sp_c, eps);
-    // Subtracting shifted lanes yields the raw difference, so the
-    // corrections run in the raw domain.
-    // low' = u + w mod p: `q_s` holds shifted `p - w`, the borrow marks
-    // `q > u` (that is `u + w < p`), and the borrowed lane gains `p` from
-    // its wrapped `u + w - p + 2^64`.
-    let q_s = _mm256_sub_epi64(pcst, w_s);
-    let sum = _mm256_add_epi64(
-        _mm256_sub_epi64(u_s, q_s),
-        _mm256_and_si256(_mm256_cmpgt_epi64(q_s, u_s), pcst),
-    );
-    // high' = u - w mod p: the borrow marks `w > u`; the wrapped difference
-    // carries `2^64 == p + eps`, so subtracting `eps` leaves `u - w + p`,
-    // below `p` exactly because `w > u`.
-    let d = _mm256_sub_epi64(u_s, w_s);
-    let diff = _mm256_sub_epi64(d, _mm256_and_si256(_mm256_cmpgt_epi64(w_s, u_s), eps));
-    (sum, diff)
+    add_sub_s(u_s, w_s, q_s, eps)
+}
+
+/// One butterfly row pair over one 32-byte lane group for the unit
+/// twiddle: the high lane needs no product, only its canonical form.
+/// Returns canonical `(u + v, u - v)` over four lanes.
+///
+/// Both raw lanes canonicalize through the shifted compare — one
+/// conditional subtract covers every raw `u64`, since `2^64 < 2p` — and
+/// the fused add and subtract complete as in [`add_sub_s`].
+#[archmage::rite(v3)]
+#[must_use]
+pub(super) fn butterfly_lanes_unit_avx2(u_raw: __m256i, v_raw: __m256i) -> (__m256i, __m256i) {
+    let eps = _mm256_set1_epi64x(EPS);
+    let sign = _mm256_set1_epi64x(SIGN);
+    let sp_c = _mm256_set1_epi64x(SHIFTED_P);
+    let pcst = _mm256_set1_epi64x(P);
+    let u_s = canon_s(_mm256_xor_si256(u_raw, sign), sp_c, eps);
+    let w_s = canon_s(_mm256_xor_si256(v_raw, sign), sp_c, eps);
+    let q_s = _mm256_sub_epi64(pcst, u_s);
+    add_sub_s(u_s, w_s, q_s, eps)
+}
+
+/// The exact 128-bit `v · 2^k` over four raw lanes, `1 <= k < 64`: the top
+/// `k` bits shift into `hi` and the remaining bits shift into `lo`, so the
+/// pair holds the product without a multiply. Variable shift counts of
+/// `1..63` never saturate.
+#[archmage::rite(v3)]
+fn shift_wide(v: __m256i, k: u32) -> (__m256i, __m256i) {
+    let kvec = _mm256_set1_epi64x(i64::from(k));
+    let nkvec = _mm256_set1_epi64x(i64::from(64 - k));
+    (_mm256_srlv_epi64(v, nkvec), _mm256_sllv_epi64(v, kvec))
+}
+
+/// One butterfly row pair over one 32-byte lane group for a `±2^k`
+/// twiddle, `1 <= k < 64`: the product is the exact shift pair, which the
+/// split fold reduces like any 128-bit product. Returns the canonical
+/// `(low + tw · high, low - tw · high)` lane vectors.
+#[archmage::rite(v3)]
+#[must_use]
+pub(super) fn butterfly_lanes_shift_avx2(
+    u_raw: __m256i,
+    v_raw: __m256i,
+    k: u32,
+    negate: bool,
+) -> (__m256i, __m256i) {
+    let (hi, lo) = shift_wide(v_raw, k);
+    let eps = _mm256_set1_epi64x(EPS);
+    let sign = _mm256_set1_epi64x(SIGN);
+    let sp_c = _mm256_set1_epi64x(SHIFTED_P);
+    let pcst = _mm256_set1_epi64x(P);
+    let u_s = canon_s(_mm256_xor_si256(u_raw, sign), sp_c, eps);
+    let q_s = _mm256_sub_epi64(pcst, u_s);
+    let w_s = canon_s(reduce_wide_s(hi, lo, eps), sp_c, eps);
+    let (sum, diff) = add_sub_s(u_s, w_s, q_s, eps);
+    // `tw = p - 2^k`: the product is the additive inverse of the shifted
+    // one, so the sum and difference outputs trade places.
+    if negate { (diff, sum) } else { (sum, diff) }
 }
 
 /// The portable tail of one butterfly row pair: decode both raw lanes, take
@@ -610,7 +679,9 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
 /// normalizing (the widened pair keeps the remainder exact for arbitrary
 /// raw lanes, as in [`mul_into_avx2`]), and the canonical add and subtract
 /// complete both outputs. Every raw lane bit pattern is legal, and every
-/// stored lane is canonical — zero and unit twiddles included.
+/// stored lane is canonical — zero and unit twiddles included. The unit
+/// and `±2^k` twiddles skip the product: the unit path canonicalizes both
+/// lanes, and the shift path reduces the exact 128-bit shift pair.
 ///
 /// # Panics
 ///
@@ -639,12 +710,25 @@ pub fn butterfly_dit_stage_avx2(
             .zip(highs.chunks_exact_mut(row_len))
             .zip(twiddles)
         {
+            // Per-row dispatch: the unit and `±2^k` twiddles skip the
+            // product, the generic path keeps it.
+            let kind = super::twiddle_kind(tw.to_raw());
             let cvec = _mm256_set1_epi64x(tw.to_raw() as i64);
             let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
             let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
             for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
-                let (sum, diff) =
-                    butterfly_lanes_avx2(_mm256_loadu_si256(&*dl), _mm256_loadu_si256(&*dh), cvec);
+                let u = _mm256_loadu_si256(&*dl);
+                let v = _mm256_loadu_si256(&*dh);
+                let (sum, diff) = match kind {
+                    TwiddleKind::Unit => butterfly_lanes_unit_avx2(u, v),
+                    TwiddleKind::NegUnit => {
+                        let (sum, diff) = butterfly_lanes_unit_avx2(u, v);
+                        (diff, sum)
+                    }
+                    TwiddleKind::Shift(k) => butterfly_lanes_shift_avx2(u, v, k, false),
+                    TwiddleKind::NegShift(k) => butterfly_lanes_shift_avx2(u, v, k, true),
+                    TwiddleKind::Generic => butterfly_lanes_avx2(u, v, cvec),
+                };
                 _mm256_storeu_si256(dl, sum);
                 _mm256_storeu_si256(dh, diff);
             }

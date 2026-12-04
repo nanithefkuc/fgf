@@ -16,6 +16,7 @@
 //! entry loads [`SCREEN_LANES`] lanes of each operand into registers and
 //! canonicalizes them only when one carries it, before any store.
 
+use super::TwiddleKind;
 use crate::field::Elem;
 use crate::field::mersenne31;
 use crate::field::quad_mersenne31::QuadMersenne31;
@@ -116,11 +117,13 @@ fn cmul_vec(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
 }
 
 /// The coefficient broadcasts every coefficient multiply entry builds:
-/// `cr` and `ci` as-is, plus `p - ci` for the negated imaginary product.
-/// Both limbs enter canonical.
+/// `cr` and `ci` as-is, plus `nci` holding `p - ci` for the negated
+/// imaginary product — zero when `ci` is zero, so the negated product
+/// vanishes exactly and the accumulators stay inside [`cmul`]'s proven
+/// range. Both limbs enter canonical.
 #[archmage::rite(v4)]
 fn coeff_vectors(cr: u32, ci: u32) -> (__m512i, __m512i, __m512i) {
-    let nci = mersenne31::MODULUS - ci;
+    let nci = if ci == 0 { 0 } else { mersenne31::MODULUS - ci };
     (
         _mm512_set1_epi32(cr.cast_signed()),
         _mm512_set1_epi32(ci.cast_signed()),
@@ -335,6 +338,100 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<QuadMersenne31>) {
     }
 }
 
+/// One butterfly row pair over one 64-byte element group, from the raw low
+/// and high vectors and prepared coefficient broadcasts. Returns the
+/// canonical `low + tw · high` and `low - tw · high` element vectors.
+///
+/// The low element canonicalizes through the full min chain; the high
+/// element canonicalizes with a single subtract-and-min, which leaves its
+/// limbs in `0..=p + 1` — inside [`cmul`]'s proven accumulator range with
+/// coefficient broadcasts at most `p - 1`. The deferred complex product
+/// and the single-step add and borrow-aware subtract complete both
+/// outputs, matching the AVX2 stage limb for limb.
+#[archmage::rite(v4)]
+#[must_use]
+fn butterfly_lanes(
+    u_raw: __m512i,
+    v_raw: __m512i,
+    cr_v: __m512i,
+    ci_v: __m512i,
+    nci: __m512i,
+    p: __m512i,
+) -> (__m512i, __m512i) {
+    let u = min_chain(u_raw, p);
+    // A single subtract-and-min keeps the product's input limbs in
+    // `0..=p + 1`; the twiddle broadcasts stay at most `p - 1`, so the
+    // deferred accumulators stay inside `reduce_pair`'s proven range.
+    let v = _mm512_min_epu32(v_raw, _mm512_sub_epi32(v_raw, p));
+    let w = cmul(v, cr_v, ci_v, nci, p);
+    // Canonical limbs sum to at most `2p - 2` per lane, so one
+    // subtract-and-min completes the reduction.
+    let sum = _mm512_add_epi32(u, w);
+    let low = _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p));
+    // The unsigned min of the wrapping difference and its `+p` fixup is
+    // already canonical for canonical limbs.
+    let diff = _mm512_sub_epi32(u, w);
+    let high = _mm512_min_epu32(diff, _mm512_add_epi32(diff, p));
+    (low, high)
+}
+
+/// One butterfly row pair over one 64-byte element group for the unit
+/// twiddle: the high element needs no product, only its canonical form.
+/// Returns canonical `(u + v, u - v)` over eight elements.
+///
+/// Both raw elements canonicalize through the full min chain — the
+/// subtract must see limbs below `p` — and the single-step add and
+/// subtract complete both outputs.
+#[archmage::rite(v4)]
+#[must_use]
+fn butterfly_lanes_unit(u_raw: __m512i, v_raw: __m512i, p: __m512i) -> (__m512i, __m512i) {
+    let u = min_chain(u_raw, p);
+    let v = min_chain(v_raw, p);
+    let sum = _mm512_add_epi32(u, v);
+    let low = _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p));
+    let diff = _mm512_sub_epi32(u, v);
+    let high = _mm512_min_epu32(diff, _mm512_add_epi32(diff, p));
+    (low, high)
+}
+
+/// One butterfly row pair over one 64-byte element group for the `±i`
+/// twiddle: the product swaps each element's limbs and negates one of
+/// them. Returns canonical `(u + tw · v, u - tw · v)` over eight elements.
+///
+/// `i · (a, b) = (−b, a) = (p − b, a)` and `−i · (a, b) = (b, p − a)`: a
+/// limbwise swap, one `p − x` subtract, and one blend. Both raw elements
+/// canonicalize through the full min chain first, so the swapped limb is
+/// below `p` and the negated limb reaches at most `p`, the redundant zero
+/// at `b == 0`. The single-step add and subtract stay exact there: the
+/// wrapped `u − p` regains `u` when its `+p` fixup crosses `2^32`, so the
+/// product limb needs no extra reduction.
+#[archmage::rite(v4)]
+#[must_use]
+fn butterfly_lanes_imag(
+    u_raw: __m512i,
+    v_raw: __m512i,
+    negate: bool,
+    p: __m512i,
+) -> (__m512i, __m512i) {
+    let u = min_chain(u_raw, p);
+    let v = min_chain(v_raw, p);
+    // Swap each element's (re, im) pair, negate every limb, and blend back
+    // the un-negated second limb: `+i` keeps `(p − b, a)` and `−i` keeps
+    // `(b, p − a)`.
+    let swapped = _mm512_shuffle_epi32::<0b1011_0001>(v);
+    let negated = _mm512_sub_epi32(p, swapped);
+    let w = if negate {
+        _mm512_mask_blend_epi32(0x5555, negated, swapped)
+    } else {
+        _mm512_mask_blend_epi32(ODD_LANES, negated, swapped)
+    };
+    let sum = _mm512_add_epi32(u, w);
+    let low = _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p));
+    let diff = _mm512_sub_epi32(u, w);
+    let high = _mm512_min_epu32(diff, _mm512_add_epi32(diff, p));
+    (low, high)
+}
+
 /// One radix-2 DIT butterfly stage over QM31 elements, AVX-512.
 ///
 /// `rows` holds whole blocks of `2 * half` contiguous `row_len`-byte rows:
@@ -344,13 +441,15 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<QuadMersenne31>) {
 /// The twiddles enter through `twiddle` as canonical `(re, im)` limbs, so a
 /// structurally matched component row reads its raw words in place. Eight
 /// complex elements per vector share the fused single-pass body of the
-/// AVX2 stage: both elements canonicalize through the min chain on load,
-/// the canonical high element joins the deferred complex product, and the
-/// min-chain add and the borrow-aware subtract complete both outputs. Every
-/// raw element bit pattern is legal, and every stored limb is canonical —
-/// zero and unit twiddles included. The 32-byte remainder of each row pair
-/// runs the AVX2 lane pair, and its own sub-lane remainder runs the
-/// portable tail.
+/// AVX2 stage: both elements canonicalize, the canonical high element
+/// joins the deferred complex product, and the single-step add and the
+/// borrow-aware subtract complete both outputs. Every raw element bit
+/// pattern is legal, and every stored limb is canonical — zero, unit, and
+/// imaginary-unit twiddles included. The unit and `±i` twiddles skip the
+/// product: the unit path copies the canonical high element, and the
+/// imaginary path swaps limbs and negates one of them. The 32-byte
+/// remainder of each row pair runs the matching AVX2 lane pair, and its
+/// own sub-lane remainder runs the portable tail.
 ///
 /// # Panics
 ///
@@ -381,42 +480,51 @@ pub fn butterfly_dit_stage_avx512(
             .zip(highs.chunks_exact_mut(row_len))
             .enumerate()
         {
-            let [cr, ci] = twiddle(j);
-            let (cr_v, ci_v, nci) = coeff_vectors(cr, ci);
+            let tw = twiddle(j);
+            // Per-row dispatch: the unit and `±i` twiddles skip the
+            // product, the generic path keeps it.
+            let kind = super::twiddle_kind(tw);
+            let (cr_v, ci_v, nci) = coeff_vectors(tw[0], tw[1]);
             let (low_lanes, low_rest) = low.as_chunks_mut::<64>();
             let (high_lanes, high_rest) = high.as_chunks_mut::<64>();
             for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
-                let u = min_chain(_mm512_loadu_si512(&*dl), p);
-                let v = min_chain(_mm512_loadu_si512(&*dh), p);
-                let w = cmul(v, cr_v, ci_v, nci, p);
-                // Canonical limbs sum to at most `2p - 2` per lane, so one
-                // subtract-and-min completes the reduction.
-                let sum = _mm512_add_epi32(u, w);
-                _mm512_storeu_si512(dl, _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p)));
-                // The unsigned min of the wrapping difference and its `+p`
-                // fixup is already canonical for canonical limbs.
-                let diff = _mm512_sub_epi32(u, w);
-                _mm512_storeu_si512(dh, _mm512_min_epu32(diff, _mm512_add_epi32(diff, p)));
+                let u = _mm512_loadu_si512(&*dl);
+                let v = _mm512_loadu_si512(&*dh);
+                let (low_v, high_v) = match kind {
+                    TwiddleKind::Unit => butterfly_lanes_unit(u, v, p),
+                    TwiddleKind::PosI => butterfly_lanes_imag(u, v, false, p),
+                    TwiddleKind::NegI => butterfly_lanes_imag(u, v, true, p),
+                    TwiddleKind::Generic => butterfly_lanes(u, v, cr_v, ci_v, nci, p),
+                };
+                _mm512_storeu_si512(dl, low_v);
+                _mm512_storeu_si512(dh, high_v);
             }
-            // The 32-byte remainder runs the AVX2 lane pair.
+            // The 32-byte remainder runs the matching AVX2 lane pair.
             let (low_32, low_tail) = low_rest.as_chunks_mut::<32>();
             let (high_32, high_tail) = high_rest.as_chunks_mut::<32>();
             if !low_32.is_empty() {
                 let p32 = _mm256_set1_epi32(P);
-                let (cr_v, ci_mixed) = super::avx2::coeff_vectors(cr, ci);
+                let (cr_v, ci_v, nci) = super::avx2::coeff_vectors(tw[0], tw[1]);
                 for (dl, dh) in low_32.iter_mut().zip(high_32.iter_mut()) {
-                    let (sum, diff) = super::avx2::butterfly_lanes_avx2(
-                        _mm256_loadu_si256(&*dl),
-                        _mm256_loadu_si256(&*dh),
-                        cr_v,
-                        ci_mixed,
-                        p32,
-                    );
-                    _mm256_storeu_si256(dl, sum);
-                    _mm256_storeu_si256(dh, diff);
+                    let u = _mm256_loadu_si256(&*dl);
+                    let v = _mm256_loadu_si256(&*dh);
+                    let (low_v, high_v) = match kind {
+                        TwiddleKind::Unit => super::avx2::butterfly_lanes_unit_avx2(u, v, p32),
+                        TwiddleKind::PosI => {
+                            super::avx2::butterfly_lanes_imag_avx2(u, v, false, p32)
+                        }
+                        TwiddleKind::NegI => {
+                            super::avx2::butterfly_lanes_imag_avx2(u, v, true, p32)
+                        }
+                        TwiddleKind::Generic => {
+                            super::avx2::butterfly_lanes_avx2(u, v, cr_v, ci_v, nci, p32)
+                        }
+                    };
+                    _mm256_storeu_si256(dl, low_v);
+                    _mm256_storeu_si256(dh, high_v);
                 }
             }
-            tail_butterfly(low_tail, high_tail, Elem { raw: [cr, ci] });
+            tail_butterfly(low_tail, high_tail, Elem { raw: tw });
         }
     }
 }

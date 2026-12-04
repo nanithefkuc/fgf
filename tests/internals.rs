@@ -3245,6 +3245,158 @@ fn limb(element: &[u8], index: usize) -> u32 {
     u32::from_le_bytes(element[index * 4..index * 4 + 4].try_into().unwrap())
 }
 
+/// Direct radix-2 DIT butterfly stages past dispatch: every `±2^k`
+/// Goldilocks twiddle plus zero and generic controls, against the
+/// independent `u128` oracle, with every lane forced to a raw edge value
+/// and the 32-byte remainder shapes of the AVX-512 stage covered.
+#[test]
+fn proven_goldilocks_butterfly_stage_shift_twiddles_match_oracle() {
+    const P: u64 = 0xFFFF_FFFF_0000_0001;
+    const ROW_LENS: [usize; 6] = [32, 40, 64, 96, 104, 128];
+    const EDGES: [u64; 6] = [P, P + 1, u64::MAX, 0, 1, P - 1];
+    // Every power of two and its additive inverse, then zero and two
+    // generic controls.
+    let mut twiddle_values: Vec<u64> = (0..64u32)
+        .flat_map(|k| [1u64 << k, P - (1u64 << k)])
+        .collect();
+    twiddle_values.push(0);
+    twiddle_values.push(0x1234_5678_9ABC_DEF0 % P);
+    twiddle_values.push(P - 0x1234_5678_9ABC_DEF0 % P);
+    for_vector_kernels(|token| {
+        for &c in &twiddle_values {
+            for &row_len in &ROW_LENS {
+                let stage_bytes = 2 * row_len;
+                // Every lane forced onto a raw edge value; the cycle of
+                // six puts both raw modulus aliases and both extremes into
+                // even the shortest row.
+                let mut rows = vec![0u8; stage_bytes];
+                for (i, lane) in rows.chunks_exact_mut(8).enumerate() {
+                    lane.copy_from_slice(&EDGES[i % EDGES.len()].to_le_bytes());
+                }
+                // The independent oracle: reduce both raw words, take the
+                // twiddle product, then add and subtract canonically.
+                let mut want = vec![0u8; stage_bytes];
+                let (want_low, want_high) = want.split_at_mut(row_len);
+                let wide = u128::from(P);
+                for (((l, h), wl), wh) in rows[..row_len]
+                    .chunks_exact(8)
+                    .zip(rows[row_len..].chunks_exact(8))
+                    .zip(want_low.chunks_exact_mut(8))
+                    .zip(want_high.chunks_exact_mut(8))
+                {
+                    let u = u128::from(u64::from_le_bytes(l.try_into().unwrap())) % wide;
+                    let v = u128::from(u64::from_le_bytes(h.try_into().unwrap())) % wide;
+                    let w = v * u128::from(c) % wide;
+                    let sum = u + w;
+                    wl.copy_from_slice(
+                        &(if sum >= wide { sum - wide } else { sum } as u64).to_le_bytes(),
+                    );
+                    let diff = if u >= w { u - w } else { u + wide - w };
+                    wh.copy_from_slice(&(diff as u64).to_le_bytes());
+                }
+                let twiddles = [fgf::Elem::<fgf::prime::Goldilocks>::from_raw(c)];
+                vector_entry!(
+                    token,
+                    x86::goldilocks::butterfly_dit_stage_avx2,
+                    x86::goldilocks::butterfly_dit_stage_avx512,
+                    &mut rows,
+                    row_len,
+                    &twiddles => {
+                        assert_eq!(
+                            rows, want,
+                            "goldilocks shift twiddle {c:#x} row_len {row_len}"
+                        );
+                    }
+                );
+            }
+        }
+    });
+}
+
+/// Direct radix-2 DIT butterfly stages past dispatch: complex zero, the
+/// unit and its additive inverse, both imaginary units, and generic
+/// twiddles against the independent complex oracle, with every limb forced
+/// to a raw edge value and the 32-byte remainder shapes of the AVX-512
+/// stage covered.
+#[test]
+fn proven_quad_mersenne31_butterfly_stage_corner_twiddles_match_oracle() {
+    const P: u32 = 0x7FFF_FFFF;
+    const ROW_LENS: [usize; 6] = [32, 40, 64, 96, 104, 128];
+    const EDGES: [u32; 7] = [P, P + 1, u32::MAX, 0x8000_0000, 0, 1, P - 1];
+    const TWIDDLES: [[u32; 2]; 7] = [
+        [0, 0],
+        [1, 0],
+        [P - 1, 0],
+        [0, 1],
+        [0, P - 1],
+        [0x1234_5678, 0x0765_4321],
+        [P - 2, 3],
+    ];
+    /// The independent limb fold: one `2^31 ≡ 1` split plus one
+    /// conditional subtract, valid for every raw `u32`.
+    fn fold(x: u32) -> u32 {
+        let s = u64::from(x & P) + u64::from(x >> 31);
+        (if s >= u64::from(P) {
+            s - u64::from(P)
+        } else {
+            s
+        }) as u32
+    }
+    for_vector_kernels(|token| {
+        for &tw in &TWIDDLES {
+            for &row_len in &ROW_LENS {
+                let stage_bytes = 2 * row_len;
+                // Every limb forced onto a raw edge value; the real and
+                // imaginary cycles are offset so both limbs of an element
+                // differ.
+                let mut rows = vec![0u8; stage_bytes];
+                for (i, element) in rows.chunks_exact_mut(8).enumerate() {
+                    element[..4].copy_from_slice(&EDGES[i % EDGES.len()].to_le_bytes());
+                    element[4..8].copy_from_slice(&EDGES[(i + 3) % EDGES.len()].to_le_bytes());
+                }
+                // The independent oracle: reduce both raw elements, take
+                // the complex twiddle product, then add and subtract
+                // canonically per limb.
+                let mut want = vec![0u8; stage_bytes];
+                let (want_low, want_high) = want.split_at_mut(row_len);
+                let wide = u128::from(P);
+                let p2 = wide * wide;
+                for (((l, h), wl), wh) in rows[..row_len]
+                    .chunks_exact(8)
+                    .zip(rows[row_len..].chunks_exact(8))
+                    .zip(want_low.chunks_exact_mut(8))
+                    .zip(want_high.chunks_exact_mut(8))
+                {
+                    let lr = u128::from(fold(limb(l, 0)));
+                    let li = u128::from(fold(limb(l, 1)));
+                    let vr = u128::from(fold(limb(h, 0)));
+                    let vi = u128::from(fold(limb(h, 1)));
+                    let wr = (vr * u128::from(tw[0]) + p2 - vi * u128::from(tw[1])) % wide;
+                    let wi = (vi * u128::from(tw[0]) + vr * u128::from(tw[1])) % wide;
+                    wl[..4].copy_from_slice(&(((lr + wr) % wide) as u32).to_le_bytes());
+                    wl[4..8].copy_from_slice(&(((li + wi) % wide) as u32).to_le_bytes());
+                    wh[..4].copy_from_slice(&(((lr + wide - wr) % wide) as u32).to_le_bytes());
+                    wh[4..8].copy_from_slice(&(((li + wide - wi) % wide) as u32).to_le_bytes());
+                }
+                vector_entry!(
+                    token,
+                    x86::quad_mersenne31::butterfly_dit_stage_avx2,
+                    x86::quad_mersenne31::butterfly_dit_stage_avx512,
+                    &mut rows,
+                    row_len,
+                    1,
+                    |_| tw => {
+                        assert_eq!(
+                            rows, want,
+                            "qm31 corner twiddle {tw:?} row_len {row_len}"
+                        );
+                    }
+                );
+            }
+        }
+    });
+}
+
 /// The direct prime-lane butterfly-stage entries reject bad geometry before
 /// the first lane: a zero or partial-lane row width, an empty twiddle
 /// table, and a buffer that is not a whole number of row blocks.

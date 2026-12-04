@@ -4,6 +4,36 @@
 //! `sse42`. They share the limb arithmetic of the [`super::mersenne31`] x86
 //! kernels, at `(re, im)` limb pairs.
 
+use crate::field::mersenne31;
+
+/// The per-row twiddle class the DIT butterfly fast paths dispatch on.
+///
+/// `1` needs no product; `±i` is a limb swap and a `p − x` negate; every
+/// other canonical twiddle, zero included, runs the generic deferred
+/// complex product.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TwiddleKind {
+    /// `tw == 1 + 0i`.
+    Unit,
+    /// `tw == i`, the imaginary unit.
+    PosI,
+    /// `tw == −i`.
+    NegI,
+    /// Every other canonical twiddle, including zero.
+    Generic,
+}
+
+/// Classify one canonical QM31 twiddle for the butterfly fast paths.
+pub(super) fn twiddle_kind(tw: [u32; 2]) -> TwiddleKind {
+    const NEG_I: u32 = mersenne31::MODULUS - 1;
+    match tw {
+        [1, 0] => TwiddleKind::Unit,
+        [0, 1] => TwiddleKind::PosI,
+        [0, NEG_I] => TwiddleKind::NegI,
+        _ => TwiddleKind::Generic,
+    }
+}
+
 mod avx2;
 #[cfg(feature = "simd512")]
 mod avx512;

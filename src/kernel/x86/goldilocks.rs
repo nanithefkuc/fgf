@@ -35,6 +35,41 @@ pub use sse42::{
 
 use crate::field::goldilocks;
 
+/// The per-row twiddle class the DIT butterfly fast paths dispatch on.
+///
+/// `1` needs no product at all; `±2^k` reduces to an exact 128-bit shift
+/// that skips every multiply; every other canonical twiddle, zero
+/// included, runs the generic fused product.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TwiddleKind {
+    /// `tw == 1`.
+    Unit,
+    /// `tw == p - 1`, the additive inverse of one.
+    NegUnit,
+    /// `tw == 2^k` with `1 <= k < 64`.
+    Shift(u32),
+    /// `tw == p - 2^k` with `1 <= k < 64`, the additive inverse of `2^k`.
+    NegShift(u32),
+    /// Every other canonical twiddle, including zero.
+    Generic,
+}
+
+/// Classify one canonical Goldilocks twiddle for the butterfly fast
+/// paths.
+pub(super) fn twiddle_kind(tw: u64) -> TwiddleKind {
+    if tw == 1 {
+        TwiddleKind::Unit
+    } else if tw == goldilocks::MODULUS - 1 {
+        TwiddleKind::NegUnit
+    } else if tw.is_power_of_two() {
+        TwiddleKind::Shift(tw.trailing_zeros())
+    } else if (goldilocks::MODULUS - tw).is_power_of_two() {
+        TwiddleKind::NegShift((goldilocks::MODULUS - tw).trailing_zeros())
+    } else {
+        TwiddleKind::Generic
+    }
+}
+
 /// The Goldilocks modulus as a signed lane constant.
 #[allow(clippy::cast_possible_wrap)]
 const P: i64 = goldilocks::MODULUS as i64;

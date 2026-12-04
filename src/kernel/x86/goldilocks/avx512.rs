@@ -11,7 +11,7 @@
 //! here; the remainder descends through the matching AVX2 entry.
 
 use super::{
-    EPS, P, add_assign_avx2, add_assign_scalar_avx2, mul_add_avx2, mul_assign_avx2,
+    EPS, P, TwiddleKind, add_assign_avx2, add_assign_scalar_avx2, mul_add_avx2, mul_assign_avx2,
     mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2, sub_assign_avx2,
     sub_assign_scalar_avx2,
 };
@@ -68,9 +68,10 @@ fn submod(a: __m512i, b: __m512i, c: Consts) -> __m512i {
     _mm512_mask_sub_epi64(d, borrow, d, c.eps)
 }
 
-/// `(x · y) mod p` for any 64-bit words, canonical.
+/// The `(hi, lo)` 128-bit halves of `x · y` over eight lanes, from four
+/// `vpmuludq` half-products.
 #[archmage::rite(v4)]
-fn mulmod(x: __m512i, y: __m512i, c: Consts) -> __m512i {
+fn widen(x: __m512i, y: __m512i, c: Consts) -> (__m512i, __m512i) {
     let x_hi = _mm512_srli_epi64::<32>(x);
     let y_hi = _mm512_srli_epi64::<32>(y);
     let ll = _mm512_mul_epu32(x, y);
@@ -85,6 +86,13 @@ fn mulmod(x: __m512i, y: __m512i, c: Consts) -> __m512i {
         _mm512_srli_epi64::<32>(t1),
     );
     let lo = _mm512_mask_blend_epi32(ODD_LANES, ll, _mm512_slli_epi64::<32>(t1));
+    (hi, lo)
+}
+
+/// Split-fold a 128-bit `(hi, lo)` product into a canonical lane: exact
+/// for every 128-bit pair, since `2^64 ≡ eps` and `2^96 ≡ −1`.
+#[archmage::rite(v4)]
+fn fold_wide(hi: __m512i, lo: __m512i, c: Consts) -> __m512i {
     // lo + 2^64 (2^32 hi_hi + hi_lo) ≡ lo − hi_hi + hi_lo · eps.
     let hi_hi = _mm512_srli_epi64::<32>(hi);
     let borrow = _mm512_cmplt_epu64_mask(lo, hi_hi);
@@ -97,6 +105,13 @@ fn mulmod(x: __m512i, y: __m512i, c: Consts) -> __m512i {
     let carry = _mm512_cmplt_epu64_mask(r, m);
     let r = _mm512_mask_add_epi64(r, carry, r, c.eps);
     canon(r, c)
+}
+
+/// `(x · y) mod p` for any 64-bit words, canonical.
+#[archmage::rite(v4)]
+fn mulmod(x: __m512i, y: __m512i, c: Consts) -> __m512i {
+    let (hi, lo) = widen(x, y, c);
+    fold_wide(hi, lo, c)
 }
 
 /// `dst += src (mod p)`, Goldilocks, AVX-512.
@@ -398,6 +413,46 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
     }
 }
 
+/// One butterfly row pair over one 64-byte lane group for the unit
+/// twiddle: the high lane needs no product, only its canonical form.
+/// Returns canonical `(u + v, u - v)` over eight lanes.
+///
+/// One conditional subtract covers every raw `u64`, since `2^64 < 2p`, and
+/// the canonical add and subtract complete both outputs.
+#[archmage::rite(v4)]
+#[must_use]
+fn butterfly_lanes_unit(u_raw: __m512i, v_raw: __m512i, c: Consts) -> (__m512i, __m512i) {
+    let u = canon(u_raw, c);
+    let w = canon(v_raw, c);
+    (addmod(u, w, c), submod(u, w, c))
+}
+
+/// One butterfly row pair over one 64-byte lane group for a `±2^k`
+/// twiddle, `1 <= k < 64`: the product is the exact 128-bit shift pair,
+/// which the split fold reduces like any 128-bit product. Returns the
+/// canonical `(low + tw · high, low - tw · high)` lane vectors.
+#[archmage::rite(v4)]
+#[must_use]
+fn butterfly_lanes_shift(
+    u_raw: __m512i,
+    v_raw: __m512i,
+    k: u32,
+    negate: bool,
+    c: Consts,
+) -> (__m512i, __m512i) {
+    let kvec = _mm512_set1_epi64(i64::from(k));
+    let nkvec = _mm512_set1_epi64(i64::from(64 - k));
+    let hi = _mm512_srlv_epi64(v_raw, nkvec);
+    let lo = _mm512_sllv_epi64(v_raw, kvec);
+    let u = canon(u_raw, c);
+    let w = fold_wide(hi, lo, c);
+    let sum = addmod(u, w, c);
+    let diff = submod(u, w, c);
+    // `tw = p - 2^k`: the product is the additive inverse of the shifted
+    // one, so the sum and difference outputs trade places.
+    if negate { (diff, sum) } else { (sum, diff) }
+}
+
 /// One radix-2 DIT butterfly stage over Goldilocks lanes, AVX-512.
 ///
 /// `rows` holds whole blocks of `2 * twiddles.len()` contiguous
@@ -410,9 +465,11 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
 /// one-subtraction range proof, the raw high lane joins the product without
 /// normalizing, and the canonical add and subtract complete both outputs.
 /// Every raw lane bit pattern is legal, and every stored lane is canonical
-/// — zero and unit twiddles included. The 32-byte remainder of each row
-/// pair runs the AVX2 lane pair, and its own sub-lane remainder runs the
-/// portable tail.
+/// — zero and unit twiddles included. The unit and `±2^k` twiddles skip
+/// the product: the unit path canonicalizes both lanes, and the shift path
+/// reduces the exact 128-bit shift pair. The 32-byte remainder of each row
+/// pair runs the matching AVX2 lane pair, and its own sub-lane remainder
+/// runs the portable tail.
 ///
 /// # Panics
 ///
@@ -442,27 +499,56 @@ pub fn butterfly_dit_stage_avx512(
             .zip(highs.chunks_exact_mut(row_len))
             .zip(twiddles)
         {
+            // Per-row dispatch: the unit and `±2^k` twiddles skip the
+            // product, the generic path keeps it.
+            let kind = super::twiddle_kind(tw.to_raw());
             let cvec = _mm512_set1_epi64(tw.to_raw().cast_signed());
             let (low_lanes, low_rest) = low.as_chunks_mut::<64>();
             let (high_lanes, high_rest) = high.as_chunks_mut::<64>();
             for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
-                let u = canon(_mm512_loadu_si512(&*dl), c);
-                // The raw high lane joins the product without normalizing.
-                let w = mulmod(cvec, _mm512_loadu_si512(&*dh), c);
-                _mm512_storeu_si512(dl, addmod(u, w, c));
-                _mm512_storeu_si512(dh, submod(u, w, c));
+                let u = _mm512_loadu_si512(&*dl);
+                let v = _mm512_loadu_si512(&*dh);
+                let (sum, diff) = match kind {
+                    TwiddleKind::Unit => butterfly_lanes_unit(u, v, c),
+                    TwiddleKind::NegUnit => {
+                        let (sum, diff) = butterfly_lanes_unit(u, v, c);
+                        (diff, sum)
+                    }
+                    TwiddleKind::Shift(k) => butterfly_lanes_shift(u, v, k, false, c),
+                    TwiddleKind::NegShift(k) => butterfly_lanes_shift(u, v, k, true, c),
+                    TwiddleKind::Generic => {
+                        let u = canon(u, c);
+                        // The raw high lane joins the product without
+                        // normalizing.
+                        let w = mulmod(cvec, v, c);
+                        (addmod(u, w, c), submod(u, w, c))
+                    }
+                };
+                _mm512_storeu_si512(dl, sum);
+                _mm512_storeu_si512(dh, diff);
             }
-            // The 32-byte remainder runs the AVX2 lane pair.
+            // The 32-byte remainder runs the matching AVX2 lane pair.
             let (low_32, low_tail) = low_rest.as_chunks_mut::<32>();
             let (high_32, high_tail) = high_rest.as_chunks_mut::<32>();
             if !low_32.is_empty() {
                 let cvec = _mm256_set1_epi64x(tw.to_raw().cast_signed());
                 for (dl, dh) in low_32.iter_mut().zip(high_32.iter_mut()) {
-                    let (sum, diff) = super::avx2::butterfly_lanes_avx2(
-                        _mm256_loadu_si256(&*dl),
-                        _mm256_loadu_si256(&*dh),
-                        cvec,
-                    );
+                    let u = _mm256_loadu_si256(&*dl);
+                    let v = _mm256_loadu_si256(&*dh);
+                    let (sum, diff) = match kind {
+                        TwiddleKind::Unit => super::avx2::butterfly_lanes_unit_avx2(u, v),
+                        TwiddleKind::NegUnit => {
+                            let (sum, diff) = super::avx2::butterfly_lanes_unit_avx2(u, v);
+                            (diff, sum)
+                        }
+                        TwiddleKind::Shift(k) => {
+                            super::avx2::butterfly_lanes_shift_avx2(u, v, k, false)
+                        }
+                        TwiddleKind::NegShift(k) => {
+                            super::avx2::butterfly_lanes_shift_avx2(u, v, k, true)
+                        }
+                        TwiddleKind::Generic => super::avx2::butterfly_lanes_avx2(u, v, cvec),
+                    };
                     _mm256_storeu_si256(dl, sum);
                     _mm256_storeu_si256(dh, diff);
                 }
