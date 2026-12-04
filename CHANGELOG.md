@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Convert between byte-per-element vectors and bit-packed GF(2) buffers with
+  `ops::bits::pack_bytes_into` and `ops::bits::unpack_bytes_into`.
+  [#183](https://github.com/nanithefkuc/fgf/issues/183).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed

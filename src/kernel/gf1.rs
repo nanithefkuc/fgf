@@ -339,6 +339,60 @@ pub(crate) fn xor_gather(dst: &mut [u8], srcs: &[&[u8]], mut selector: u64) {
     }
 }
 
+/// Packs one byte per element into bit-packed GF(2): element `i` is one
+/// when `src[i]` is nonzero, stored LSB-first in bit `i % 8` of byte
+/// `i / 8`.
+///
+/// Writes every byte of `dst` up to `src.len().div_ceil(8)`; the padding
+/// bits of the final written byte are zero. Whole eight-byte groups walk
+/// fixed-size chunks so no output write carries a bounds check.
+pub(crate) fn pack(dst: &mut [u8], src: &[u8]) {
+    debug_assert!(dst.len() >= src.len().div_ceil(8));
+
+    let (chunks, tail) = src.as_chunks::<8>();
+    let (dst_full, dst_rest) = dst.split_at_mut(chunks.len());
+    for (d, chunk) in dst_full.iter_mut().zip(chunks) {
+        let mut byte = 0u8;
+        for (j, &value) in chunk.iter().enumerate() {
+            byte |= u8::from(value != 0) << j;
+        }
+        *d = byte;
+    }
+    if !tail.is_empty() {
+        let mut byte = 0u8;
+        for (j, &value) in tail.iter().enumerate() {
+            byte |= u8::from(value != 0) << j;
+        }
+        dst_rest[0] = byte;
+    }
+}
+
+/// Unpacks bit-packed GF(2) into one byte per element: byte `i` of `dst`
+/// is exactly `0` or `1`, read from bit `i % 8` of byte `i / 8` of `src`.
+///
+/// Reads only the bytes that hold live bits; bits at or past `dst.len()`
+/// never reach the output. Whole eight-byte groups walk fixed-size chunks
+/// so no output write carries a bounds check.
+pub(crate) fn unpack(dst: &mut [u8], src: &[u8]) {
+    debug_assert!(src.len() >= dst.len().div_ceil(8));
+
+    let full = dst.len() / 8;
+    let (src_full, src_rest) = src.split_at(full);
+    let (dst_full, dst_rest) = dst.split_at_mut(full * 8);
+    let (dst_chunks, _) = dst_full.as_chunks_mut::<8>();
+    for (chunk, &byte) in dst_chunks.iter_mut().zip(src_full) {
+        for (j, d) in chunk.iter_mut().enumerate() {
+            *d = (byte >> j) & 1;
+        }
+    }
+    if !dst_rest.is_empty() {
+        let byte = src_rest[0];
+        for (j, d) in dst_rest.iter_mut().enumerate() {
+            *d = (byte >> j) & 1;
+        }
+    }
+}
+
 /// Clears (`set == false`) or sets (`set == true`) the live bits of word `w`
 /// of `dst`; a word running past the end of the buffer falls back to masked
 /// bytes.

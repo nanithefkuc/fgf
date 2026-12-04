@@ -1,7 +1,8 @@
 //! The bit-packed GF(2) surface: whole-buffer and range XOR, elementwise
-//! AND, the prepared [`XorRange`], weight, dot product, and subset-XOR
-//! gather, at short, resident, and nonresident geometries, plus the
-//! empty-range and zero-length special routes.
+//! AND, the prepared [`XorRange`], weight, dot product, subset-XOR
+//! gather, and the byte-per-bit conversions, at short, resident, and
+//! nonresident geometries, plus the empty-range and zero-length special
+//! routes.
 //!
 //! The field label of every case is `gf2-packed-bits`: elements are bits,
 //! eight per byte, LSB-first, with caller-maintained zero padding past the
@@ -39,6 +40,8 @@ const API_SET_RANGE: &[&str] = &["fgf::ops::bits::set_range"];
 const API_WEIGHT: &[&str] = &["fgf::ops::bits::weight"];
 const API_DOT: &[&str] = &["fgf::ops::bits::dot_product", "fgf::FieldElem::is_one"];
 const API_XOR_GATHER: &[&str] = &["fgf::ops::bits::xor_gather"];
+const API_PACK_BYTES_INTO: &[&str] = &["fgf::ops::bits::pack_bytes_into"];
+const API_UNPACK_BYTES_INTO: &[&str] = &["fgf::ops::bits::unpack_bytes_into"];
 const API_EMPTY_ROUTES: &[&str] = &[
     "fgf::ops::bits::xor_range",
     "fgf::ops::bits::xor_range_with",
@@ -115,6 +118,28 @@ pub fn register() {
             1,
             Scope::Steady,
             run_xor_assign,
+        );
+        bits_case(
+            "pack-bytes-into",
+            size,
+            API_PACK_BYTES_INTO,
+            bits,
+            bits::bytes_for(bits),
+            1,
+            1,
+            Scope::Steady,
+            run_pack_bytes_into,
+        );
+        bits_case(
+            "unpack-bytes-into",
+            size,
+            API_UNPACK_BYTES_INTO,
+            bits,
+            bits::bytes_for(bits),
+            1,
+            1,
+            Scope::Steady,
+            run_unpack_bytes_into,
         );
     }
     bits_case(
@@ -294,6 +319,52 @@ fn run_xor_assign(case: &Case, ctx: &CaseCtx) {
     }
     registry::time(case, ctx, fgf::backend().name(), || {
         bits::xor_assign(black_box(&mut dst), black_box(&src));
+        fixture::observe(dst.len());
+    });
+}
+
+fn run_pack_bytes_into(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    let mut seed = seed_for(&case.case);
+    // The byte view holds arbitrary bytes, not a packed buffer.
+    let src = fixture::noise(bits, fixture::lcg(&mut seed));
+    let mut dst = vec![0u8; bytes];
+    {
+        let mut expected = vec![0u8; bytes];
+        for (i, &value) in src.iter().enumerate() {
+            if value != 0 {
+                expected[i / 8] |= 1 << (i % 8);
+            }
+        }
+        dst.fill(0xFF); // a dirty destination proves the full overwrite
+        bits::pack_bytes_into(&mut dst, &src);
+        assert_eq!(dst, expected, "{}: pack oracle", case.case);
+    }
+    registry::time(case, ctx, BACKEND, || {
+        bits::pack_bytes_into(black_box(&mut dst), black_box(&src));
+        fixture::observe(dst.len());
+    });
+}
+
+fn run_unpack_bytes_into(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    let mut seed = seed_for(&case.case);
+    // Dirty padding is deliberate: unpack must ignore it.
+    let src = fixture::noise(bytes, fixture::lcg(&mut seed));
+    let mut dst = vec![0u8; bits];
+    {
+        let mut expected = vec![0u8; bits];
+        for (i, d) in expected.iter_mut().enumerate() {
+            *d = (src[i / 8] >> (i % 8)) & 1;
+        }
+        dst.fill(0xFF);
+        bits::unpack_bytes_into(&mut dst, &src);
+        assert_eq!(dst, expected, "{}: unpack oracle", case.case);
+    }
+    registry::time(case, ctx, BACKEND, || {
+        bits::unpack_bytes_into(black_box(&mut dst), black_box(&src));
         fixture::observe(dst.len());
     });
 }

@@ -12,7 +12,10 @@
 //!   they are zero; it is *caller-maintained*. Range operations leave bits
 //!   outside their range untouched. Whole-buffer operations also process
 //!   padding and preserve zero padding when their inputs satisfy the
-//!   invariant. No operation promises to sanitize nonzero padding.
+//!   invariant. No operation promises to sanitize nonzero padding: dirty
+//!   padding stays dirty, except that `pack_bytes_into` clears the padding
+//!   bits of its final written byte as part of writing it — its surplus
+//!   bytes stay untouched — and `unpack_bytes_into` ignores dirty padding.
 //!
 //! Because a byte holds eight elements and the last byte may be partial, the
 //! element count is not recoverable from the byte length: operations whose
@@ -22,8 +25,9 @@
 //! whole row and the surplus bits are padding like any other.
 //!
 //! Operations split by kind: whole-buffer Boolean algebra, masked bit
-//! ranges with their prepared window, subset combination, and counting,
-//! over the shared byte geometry.
+//! ranges with their prepared window, subset combination, counting, and
+//! byte-per-bit conversion against the byte-per-element lane surface, over
+//! the shared byte geometry.
 //!
 //! Multiplying by a coefficient is masked out of the API on purpose: the
 //! coefficient of GF(2) is a bit — multiply by zero is "skip", by one is
@@ -58,10 +62,12 @@ mod count;
 mod gather;
 mod geometry;
 mod logic;
+mod pack;
 mod range;
 
 pub use count::{dot_product, weight};
 pub use gather::xor_gather;
 pub use geometry::bytes_for;
 pub use logic::{and_assign, and_into, andnot_assign, xor_assign};
+pub use pack::{pack_bytes_into, unpack_bytes_into};
 pub use range::{XorRange, clear_range, set_range, xor_range, xor_range_with};
