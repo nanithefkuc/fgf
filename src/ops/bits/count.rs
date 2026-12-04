@@ -70,10 +70,7 @@ pub fn is_zero(buf: &[u8], bits: usize) -> bool {
     }
     let tail_bits = bits % 8;
     // `check_holds` guarantees a byte at `full_bytes` whenever `tail_bits > 0`.
-    if tail_bits != 0 && buf[full_bytes] & ((1u8 << tail_bits) - 1) != 0 {
-        return false;
-    }
-    true
+    tail_bits == 0 || buf[full_bytes] & ((1u8 << tail_bits) - 1) == 0
 }
 
 /// The GF(2) inner product of two packed vectors: the parity of
