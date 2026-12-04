@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Add the out-of-place row subtraction `ops::sub_into`.
+  [#185](https://github.com/nanithefkuc/fgf/issues/185).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed

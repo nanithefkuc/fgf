@@ -83,6 +83,11 @@ where
     }
 
     #[inline]
+    fn sub_into(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_into::<Self>(proof, dst, a, b);
+    }
+
+    #[inline]
     fn add_assign_rows(proof: RawDispatch, dst: &mut [u8], src: &[u8], row_len: usize) {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_assign_rows::<Self>(
             proof, dst, src, row_len,

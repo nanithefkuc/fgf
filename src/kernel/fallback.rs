@@ -41,6 +41,12 @@ pub(crate) fn sub_assign_rows<F: KernelDispatch>(dst: &mut [u8], src: &[u8], _ro
     F::sub_assign(RawDispatch, dst, src);
 }
 
+/// Out-of-place subtraction: copy the first operand, then subtract in place.
+pub(crate) fn sub_into<F: KernelDispatch>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    dst.copy_from_slice(a);
+    F::sub_assign(RawDispatch, dst, b);
+}
+
 /// One source overwrites many rows through the fused single-row kernel.
 ///
 /// Zero and unit coefficients take the same shortcuts as
@@ -393,6 +399,17 @@ macro_rules! fallback_entry {
             $crate::kernel::fallback::sub_assign_rows::<Self>(dst, src, row_len)
         }
     };
+    (row sub_into) => {
+        #[inline]
+        fn sub_into(
+            _proof: $crate::field::dispatch::RawDispatch,
+            dst: &mut [u8],
+            a: &[u8],
+            b: &[u8],
+        ) {
+            $crate::kernel::fallback::sub_into::<Self>(dst, a, b)
+        }
+    };
     (row mul_into_scatter) => {
         #[inline]
         fn mul_into_scatter(
@@ -689,6 +706,17 @@ macro_rules! fallback_entry {
             row_len: usize,
         ) {
             $crate::kernel::fallback::sub_assign_rows::<F>(dst, src, row_len)
+        }
+    };
+    (storage sub_into) => {
+        #[inline]
+        fn sub_into<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
+            _proof: $crate::field::dispatch::RawDispatch,
+            dst: &mut [u8],
+            a: &[u8],
+            b: &[u8],
+        ) {
+            $crate::kernel::fallback::sub_into::<F>(dst, a, b)
         }
     };
     (storage mul_into_scatter) => {
@@ -1007,14 +1035,14 @@ macro_rules! fallback_entries {
 macro_rules! fallback_defaults {
     (row: $($extra:ident),* $(,)?) => {
         fallback_entries!(
-            row: add_assign_rows, sub_assign_rows, mul_into_scatter,
+            row: add_assign_rows, sub_assign_rows, sub_into, mul_into_scatter,
             mul_add_scatter_with, mul_add_gather_with, mul_into_gather_with,
             mul_add_matrix_at_rows $(, $extra)*
         );
     };
     (storage: $($extra:ident),* $(,)?) => {
         fallback_entries!(
-            storage: add_assign_rows, sub_assign_rows, mul_into_scatter,
+            storage: add_assign_rows, sub_assign_rows, sub_into, mul_into_scatter,
             mul_into_gather, mul_add_scatter_with, mul_add_gather_with,
             mul_into_gather_with, mul_into_gather_plan, mul_into_matrix,
             mul_into_matrix_plan, mul_add_matrix_at, mul_add_matrix_at_rows,

@@ -89,7 +89,7 @@ pub use scatter::{mul_add_scatter, mul_into_scatter};
 pub use single::{
     add_assign, add_assign_rows, add_assign_scalar, mul_add, mul_add_with, mul_assign,
     mul_assign_with, mul_elementwise_assign, mul_elementwise_into, mul_into, mul_into_with,
-    sub_assign, sub_assign_rows, sub_assign_scalar,
+    sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
 };
 
 #[cfg(feature = "alloc")]

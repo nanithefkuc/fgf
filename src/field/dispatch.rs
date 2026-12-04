@@ -84,6 +84,14 @@ pub(crate) trait KernelDispatch: Field {
     /// body, for the same reason.
     fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
+    /// `dst = a - b`, out of place, elementwise field subtraction.
+    ///
+    /// The engine fallback copies `a` into `dst` and runs
+    /// [`KernelDispatch::sub_assign`] — two passes over the destination.
+    /// Backends with a fused single-pass kernel override this to write the
+    /// destination in one pass.
+    fn sub_into(_proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]);
+
     /// Pairwise row addition over two equal flat row buffers.
     ///
     /// Both buffers hold the same whole number of contiguous `row_len`-byte

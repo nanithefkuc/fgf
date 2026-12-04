@@ -48,6 +48,7 @@ fn short_bytes<F: FieldBuffer>() -> usize {
 
 const API_ADD_ASSIGN: &[&str] = &["fgf::ops::add_assign"];
 const API_SUB_ASSIGN: &[&str] = &["fgf::ops::sub_assign"];
+const API_SUB_INTO: &[&str] = &["fgf::ops::sub_into"];
 const API_ADD_ROWS: &[&str] = &["fgf::ops::add_assign_rows"];
 const API_MUL_ADD: &[&str] = &["fgf::ops::mul_add"];
 const API_MUL_ADD_WITH: &[&str] = &[
@@ -220,6 +221,38 @@ fn register_sub_assign<F: FieldBuffer>(label: &'static str) {
             let backend = fields::backend_name::<F>();
             registry::time(case, ctx, &backend, || {
                 ops::sub_assign::<F>(black_box(&mut dst), black_box(&src));
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
+fn register_sub_into<F: FieldBuffer>(label: &'static str) {
+    let bytes = resident_bytes::<F>();
+    let lanes = bytes / F::BYTES;
+    bulk_case::<F>(
+        "sub-into",
+        API_SUB_INTO,
+        label,
+        None,
+        bytes,
+        lanes,
+        2,
+        |case, ctx| {
+            let lanes = case.lanes;
+            let (mut dst, a) = packed_pair::<F>(lanes, seed_for(&case.case));
+            let (b, _) = packed_pair::<F>(lanes, seed_for(&case.case) ^ 0x5EED);
+            verify_pair::<F>(
+                &case.case,
+                |d, s| {
+                    let left = d.to_vec();
+                    ops::sub_into::<F>(d, &left, s);
+                },
+                |x, y| x - y,
+            );
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::sub_into::<F>(black_box(&mut dst), black_box(&a), black_box(&b));
                 fixture::observe(dst.len());
             });
         },
@@ -1016,6 +1049,7 @@ pub fn register() {
         ($label:literal, $F:ty) => {
             register_add_assign::<$F>($label);
             register_sub_assign::<$F>($label);
+            register_sub_into::<$F>($label);
             register_add_rows::<$F>($label);
             register_mul_add::<$F>($label);
             register_mul_add_prepared::<$F>($label);

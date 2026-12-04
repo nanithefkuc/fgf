@@ -215,6 +215,9 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
     /// `KernelDispatch::sub_assign`.
     fn sub_assign<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
+    /// `KernelDispatch::sub_into`.
+    fn sub_into<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]);
+
     /// `KernelDispatch::add_assign_rows`.
     fn add_assign_rows<F: StorageRow<B, D, Self>>(
         proof: RawDispatch,
