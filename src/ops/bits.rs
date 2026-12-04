@@ -60,7 +60,7 @@ mod geometry;
 mod logic;
 mod range;
 
-pub use count::{dot_product, weight};
+pub use count::{dot_product, is_zero, weight};
 pub use gather::xor_gather;
 pub use geometry::bytes_for;
 pub use logic::{and_assign, and_into, andnot_assign, xor_assign};

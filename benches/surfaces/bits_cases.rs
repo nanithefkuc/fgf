@@ -1,6 +1,6 @@
 //! The bit-packed GF(2) surface: whole-buffer and range XOR, elementwise
-//! AND, the prepared [`XorRange`], weight, dot product, and subset-XOR
-//! gather, at short, resident, and nonresident geometries, plus the
+//! AND, the prepared [`XorRange`], weight, the zero test, dot product, and
+//! subset-XOR gather, at short, resident, and nonresident geometries, plus the
 //! empty-range and zero-length special routes.
 //!
 //! The field label of every case is `gf2-packed-bits`: elements are bits,
@@ -37,6 +37,7 @@ const API_ANDNOT: &[&str] = &["fgf::ops::bits::andnot_assign"];
 const API_CLEAR_RANGE: &[&str] = &["fgf::ops::bits::clear_range"];
 const API_SET_RANGE: &[&str] = &["fgf::ops::bits::set_range"];
 const API_WEIGHT: &[&str] = &["fgf::ops::bits::weight"];
+const API_IS_ZERO: &[&str] = &["fgf::ops::bits::is_zero"];
 const API_DOT: &[&str] = &["fgf::ops::bits::dot_product", "fgf::FieldElem::is_one"];
 const API_XOR_GATHER: &[&str] = &["fgf::ops::bits::xor_gather"];
 const API_EMPTY_ROUTES: &[&str] = &[
@@ -215,6 +216,17 @@ pub fn register() {
         0,
         Scope::Steady,
         run_weight,
+    );
+    bits_case(
+        "is-zero",
+        "resident",
+        API_IS_ZERO,
+        RESIDENT_BITS,
+        bits::bytes_for(RESIDENT_BITS),
+        1,
+        0,
+        Scope::Steady,
+        run_is_zero,
     );
     bits_case(
         "dot-product",
@@ -470,6 +482,22 @@ fn run_weight(case: &Case, ctx: &CaseCtx) {
     };
     registry::time(case, ctx, backend, || {
         fixture::observe(bits::weight(black_box(&buf), bits));
+    });
+}
+
+fn run_is_zero(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    // All-zero is the worst case: the scan cannot exit early.
+    let buf = vec![0u8; bytes];
+    {
+        assert!(bits::is_zero(&buf, bits), "{}: zero buffer", case.case);
+        let mut marked = buf.clone();
+        marked[(bits - 1) / 8] |= 1u8 << ((bits - 1) % 8);
+        assert!(!bits::is_zero(&marked, bits), "{}: set last bit", case.case);
+    }
+    registry::time(case, ctx, BACKEND, || {
+        fixture::observe(bits::is_zero(black_box(&buf), bits));
     });
 }
 

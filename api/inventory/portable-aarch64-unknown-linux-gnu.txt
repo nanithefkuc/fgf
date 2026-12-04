@@ -1128,6 +1128,7 @@ pub fn fgf::ops::bits::andnot_assign(&mut [u8], &[u8])
 pub const fn fgf::ops::bits::bytes_for(usize) -> usize
 pub fn fgf::ops::bits::clear_range(&mut [u8], usize, usize, usize)
 pub fn fgf::ops::bits::dot_product(&[u8], &[u8], usize) -> fgf::Elem<fgf::FiniteField<2, 1, fgf::binary::Polynomial<3>>>
+pub fn fgf::ops::bits::is_zero(&[u8], usize) -> bool
 pub fn fgf::ops::bits::set_range(&mut [u8], usize, usize, usize)
 pub fn fgf::ops::bits::weight(&[u8], usize) -> usize
 pub fn fgf::ops::bits::xor_assign(&mut [u8], &[u8])
