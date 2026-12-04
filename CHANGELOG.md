@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Batch-invert `Elem` slices with `ops::batch_invert_assign_scratch` and
+  `ops::batch_invert_into_scratch`: Montgomery's trick over a
+  caller-provided scratch workspace, generic over `Field` alone and
+  allocation-free.
+  [#180](https://github.com/nanithefkuc/fgf/issues/180).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed

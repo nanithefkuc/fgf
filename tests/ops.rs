@@ -8,10 +8,11 @@
 // Toolchain-drift lint (not in the MSRV); see `src/lib.rs`.
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 use fgf::binary::{AES, RS};
-use fgf::binary::{Cantor, Normal, Polynomial};
+use fgf::binary::{Cantor, FanPaar2, FanPaar4, Normal, Polynomial};
+use fgf::binary::{Rijndael16, Rijndael64};
 use fgf::extension::{Components, Extension, ExtensionSpec, Packed, QuadMersenne31, Relation};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
-use fgf::{Elem, FieldBuffer, FieldElem, FiniteField, ops};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, ops};
 
 type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
 type Gf32 = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::Rijndael32, 2>>;
@@ -6148,4 +6149,120 @@ fn flat_rows_report_scalar_and_accept_empty_rows() {
     ops::canonicalize_assign::<Flat24>(&mut []);
     ops::mul_add::<Flat64>(&mut [], Elem::<Flat64>::ONE, &[]);
     ops::mul_into::<Flat12>(&mut [], Elem::<Flat12>::ZERO, &[]);
+}
+
+/// Deterministic batch entries for the batch-inversion cases: every fifth
+/// entry is zero and the rest lie in `1..ORDER`.
+fn batch_values<F: Field>(count: usize, seed: u64) -> Vec<Elem<F>> {
+    (0..count)
+        .map(|index| {
+            if index % 5 == 4 {
+                Elem::<F>::ZERO
+            } else {
+                let span = F::ORDER - 1;
+                let lane = ((index as u128).wrapping_mul(seed as u128).wrapping_add(7) % span) + 1;
+                Elem::<F>::from_index(lane).expect("index below the order")
+            }
+        })
+        .collect()
+}
+
+/// One field's batch-inversion case run: the scalar `inv` oracle over both
+/// public forms, dirty destination and dirty scratch never leaking into the
+/// result, and slots past the count in an oversized scratch left untouched.
+fn check_batch_invert<F: Field>(tag: &str, src: &[Elem<F>]) {
+    let dirty = Elem::<F>::from_index(F::ORDER - 1).expect("order above one");
+    assert!(!dirty.is_zero(), "{tag}: the dirty fill is nonzero");
+
+    // In place: dirty scratch and trailing oversized slots must not leak.
+    let mut got = src.to_vec();
+    let mut scratch = vec![dirty; src.len() + 3];
+    ops::batch_invert_assign_scratch(&mut got, &mut scratch);
+    for (index, (want, got)) in src.iter().zip(&got).enumerate() {
+        assert_eq!(*got, want.inv(), "{tag}: assign entry {index}");
+    }
+    assert!(
+        scratch[src.len()..].iter().all(|slot| *slot == dirty),
+        "{tag}: assign scratch past the count changed"
+    );
+
+    // Overwrite: dirty destination, dirty scratch, source untouched.
+    let mut got = vec![dirty; src.len()];
+    let mut scratch = vec![dirty; src.len() + 3];
+    ops::batch_invert_into_scratch(&mut got, src, &mut scratch);
+    for (index, (want, got)) in src.iter().zip(&got).enumerate() {
+        assert_eq!(*got, want.inv(), "{tag}: into entry {index}");
+    }
+    assert!(
+        scratch[src.len()..].iter().all(|slot| *slot == dirty),
+        "{tag}: into scratch past the count changed"
+    );
+}
+
+fn check_batch_invert_geometry<F: Field>(tag: &str) {
+    // Empty, singleton zero and nonzero, all-zero, and scattered zeros.
+    check_batch_invert::<F>(tag, &[]);
+    check_batch_invert::<F>(tag, &[Elem::<F>::ZERO]);
+    check_batch_invert::<F>(&format!("{tag} one"), &batch_values::<F>(1, 0x51));
+    let zeros = vec![Elem::<F>::ZERO; 7];
+    check_batch_invert::<F>(tag, &zeros);
+    for &count in &[2usize, 3, 8, 17, 33] {
+        let tag = format!("{tag} {count}");
+        check_batch_invert::<F>(&tag, &batch_values::<F>(count, 0x52 + count as u64));
+    }
+}
+
+/// The batch inversions match the scalar oracle across the binary families:
+/// the AES byte field, the Rijndael towers, and the padded Fan-Paar rows.
+#[test]
+fn batch_invert_scratch_matches_the_scalar_oracle_over_binary_rows() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    type Rijndael16Tower = FiniteField<2, 16, Extension<Rijndael16, 2>>;
+    type Rijndael64Tower = FiniteField<2, 64, Extension<Rijndael64, 2>>;
+    type FanPaar2Tower = FiniteField<2, 2, Extension<FanPaar2, 2>>;
+    type FanPaar4Tower = FiniteField<2, 4, Extension<FanPaar4, 2>>;
+
+    check_batch_invert_geometry::<Aes8>("aes8");
+    check_batch_invert_geometry::<Rijndael16Tower>("rijndael16");
+    check_batch_invert_geometry::<Rijndael64Tower>("rijndael64");
+    check_batch_invert_geometry::<FanPaar2Tower>("fanpaar2");
+    check_batch_invert_geometry::<FanPaar4Tower>("fanpaar4");
+}
+
+/// The batch inversions match the scalar oracle across the odd
+/// characteristic families.
+#[test]
+fn batch_invert_scratch_matches_the_scalar_oracle_over_prime_rows() {
+    check_batch_invert_geometry::<Mersenne31>("m31");
+    check_batch_invert_geometry::<Goldilocks>("goldilocks");
+    check_batch_invert_geometry::<QuadMersenne31>("qm31");
+}
+
+#[test]
+#[should_panic(expected = "batch_invert_assign_scratch: scratch")]
+fn batch_invert_assign_scratch_rejects_a_short_scratch() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    let mut values = [Elem::<Aes8>::ONE; 2];
+    let mut scratch = [Elem::<Aes8>::ZERO; 1];
+    ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+}
+
+#[test]
+#[should_panic(expected = "batch_invert_into_scratch: dst")]
+fn batch_invert_into_scratch_rejects_a_length_mismatch() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    let src = [Elem::<Aes8>::ONE; 2];
+    let mut dst = [Elem::<Aes8>::ONE; 1];
+    let mut scratch = [Elem::<Aes8>::ZERO; 2];
+    ops::batch_invert_into_scratch(&mut dst, &src, &mut scratch);
+}
+
+#[test]
+#[should_panic(expected = "batch_invert_into_scratch: scratch")]
+fn batch_invert_into_scratch_rejects_a_short_scratch() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    let src = [Elem::<Aes8>::ONE; 2];
+    let mut dst = [Elem::<Aes8>::ONE; 2];
+    let mut scratch = [Elem::<Aes8>::ZERO; 1];
+    ops::batch_invert_into_scratch(&mut dst, &src, &mut scratch);
 }

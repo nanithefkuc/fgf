@@ -1,10 +1,15 @@
 //! The public vector operation surface.
 //!
-//! Every entry is generic over [`FieldBuffer`](crate::FieldBuffer) alone.
+//! Most entries are generic over [`FieldBuffer`](crate::FieldBuffer) alone.
 //! Buffers are plain `&[u8]` holding packed elements in the stable
 //! little-endian byte form [`FieldBuffer`](crate::FieldBuffer) defines, so
 //! canonically encoded payloads need no repacking. The process backend
 //! selects how each operation runs; results are identical on every backend.
+//!
+//! The `batch_invert_*_scratch` forms are the one exception to the
+//! `FieldBuffer` bound: they are generic over [`Field`](crate::Field) and
+//! operate on [`Elem`](crate::Elem) slices for callers that hold decoded
+//! values.
 //!
 //! Once the process backend is resolved, no operation here allocates except
 //! `pack_to_vec`, `unpack_to_vec`, `CoeffMatrix::to_source_major`, and the
@@ -84,7 +89,10 @@ pub use dot::dot_product;
 pub use gather::{add_gather_offsets, mul_add_gather, mul_into_gather};
 pub use matrix::{mul_add_matrix, mul_add_matrix_at, mul_into_matrix, mul_into_matrix_at};
 pub use packing::{canonicalize_assign, canonicalize_into, is_equal, is_zero, pack, unpack};
-pub use recip::{div_elementwise_assign, div_elementwise_into, inv_assign, inv_into};
+pub use recip::{
+    batch_invert_assign_scratch, batch_invert_into_scratch, div_elementwise_assign,
+    div_elementwise_into, inv_assign, inv_into,
+};
 pub use scatter::{mul_add_scatter, mul_into_scatter};
 pub use single::{
     add_assign, add_assign_rows, add_assign_scalar, mul_add, mul_add_with, mul_assign,
