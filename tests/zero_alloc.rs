@@ -193,6 +193,49 @@ fn mul_into_gather_steady_state_allocates_nothing() {
     assert_eq!(prepared, 0, "prepared dot product allocated");
 }
 
+/// The offset-addressed gathers stage their source windows in a stack array
+/// and reuse the slice gather kernels, so a source list past the dispatch
+/// chunk must still run allocation-free.
+#[test]
+fn mul_gather_offsets_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let len = 96;
+    let region = noise(len * 6, 0x880);
+    let offsets: Vec<u32> = (0..41).map(|i| ((i % 6) * len) as u32).collect();
+    let coeffs: Vec<_> = (0..41)
+        .map(|index| {
+            Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(
+                (index as u8).wrapping_mul(37).wrapping_add(2),
+            )
+        })
+        .collect();
+    let mut dst = noise(len, 0x890);
+
+    // Resolve backend selection and warm every code path before counting.
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst, &coeffs, &offsets, &region,
+    );
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst, &coeffs, &offsets, &region,
+    );
+
+    let added = count_allocations(|| {
+        ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+            &mut dst, &coeffs, &offsets, &region,
+        )
+    });
+    assert_eq!(added, 0, "offset gather accumulation allocated");
+
+    let overwritten = count_allocations(|| {
+        ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+            &mut dst, &coeffs, &offsets, &region,
+        )
+    });
+    assert_eq!(overwritten, 0, "offset gather overwrite allocated");
+}
+
 #[test]
 // Term geometry nests the unified element spelling; the slices stay slices.
 #[allow(clippy::type_complexity)]
