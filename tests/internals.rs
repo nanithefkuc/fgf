@@ -2977,7 +2977,7 @@ fn proven_residue_butterfly_stage_rejects_bad_geometry() {
 #[test]
 fn proven_goldilocks_butterfly_stage_matches_oracle() {
     const P: u64 = 0xFFFF_FFFF_0000_0001;
-    const ROW_LENS: [usize; 9] = [8, 32, 40, 64, 72, 128, 136, 256, 264];
+    const ROW_LENS: [usize; 12] = [8, 32, 40, 64, 72, 96, 104, 120, 128, 136, 256, 264];
     const HALVES: [usize; 4] = [1, 2, 4, 8];
     const BLOCKS: [usize; 2] = [1, 2];
     for_vector_kernels(|token| {
@@ -3101,7 +3101,7 @@ fn proven_goldilocks_butterfly_stage_matches_oracle() {
 #[test]
 fn proven_quad_mersenne31_butterfly_stage_matches_oracle() {
     const P: u32 = 0x7FFF_FFFF;
-    const ROW_LENS: [usize; 9] = [8, 32, 40, 64, 72, 128, 136, 256, 264];
+    const ROW_LENS: [usize; 12] = [8, 32, 40, 64, 72, 96, 104, 120, 128, 136, 256, 264];
     const HALVES: [usize; 4] = [1, 2, 4, 8];
     const BLOCKS: [usize; 2] = [1, 2];
     /// The independent limb fold: one `2^31 ≡ 1` split plus one

@@ -348,8 +348,9 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<QuadMersenne31>) {
 /// the canonical high element joins the deferred complex product, and the
 /// min-chain add and the borrow-aware subtract complete both outputs. Every
 /// raw element bit pattern is legal, and every stored limb is canonical —
-/// zero and unit twiddles included. The sub-lane remainder of each row pair
-/// runs the portable tail.
+/// zero and unit twiddles included. The 32-byte remainder of each row pair
+/// runs the AVX2 lane pair, and its own sub-lane remainder runs the
+/// portable tail.
 ///
 /// # Panics
 ///
@@ -382,17 +383,38 @@ pub fn butterfly_dit_stage_avx512(
         {
             let [cr, ci] = twiddle(j);
             let (cr_v, ci_v, nci) = coeff_vectors(cr, ci);
-            let (low_lanes, low_tail) = low.as_chunks_mut::<64>();
-            let (high_lanes, high_tail) = high.as_chunks_mut::<64>();
+            let (low_lanes, low_rest) = low.as_chunks_mut::<64>();
+            let (high_lanes, high_rest) = high.as_chunks_mut::<64>();
             for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
                 let u = min_chain(_mm512_loadu_si512(&*dl), p);
                 let v = min_chain(_mm512_loadu_si512(&*dh), p);
                 let w = cmul(v, cr_v, ci_v, nci, p);
-                _mm512_storeu_si512(dl, addmod(u, w, p));
+                // Canonical limbs sum to at most `2p - 2` per lane, so one
+                // subtract-and-min completes the reduction.
+                let sum = _mm512_add_epi32(u, w);
+                _mm512_storeu_si512(dl, _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p)));
                 // The unsigned min of the wrapping difference and its `+p`
                 // fixup is already canonical for canonical limbs.
                 let diff = _mm512_sub_epi32(u, w);
                 _mm512_storeu_si512(dh, _mm512_min_epu32(diff, _mm512_add_epi32(diff, p)));
+            }
+            // The 32-byte remainder runs the AVX2 lane pair.
+            let (low_32, low_tail) = low_rest.as_chunks_mut::<32>();
+            let (high_32, high_tail) = high_rest.as_chunks_mut::<32>();
+            if !low_32.is_empty() {
+                let p32 = _mm256_set1_epi32(P);
+                let (cr_v, ci_mixed) = super::avx2::coeff_vectors(cr, ci);
+                for (dl, dh) in low_32.iter_mut().zip(high_32.iter_mut()) {
+                    let (sum, diff) = super::avx2::butterfly_lanes_avx2(
+                        _mm256_loadu_si256(&*dl),
+                        _mm256_loadu_si256(&*dh),
+                        cr_v,
+                        ci_mixed,
+                        p32,
+                    );
+                    _mm256_storeu_si256(dl, sum);
+                    _mm256_storeu_si256(dh, diff);
+                }
             }
             tail_butterfly(low_tail, high_tail, Elem { raw: [cr, ci] });
         }

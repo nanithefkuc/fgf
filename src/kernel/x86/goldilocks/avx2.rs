@@ -535,6 +535,52 @@ fn check_stage_geometry(name: &str, rows_len: usize, row_width: usize, half: usi
     );
 }
 
+/// One butterfly row pair over one 32-byte lane group, AVX2, from the raw
+/// low and high vectors and a canonical twiddle broadcast. Returns the
+/// canonical `low + tw · high` and `low - tw · high` lane vectors.
+///
+/// The raw low lane canonicalizes through the shifted compare and the raw
+/// high lane joins the split-fold product without normalizing, so every raw
+/// lane bit pattern is legal. Both canonical operands stay shifted through
+/// the unsigned compares — a signed compare of shifted lanes is the
+/// unsigned compare of the canonical values — and the fused add and
+/// subtract complete in the raw domain, so both returned vectors are
+/// canonical and store directly.
+#[archmage::rite(v3)]
+#[must_use]
+pub(super) fn butterfly_lanes_avx2(
+    u_raw: __m256i,
+    v_raw: __m256i,
+    cvec: __m256i,
+) -> (__m256i, __m256i) {
+    let eps = _mm256_set1_epi64x(EPS);
+    let sign = _mm256_set1_epi64x(SIGN);
+    let sp_c = _mm256_set1_epi64x(SHIFTED_P);
+    let pcst = _mm256_set1_epi64x(P);
+    // Canonical low: shifted compare. The canonical lane stays shifted.
+    let u_s = canon_s(_mm256_xor_si256(u_raw, sign), sp_c, eps);
+    // The raw high lane joins the product without normalizing; one
+    // conditional subtract canonicalizes the shifted fold.
+    let (hi, lo) = mul_wide(cvec, v_raw);
+    let w_s = canon_s(reduce_wide_s(hi, lo, eps), sp_c, eps);
+    // Subtracting shifted lanes yields the raw difference, so the
+    // corrections run in the raw domain.
+    // low' = u + w mod p: `q_s` holds shifted `p - w`, the borrow marks
+    // `q > u` (that is `u + w < p`), and the borrowed lane gains `p` from
+    // its wrapped `u + w - p + 2^64`.
+    let q_s = _mm256_sub_epi64(pcst, w_s);
+    let sum = _mm256_add_epi64(
+        _mm256_sub_epi64(u_s, q_s),
+        _mm256_and_si256(_mm256_cmpgt_epi64(q_s, u_s), pcst),
+    );
+    // high' = u - w mod p: the borrow marks `w > u`; the wrapped difference
+    // carries `2^64 == p + eps`, so subtracting `eps` leaves `u - w + p`,
+    // below `p` exactly because `w > u`.
+    let d = _mm256_sub_epi64(u_s, w_s);
+    let diff = _mm256_sub_epi64(d, _mm256_and_si256(_mm256_cmpgt_epi64(w_s, u_s), eps));
+    (sum, diff)
+}
+
 /// The portable tail of one butterfly row pair: decode both raw lanes, take
 /// the high lane's twiddle product, then add and subtract in the field.
 fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
@@ -585,11 +631,6 @@ pub fn butterfly_dit_stage_avx2(
         row_len,
         twiddles.len(),
     );
-    let eps = _mm256_set1_epi64x(EPS);
-    let sign = _mm256_set1_epi64x(SIGN);
-    let sp_c = _mm256_set1_epi64x(SHIFTED_P);
-    let pcst = _mm256_set1_epi64x(P);
-    let pm1 = _mm256_set1_epi64x(PM1);
     let half_bytes = twiddles.len() * row_len;
     for block in rows.chunks_exact_mut(2 * half_bytes) {
         let (lows, highs) = block.split_at_mut(half_bytes);
@@ -602,20 +643,10 @@ pub fn butterfly_dit_stage_avx2(
             let (low_lanes, low_tail) = low.as_chunks_mut::<32>();
             let (high_lanes, high_tail) = high.as_chunks_mut::<32>();
             for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
-                // Canonical low: shifted compare, then an exact unshift.
-                let u_s = canon_s(_mm256_xor_si256(_mm256_loadu_si256(&*dl), sign), sp_c, eps);
-                let u = _mm256_xor_si256(u_s, sign);
-                // The raw high lane joins the product without normalizing;
-                // one conditional subtract canonicalizes the shifted fold.
-                let (hi, lo) = mul_wide(cvec, _mm256_loadu_si256(&*dh));
-                let red_s = reduce_wide_s(hi, lo, eps);
-                let mask = _mm256_cmpgt_epi64(sp_c, red_s);
-                let w = _mm256_xor_si256(
-                    _mm256_add_epi64(red_s, _mm256_andnot_si256(mask, eps)),
-                    sign,
-                );
-                _mm256_storeu_si256(dl, addmod(u, w, pcst, pm1, eps));
-                _mm256_storeu_si256(dh, submod(u, w, pcst, eps));
+                let (sum, diff) =
+                    butterfly_lanes_avx2(_mm256_loadu_si256(&*dl), _mm256_loadu_si256(&*dh), cvec);
+                _mm256_storeu_si256(dl, sum);
+                _mm256_storeu_si256(dh, diff);
             }
             tail_butterfly(low_tail, high_tail, tw);
         }

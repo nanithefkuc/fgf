@@ -410,8 +410,9 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
 /// one-subtraction range proof, the raw high lane joins the product without
 /// normalizing, and the canonical add and subtract complete both outputs.
 /// Every raw lane bit pattern is legal, and every stored lane is canonical
-/// — zero and unit twiddles included. The sub-lane remainder of each row
-/// pair runs the portable tail.
+/// — zero and unit twiddles included. The 32-byte remainder of each row
+/// pair runs the AVX2 lane pair, and its own sub-lane remainder runs the
+/// portable tail.
 ///
 /// # Panics
 ///
@@ -442,14 +443,29 @@ pub fn butterfly_dit_stage_avx512(
             .zip(twiddles)
         {
             let cvec = _mm512_set1_epi64(tw.to_raw().cast_signed());
-            let (low_lanes, low_tail) = low.as_chunks_mut::<64>();
-            let (high_lanes, high_tail) = high.as_chunks_mut::<64>();
+            let (low_lanes, low_rest) = low.as_chunks_mut::<64>();
+            let (high_lanes, high_rest) = high.as_chunks_mut::<64>();
             for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
                 let u = canon(_mm512_loadu_si512(&*dl), c);
                 // The raw high lane joins the product without normalizing.
                 let w = mulmod(cvec, _mm512_loadu_si512(&*dh), c);
                 _mm512_storeu_si512(dl, addmod(u, w, c));
                 _mm512_storeu_si512(dh, submod(u, w, c));
+            }
+            // The 32-byte remainder runs the AVX2 lane pair.
+            let (low_32, low_tail) = low_rest.as_chunks_mut::<32>();
+            let (high_32, high_tail) = high_rest.as_chunks_mut::<32>();
+            if !low_32.is_empty() {
+                let cvec = _mm256_set1_epi64x(tw.to_raw().cast_signed());
+                for (dl, dh) in low_32.iter_mut().zip(high_32.iter_mut()) {
+                    let (sum, diff) = super::avx2::butterfly_lanes_avx2(
+                        _mm256_loadu_si256(&*dl),
+                        _mm256_loadu_si256(&*dh),
+                        cvec,
+                    );
+                    _mm256_storeu_si256(dl, sum);
+                    _mm256_storeu_si256(dh, diff);
+                }
             }
             tail_butterfly(low_tail, high_tail, tw);
         }

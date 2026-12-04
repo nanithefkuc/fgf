@@ -128,7 +128,7 @@ fn reduce_pair(re: __m256i, im: __m256i, p: __m256i) -> __m256i {
 /// broadcast, and `ci` mixed-sign. Both limbs enter canonical.
 #[archmage::rite(v3)]
 #[allow(clippy::cast_possible_wrap)]
-fn coeff_vectors(cr: u32, ci: u32) -> (__m256i, __m256i) {
+pub(super) fn coeff_vectors(cr: u32, ci: u32) -> (__m256i, __m256i) {
     let neg_ci = if ci == 0 { 0 } else { mersenne31::MODULUS - ci };
     let cr_v = _mm256_set1_epi32(cr as i32);
     // Even (real) lanes negate ci by p - ci; odd (imaginary) lanes keep ci.
@@ -137,6 +137,38 @@ fn coeff_vectors(cr: u32, ci: u32) -> (__m256i, __m256i) {
         _mm256_set1_epi32(ci as i32),
     );
     (cr_v, ci_mixed)
+}
+
+/// One butterfly row pair over one 32-byte element group, AVX2, from the
+/// raw low and high vectors and prepared coefficient broadcasts. Returns
+/// the canonical `low + tw · high` and `low - tw · high` element vectors.
+///
+/// Both raw elements canonicalize through the min chain on load, so every
+/// raw element bit pattern is legal, the canonical high element joins the
+/// deferred complex product, and the fused single-step add and the
+/// borrow-aware subtract complete both outputs. Both returned vectors are
+/// canonical.
+#[archmage::rite(v3)]
+#[must_use]
+pub(super) fn butterfly_lanes_avx2(
+    u_raw: __m256i,
+    v_raw: __m256i,
+    cr_v: __m256i,
+    ci_mixed: __m256i,
+    p: __m256i,
+) -> (__m256i, __m256i) {
+    let u = min_chain_avx2(u_raw, p);
+    let v = min_chain_avx2(v_raw, p);
+    let w = cmul(v, cr_v, ci_mixed, p);
+    // Canonical limbs sum to at most `2p - 2` per lane, so one
+    // subtract-and-min completes the reduction.
+    let sum = _mm256_add_epi32(u, w);
+    let low = _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p));
+    // The unsigned min of the wrapping difference and its `+p` fixup is
+    // already canonical for canonical limbs.
+    let diff = _mm256_sub_epi32(u, w);
+    let high = _mm256_min_epu32(diff, _mm256_add_epi32(diff, p));
+    (low, high)
 }
 
 /// `dst += src` in GF((2^31 - 1)^2), AVX2.
