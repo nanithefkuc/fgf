@@ -4087,6 +4087,371 @@ fn add_gather_accepts_empty_destination() {
 }
 
 // ---------------------------------------------------------------------------
+// mul gather offsets
+// ---------------------------------------------------------------------------
+
+/// Differential sweep for the coefficient-bearing offset gathers: the
+/// offsets form must equal the slice form over the staged rows, for
+/// accumulation and overwrite alike, at every destination size, source
+/// count past the sixteen-slot dispatch chunk, zero/unit/general
+/// coefficient, and repeated offset.
+fn check_mul_gather_offsets_matches_staged_for<F: FieldBuffer>(seed: u64) {
+    const SOURCE_COUNTS: [usize; 4] = [0, 1, 5, 41];
+    for &live in &GATHER_DST_BYTES {
+        if !live.is_multiple_of(F::BYTES) {
+            continue;
+        }
+        // Six rows the size of `dst`, so offsets repeat, overlap, and hit
+        // the last row exactly.
+        let region = noise(live * 6, seed ^ live as u64);
+        for &count in &SOURCE_COUNTS {
+            let coeffs: Vec<Elem<F>> = (0..count)
+                .map(|i| match i % 4 {
+                    0 => Elem::<F>::ZERO,
+                    1 => Elem::<F>::ONE,
+                    _ => pattern_elem::<F>((0x11u8).wrapping_mul(i as u8 + 1)),
+                })
+                .collect();
+            let offsets: Vec<u32> = (0..count).map(|i| ((i % 6) * live) as u32).collect();
+            let refs: Vec<&[u8]> = offsets
+                .iter()
+                .map(|&start| &region[start as usize..start as usize + live])
+                .collect();
+
+            // Accumulation into a dirty destination.
+            let mut got = noise(live, seed.wrapping_add(0xb1b) ^ count as u64);
+            let mut want = got.clone();
+            ops::mul_add_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+            ops::mul_add_gather::<F>(&mut want, &coeffs, &refs);
+            assert_eq!(got, want, "{}: add, {live} bytes, {count} sources", F::NAME);
+
+            // Overwrite ignores the prior destination.
+            ops::mul_into_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+            ops::mul_into_gather::<F>(&mut want, &coeffs, &refs);
+            assert_eq!(
+                got,
+                want,
+                "{}: into, {live} bytes, {count} sources",
+                F::NAME
+            );
+        }
+    }
+}
+
+#[test]
+fn gf8_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<FiniteField<2, 8, Polynomial<AES>>>(0x7701);
+    check_mul_gather_offsets_matches_staged_for::<FiniteField<2, 8, Polynomial<RS>>>(0x7702);
+}
+
+#[test]
+fn gf16_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<Gf16>(0x7703);
+}
+
+#[test]
+fn fan_paar16_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<FanPaar16Field>(0x7704);
+}
+
+/// The prime fields fold modularly, not by XOR: their offset gathers must
+/// stay exact through the defaulted semantic path.
+#[test]
+fn prime_mul_gather_offsets_match_staged_gathers() {
+    check_mul_gather_offsets_matches_staged_for::<Mersenne31>(0x7705);
+    check_mul_gather_offsets_matches_staged_for::<Goldilocks>(0x7706);
+    check_mul_gather_offsets_matches_staged_for::<QuadMersenne31>(0x7707);
+    check_mul_gather_offsets_matches_staged_for::<FiniteField<1_000_000_007, 1, Residue>>(0x7708);
+}
+
+/// Noncanonical prime lanes flow through the offset gathers exactly as
+/// through the staged slice gathers: alias lanes decode, outputs
+/// canonicalize, and the byte-preserving zero and unit dispositions hold.
+#[test]
+fn prime_mul_gather_offsets_keep_alias_lane_dispositions() {
+    // Mersenne31: 0xFFFF_FFFF aliases to one modulo 2^31 - 1.
+    let region = vec![0xFFu8; 24];
+    let live = 8;
+    let offsets = [0u32, live as u32];
+
+    // A zero coefficient in accumulation leaves the destination untouched,
+    // alias bytes included.
+    let mut got = vec![0xFFu8; live];
+    let mut want = got.clone();
+    ops::mul_add_gather_offsets::<Mersenne31>(
+        &mut got,
+        &[Elem::<Mersenne31>::ZERO; 2],
+        &offsets,
+        &region,
+    );
+    ops::mul_add_gather::<Mersenne31>(
+        &mut want,
+        &[Elem::<Mersenne31>::ZERO; 2],
+        &[&region[0..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+    assert_eq!(got, vec![0xFFu8; live]);
+
+    // A unit coefficient in accumulation adds and canonicalizes like any
+    // other accumulation.
+    let mut got = vec![0xFFu8; live];
+    let mut want = got.clone();
+    let coeffs = [Elem::<Mersenne31>::ONE, Elem::<Mersenne31>::ONE];
+    ops::mul_add_gather_offsets::<Mersenne31>(&mut got, &coeffs, &offsets, &region);
+    ops::mul_add_gather::<Mersenne31>(
+        &mut want,
+        &coeffs,
+        &[&region[0..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+
+    // A single unit coefficient in overwrite copies the source bytes
+    // unchanged, alias bytes included.
+    let mut got = noise(live, 0x7a1);
+    let mut want = got.clone();
+    ops::mul_into_gather_offsets::<Mersenne31>(
+        &mut got,
+        &[Elem::<Mersenne31>::ONE],
+        &offsets[..1],
+        &region,
+    );
+    ops::mul_into_gather::<Mersenne31>(&mut want, &[Elem::<Mersenne31>::ONE], &[&region[0..live]]);
+    assert_eq!(got, want);
+    assert_eq!(got, region[..live]);
+
+    // Goldilocks: the u64::MAX lane reduces to 2^32 - 2, not one.
+    let region = vec![0xFFu8; 32];
+    let live = 16;
+    let offsets = [0u32, live as u32];
+    let mut got = vec![0xFFu8; live];
+    let mut want = got.clone();
+    let coeffs = [Elem::<Goldilocks>::ZERO, Elem::<Goldilocks>::ONE];
+    ops::mul_add_gather_offsets::<Goldilocks>(&mut got, &coeffs, &offsets, &region);
+    ops::mul_add_gather::<Goldilocks>(
+        &mut want,
+        &coeffs,
+        &[&region[0..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+}
+
+#[test]
+#[should_panic(expected = "mul_add_gather_offsets:")]
+fn mul_add_gather_offsets_rejects_coefficient_count_mismatch() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE; 2],
+        &[0],
+        &region,
+    );
+}
+
+#[test]
+#[should_panic(expected = "mul_into_gather_offsets:")]
+fn mul_into_gather_offsets_rejects_coefficient_count_mismatch() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE],
+        &[0, 8],
+        &region,
+    );
+}
+
+#[test]
+#[should_panic(expected = "mul_add_gather_offsets: dst of 3 bytes")]
+fn mul_add_gather_offsets_rejects_partial_destination() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 3];
+    ops::mul_add_gather_offsets::<Gf16>(&mut dst, &[Elem::<Gf16>::ONE], &[0], &region);
+}
+
+#[test]
+#[should_panic(expected = "mul_add_gather_offsets: offset 1 (60) + 8 exceeds region")]
+fn mul_add_gather_offsets_rejects_offset_out_of_region() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE; 2],
+        &[0, 60],
+        &region,
+    );
+}
+
+#[test]
+#[should_panic(expected = "mul_into_gather_offsets: offset")]
+fn mul_into_gather_offsets_rejects_offset_out_of_region() {
+    let region = [0u8; 64];
+    let mut dst = [0u8; 8];
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE],
+        &[u32::MAX],
+        &region,
+    );
+}
+
+/// Empty destination with valid offsets is a no-op, not an error.
+#[test]
+fn mul_gather_offsets_accept_empty_destination() {
+    let region = [0x11u8; 16];
+    let mut dst: [u8; 0] = [];
+    let one = Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE;
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[one, one],
+        &[0, 8],
+        &region,
+    );
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst,
+        &[one, one],
+        &[0, 8],
+        &region,
+    );
+}
+
+/// Empty source lists with a dirty destination: accumulation leaves it
+/// untouched, overwrite zeroes it.
+#[test]
+fn mul_gather_offsets_empty_source_lists_match_staged_gathers() {
+    let region = [0x11u8; 16];
+    let mut got = noise(8, 0x7a2);
+    let mut want = got.clone();
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(&mut got, &[], &[], &region);
+    ops::mul_add_gather::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, &[], &[]);
+    assert_eq!(got, want);
+
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(&mut got, &[], &[], &region);
+    ops::mul_into_gather::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, &[], &[]);
+    assert_eq!(got, want);
+    assert!(got.iter().all(|&byte| byte == 0));
+}
+
+/// The `[ONE, ZERO]` overwrite keeps the staged gather's exact
+/// dispositions, byte for byte: the destination holds the first source as
+/// the field's overwrite gather writes it. The plain `Residue` kernels keep
+/// their byte-preserving unit shortcut, so a non-canonical alias encoding
+/// of one stays; the Mersenne fold's overwrite kernel canonicalizes.
+#[test]
+fn mul_into_gather_offsets_unit_zero_matches_the_staged_disposition() {
+    type Q = FiniteField<1_000_000_007, 1, Residue>;
+    // 1_000_000_008 aliases to one modulo 1_000_000_007; its little-endian
+    // lane is not the canonical encoding of one.
+    let live = 4;
+    let region: Vec<u8> = [1_000_000_008u32, 0x1122_3344]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let mut got = noise(live, 0x7a3);
+    ops::mul_into_gather_offsets::<Q>(
+        &mut got,
+        &[Elem::<Q>::ONE, Elem::<Q>::ZERO],
+        &[0, live as u32],
+        &region,
+    );
+    assert_eq!(got, region[..live]);
+
+    let mut want = noise(live, 0x7a3);
+    ops::mul_into_gather::<Q>(
+        &mut want,
+        &[Elem::<Q>::ONE, Elem::<Q>::ZERO],
+        &[&region[..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+
+    // Mersenne31: 0xFFFF_FFFF aliases to one, and the staged overwrite
+    // gather writes canonical one lanes.
+    let live = 8;
+    let region = vec![0xFFu8; 2 * live];
+    let mut got = noise(live, 0x7a4);
+    ops::mul_into_gather_offsets::<Mersenne31>(
+        &mut got,
+        &[Elem::<Mersenne31>::ONE, Elem::<Mersenne31>::ZERO],
+        &[0, live as u32],
+        &region,
+    );
+    assert_eq!(got, vec![1u8, 0, 0, 0, 1, 0, 0, 0]);
+
+    let mut want = noise(live, 0x7a4);
+    ops::mul_into_gather::<Mersenne31>(
+        &mut want,
+        &[Elem::<Mersenne31>::ONE, Elem::<Mersenne31>::ZERO],
+        &[&region[..live], &region[live..2 * live]],
+    );
+    assert_eq!(got, want);
+}
+
+/// A single nonzero coefficient through the offset gathers matches the
+/// single-source staged gathers: accumulation adds into a dirty
+/// destination, overwrite equals the staged overwrite.
+#[test]
+fn mul_gather_offsets_single_nonzero_source_matches_staged() {
+    fn check_for<F: FieldBuffer>(seed: u64) {
+        for &live in &GATHER_DST_BYTES {
+            if !live.is_multiple_of(F::BYTES) {
+                continue;
+            }
+            let coeff = pattern_elem::<F>(0x5c);
+            assert!(!coeff.is_zero(), "{}: single-source coefficient", F::NAME);
+            let region = noise(2 * live, seed ^ live as u64);
+            let mut got = noise(live, seed.wrapping_add(0x7b7));
+            let mut want = got.clone();
+            ops::mul_add_gather_offsets::<F>(&mut got, &[coeff], &[0], &region);
+            ops::mul_add_gather::<F>(&mut want, &[coeff], &[&region[..live]]);
+            assert_eq!(got, want, "{}: add, {live} bytes", F::NAME);
+
+            ops::mul_into_gather_offsets::<F>(&mut got, &[coeff], &[0], &region);
+            ops::mul_into_gather::<F>(&mut want, &[coeff], &[&region[..live]]);
+            assert_eq!(got, want, "{}: into, {live} bytes", F::NAME);
+        }
+    }
+    check_for::<FiniteField<2, 8, Polynomial<AES>>>(0x7a5);
+    check_for::<Gf16>(0x7a6);
+    check_for::<Mersenne31>(0x7a7);
+}
+
+/// Distinct starts closer than one destination length overlap byte-wise;
+/// both weighted offset gathers fold them like any other source list.
+#[test]
+fn mul_gather_offsets_overlapping_windows_match_staged_gathers() {
+    fn check_for<F: FieldBuffer>(seed: u64) {
+        let live = 4 * F::BYTES;
+        let region = noise(live + 2 * F::BYTES, seed);
+        let offsets: Vec<u32> = (0..3).map(|t| (t * F::BYTES) as u32).collect();
+        let refs: Vec<&[u8]> = offsets
+            .iter()
+            .map(|&start| &region[start as usize..start as usize + live])
+            .collect();
+        let coeffs: Vec<Elem<F>> = (0..3)
+            .map(|t| pattern_elem::<F>(0x2a + 3 * t as u8))
+            .collect();
+        assert!(
+            coeffs.iter().all(|c| !c.is_zero()),
+            "{}: overlapping-window coefficients",
+            F::NAME
+        );
+
+        let mut got = noise(live, seed.wrapping_add(0x7c9));
+        let mut want = got.clone();
+        ops::mul_add_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+        ops::mul_add_gather::<F>(&mut want, &coeffs, &refs);
+        assert_eq!(got, want, "{}: add", F::NAME);
+
+        ops::mul_into_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+        ops::mul_into_gather::<F>(&mut want, &coeffs, &refs);
+        assert_eq!(got, want, "{}: into", F::NAME);
+    }
+    check_for::<FiniteField<2, 8, Polynomial<AES>>>(0x7a8);
+    check_for::<Gf16>(0x7a9);
+    check_for::<Mersenne31>(0x7aa);
+}
+
+// ---------------------------------------------------------------------------
 // Ordered-basis bulk operations
 // ---------------------------------------------------------------------------
 

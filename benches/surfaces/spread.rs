@@ -68,6 +68,8 @@ const API_MATRIX_AT_INTO_PREPARED: &[&str] = &[
 ];
 const API_SCATTER_INTO: &[&str] = &["fgf::ops::mul_into_scatter"];
 const API_GATHER_OFFSETS: &[&str] = &["fgf::ops::add_gather_offsets"];
+const API_GATHER_OFFSETS_WEIGHTED: &[&str] = &["fgf::ops::mul_add_gather_offsets"];
+const API_GATHER_OFFSETS_INTO: &[&str] = &["fgf::ops::mul_into_gather_offsets"];
 const API_COEFF_NEW: &[&str] = &["fgf::ops::Coeff::new"];
 const API_COEFFVEC_NEW: &[&str] = &["fgf::ops::CoeffVec::new"];
 const API_COEFFMATRIX_NEW: &[&str] = &["fgf::ops::CoeffMatrix::from_source_major"];
@@ -857,6 +859,130 @@ fn register_gather_offsets<F: FieldBuffer>(label: &'static str) {
     );
 }
 
+/// The weighted offset-source route: coefficient-bearing windows gathered
+/// out of one region and accumulated into one row.
+fn register_gather_offsets_weighted<F: FieldBuffer>(label: &'static str) {
+    let row_len = row_bytes::<F>();
+    let traffic = row_len * NROWS;
+    spread_case::<F>(
+        "gather-offsets-weighted",
+        API_GATHER_OFFSETS_WEIGHTED,
+        label,
+        traffic,
+        NROWS,
+        1,
+        Scope::Steady,
+        |case, ctx| {
+            let row_len = row_bytes::<F>();
+            let mut seed = seed_for(&case.case);
+            let region = fixture::packed::<F>(
+                (row_len + F::BYTES) * NROWS / F::BYTES,
+                fixture::lcg(&mut seed),
+            );
+            let offsets: Vec<u32> = (0..NROWS)
+                .map(|t| u32::try_from(t * (row_len + F::BYTES)).unwrap_or(u32::MAX))
+                .collect();
+            let cs = coeffs::<F>(&case.case, NROWS);
+            let mut dst = fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed));
+            {
+                // Oracle: per-source field multiply-accumulate over the same
+                // windows on a small fixture.
+                let oracle_row = oracle_row_bytes::<F>();
+                let oracle_region = fixture::packed::<F>(ORACLE_ROW_LANES * NROWS + 1, 0x11a);
+                let oracle_offsets: Vec<u32> = (0..NROWS)
+                    .map(|t| u32::try_from(t * oracle_row).unwrap_or(u32::MAX))
+                    .collect();
+                let mut expected = fixture::packed::<F>(ORACLE_ROW_LANES, 0x11b);
+                for (c, &off) in cs.iter().zip(&oracle_offsets) {
+                    let off = off as usize;
+                    let window = &oracle_region[off..off + oracle_row];
+                    let mut lanes = fixture::lanes::<F>(&expected);
+                    let window_lanes = fixture::lanes::<F>(window);
+                    for (lane, s) in lanes.iter_mut().zip(&window_lanes) {
+                        *lane += *c * *s;
+                    }
+                    fixture::write_lanes::<F>(&mut expected, &lanes);
+                }
+                let mut fresh = fixture::packed::<F>(ORACLE_ROW_LANES, 0x11b);
+                ops::mul_add_gather_offsets::<F>(&mut fresh, &cs, &oracle_offsets, &oracle_region);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::mul_add_gather_offsets::<F>(
+                    black_box(&mut dst),
+                    black_box(&cs),
+                    black_box(&offsets),
+                    black_box(&region),
+                );
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
+/// The overwrite offset-source route: coefficient-bearing windows overwrite
+/// one row out of one region, prior bytes ignored.
+fn register_gather_offsets_into<F: FieldBuffer>(label: &'static str) {
+    let row_len = row_bytes::<F>();
+    let traffic = row_len * NROWS;
+    spread_case::<F>(
+        "gather-offsets-into",
+        API_GATHER_OFFSETS_INTO,
+        label,
+        traffic,
+        NROWS,
+        1,
+        Scope::Steady,
+        |case, ctx| {
+            let row_len = row_bytes::<F>();
+            let mut seed = seed_for(&case.case);
+            let region = fixture::packed::<F>(
+                (row_len + F::BYTES) * NROWS / F::BYTES,
+                fixture::lcg(&mut seed),
+            );
+            let offsets: Vec<u32> = (0..NROWS)
+                .map(|t| u32::try_from(t * (row_len + F::BYTES)).unwrap_or(u32::MAX))
+                .collect();
+            let cs = coeffs::<F>(&case.case, NROWS);
+            let mut dst = fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed));
+            {
+                // Oracle: the same windows over a zeroed row, per-source
+                // field multiply-accumulate from canonical zero.
+                let oracle_row = oracle_row_bytes::<F>();
+                let oracle_region = fixture::packed::<F>(ORACLE_ROW_LANES * NROWS + 1, 0x11c);
+                let oracle_offsets: Vec<u32> = (0..NROWS)
+                    .map(|t| u32::try_from(t * oracle_row).unwrap_or(u32::MAX))
+                    .collect();
+                let mut expected = vec![0u8; oracle_row];
+                for (c, &off) in cs.iter().zip(&oracle_offsets) {
+                    let off = off as usize;
+                    let window = &oracle_region[off..off + oracle_row];
+                    let mut lanes = fixture::lanes::<F>(&expected);
+                    let window_lanes = fixture::lanes::<F>(window);
+                    for (lane, s) in lanes.iter_mut().zip(&window_lanes) {
+                        *lane += *c * *s;
+                    }
+                    fixture::write_lanes::<F>(&mut expected, &lanes);
+                }
+                let mut fresh = vec![0u8; oracle_row];
+                ops::mul_into_gather_offsets::<F>(&mut fresh, &cs, &oracle_offsets, &oracle_region);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::mul_into_gather_offsets::<F>(
+                    black_box(&mut dst),
+                    black_box(&cs),
+                    black_box(&offsets),
+                    black_box(&region),
+                );
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
 /// Setup-scope records for the prepared containers, on representative
 /// fields, plus the accessor/query records over the prepared values.
 fn register_containers() {
@@ -1247,6 +1373,8 @@ pub fn register() {
             register_matrix_at_prepared::<$F>($label, false);
             register_matrix_at_prepared::<$F>($label, true);
             register_gather_offsets::<$F>($label);
+            register_gather_offsets_weighted::<$F>($label);
+            register_gather_offsets_into::<$F>($label);
         };
     }
     for_each_bulk_field!(walk);

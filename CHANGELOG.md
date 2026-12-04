@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Fold coefficient-weighted rows of one backing region into a single row
+  with `ops::mul_add_gather_offsets`, and overwrite the row with
+  `ops::mul_into_gather_offsets`.
+  [#184](https://github.com/nanithefkuc/fgf/issues/184).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed
