@@ -2,6 +2,11 @@
 //!
 //! Most entries are generic over [`FieldBuffer`](crate::FieldBuffer) alone.
 //! Buffers are plain `&[u8]` holding packed elements in the stable
+//! Every entry is generic over [`FieldBuffer`](crate::FieldBuffer); the
+//! `butterfly_additive_*` pair additionally requires
+//! [`BinaryField`](crate::binary::BinaryField), because its steps are
+//! characteristic-two crosses. Buffers are plain `&[u8]` holding packed
+//! elements in the stable
 //! little-endian byte form [`FieldBuffer`](crate::FieldBuffer) defines, so
 //! canonically encoded payloads need no repacking. The process backend
 //! selects how each operation runs; results are identical on every backend.
@@ -22,7 +27,9 @@
 //! `_gather` folds many sources into one row, and `_matrix` does
 //! many-to-many.
 //! These three shapes cover systematic encoding, symbol reconstruction,
-//! and erasure decoding respectively.
+//! and erasure decoding respectively. The `butterfly_additive_*` pair
+//! rewrites two lanes in place around one coefficient — the radix-2
+//! step of an additive transform over a characteristic-two field.
 //!
 //! # Examples
 //!
@@ -72,6 +79,7 @@
 //! [`canonicalize_into`] writes the canonical encoding of one row into
 //! another, both without element scratch, for uses such as serialization.
 
+mod butterfly;
 mod coefficient;
 mod dot;
 mod gather;
@@ -84,6 +92,10 @@ mod single;
 
 pub mod bits;
 
+pub use butterfly::{
+    butterfly_additive_forward_assign, butterfly_additive_forward_assign_with,
+    butterfly_additive_inverse_assign, butterfly_additive_inverse_assign_with,
+};
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;
 pub use gather::{

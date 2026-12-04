@@ -1220,3 +1220,33 @@ fn batch_invert_scratch_steady_state_allocates_nothing() {
     check::<Aes8>("aes8");
     check::<FanPaar2Tower>("fanpaar2");
 }
+
+#[test]
+fn butterfly_steady_state_does_not_allocate() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    let mut low = noise(128, 0xB01);
+    let mut high = noise(128, 0xB02);
+    let c16 = Elem::<Gf16>::from_raw(0x1234);
+    let c64 = Elem::<Gf64>::from_raw(0x00C0_FFEE_00C0_FFEE);
+    let prepared16 = ops::Coeff::<Gf16>::new(c16);
+    let prepared64 = ops::Coeff::<Gf64>::new(c64);
+
+    // Resolve each field's dispatch and warm the butterfly composition
+    // before counting.
+    ops::butterfly_additive_forward_assign::<Gf16>(&mut low, &mut high, c16);
+    ops::butterfly_additive_inverse_assign::<Gf64>(&mut low, &mut high, c64);
+
+    let allocations = count_allocations(|| {
+        ops::butterfly_additive_forward_assign::<Gf16>(&mut low, &mut high, c16);
+        ops::butterfly_additive_forward_assign_with::<Gf16>(&mut low, &mut high, &prepared16);
+        ops::butterfly_additive_inverse_assign::<Gf16>(&mut low, &mut high, c16);
+        ops::butterfly_additive_inverse_assign_with::<Gf16>(&mut low, &mut high, &prepared16);
+        ops::butterfly_additive_inverse_assign::<Gf64>(&mut low, &mut high, c64);
+        ops::butterfly_additive_inverse_assign_with::<Gf64>(&mut low, &mut high, &prepared64);
+        ops::butterfly_additive_forward_assign_with::<Gf64>(&mut low, &mut high, &prepared64);
+    });
+    assert_eq!(allocations, 0, "butterfly steady state allocated");
+}

@@ -298,6 +298,33 @@ macro_rules! for_each_bulk_field {
 }
 pub(crate) use for_each_bulk_field;
 
+/// Iterate the binary bulk-kernel subset: every [`for_each_field`] row the
+/// characteristic-two butterfly bound admits, in registration order.
+#[allow(unused_macros)]
+macro_rules! for_each_binary_bulk_field {
+    ($callback:ident) => {
+        $callback!("gf2p8-aes", crate::fields::Gf2p8Aes);
+        $callback!("gf2p8-rs", crate::fields::Gf2p8Rs);
+        $callback!("gf2p8-normal", crate::fields::Gf2p8Normal);
+        $callback!("gf2p8-cantor", crate::fields::Gf2p8Cantor);
+        $callback!("gf2p8-fanpaar", crate::fields::Gf2p8FanPaar);
+        $callback!("gf2p16-fanpaar", crate::fields::Gf2p16FanPaar);
+        $callback!("gf2p32-fanpaar", crate::fields::Gf2p32FanPaar);
+        $callback!("gf2p64-fanpaar", crate::fields::Gf2p64FanPaar);
+        $callback!("gf2p16-rijndael", crate::fields::Gf2p16Rijndael);
+        $callback!("gf2p32-rijndael", crate::fields::Gf2p32Rijndael);
+        $callback!("gf2p64-rijndael", crate::fields::Gf2p64Rijndael);
+        $callback!("gf2p16-custom-rs", crate::fields::Gf2p16CustomRs);
+        $callback!(
+            "gf2p16-custom-rijndael",
+            crate::fields::Gf2p16CustomRijndael
+        );
+        $callback!("gf2p16-custom-normal", crate::fields::Gf2p16CustomNormal);
+        $callback!("gf2p16-custom-cantor", crate::fields::Gf2p16CustomCantor);
+    };
+}
+pub(crate) use for_each_binary_bulk_field;
+
 /// Capability lines: one `FIELD_BACKEND` record per registered field, in
 /// registration order, so every run states where each field's routing sits.
 pub fn print_field_backends() {
