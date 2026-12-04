@@ -44,6 +44,8 @@ use std::time::Instant;
 mod bits_cases;
 #[path = "surfaces/bulk.rs"]
 mod bulk;
+#[path = "surfaces/butterfly.rs"]
+mod butterfly;
 #[path = "surfaces/convert.rs"]
 mod convert;
 #[path = "surfaces/details_maps.rs"]
@@ -161,6 +163,7 @@ fn build_registry() {
     inherent_calls::register();
     convert::register();
     bulk::register();
+    butterfly::register();
     spread::register();
     bits_cases::register();
     maps::register();

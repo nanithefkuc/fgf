@@ -2764,3 +2764,206 @@ fn v4x_host_selects_v4x_backends() {
         "prime fields do not report V4x on a V4x host"
     );
 }
+
+/// Direct radix-2 DIT butterfly stages past dispatch: every four-byte row
+/// class against the independent `u128` oracle over whole row blocks, with
+/// raw lanes in — aliases at and above the modulus included — and canonical
+/// lanes out, zero and unit twiddles included.
+#[test]
+fn proven_residue_u32_butterfly_stage_matches_oracle() {
+    const PRIMES: [u64; 6] = [
+        65_537,
+        1_000_000_007,
+        2_013_265_921,
+        2_147_483_647,
+        4_293_918_721,
+        4_294_967_291,
+    ];
+    const ROW_LENS: [usize; 10] = [4, 16, 28, 32, 36, 60, 64, 68, 128, 132];
+    const HALVES: [usize; 4] = [1, 2, 4, 8];
+    const BLOCKS: [usize; 2] = [1, 2];
+    for_residue_kernels(|token| {
+        for &p in &PRIMES {
+            for &row_len in &ROW_LENS {
+                for &half in &HALVES {
+                    for &blocks in &BLOCKS {
+                        // Twiddles: both short-circuits, both extremes, and a
+                        // deterministic spread of canonical values, exactly
+                        // `half` of them. The extreme and spread values
+                        // enter only once `half >= 3`; shorter tables carry
+                        // only the short-circuits.
+                        let mut twiddle_values: Vec<u64> = vec![0, 1, p - 1, p / 2 + 1];
+                        let mut state = (p ^ (row_len as u64) ^ (half as u64) ^ blocks as u64) | 1;
+                        while twiddle_values.len() < half {
+                            state = state
+                                .wrapping_mul(6_364_136_223_846_793_005)
+                                .wrapping_add(1);
+                            twiddle_values.push((state >> 11) % p);
+                        }
+                        twiddle_values.truncate(half);
+                        let prepared: Vec<x86::residue::PreparedResidue> = twiddle_values
+                            .iter()
+                            .map(|&c| {
+                                let q = ((c as u128 * (1u128 << 32) / p as u128) as u64) as u32;
+                                x86::residue::PreparedResidue::from_word((c) | ((q as u64) << 32))
+                            })
+                            .collect();
+                        for &offset in &[0usize, 4] {
+                            let stage_bytes = blocks * 2 * half * row_len;
+                            let pad = offset + stage_bytes + 4;
+                            // The stage input: deterministic noise with eight of
+                            // every ten lanes forced to an edge value, raw
+                            // aliases at and above the modulus included.
+                            let mut rows = noise(pad, 0x2b1 + p + row_len as u64)
+                                [offset..offset + stage_bytes]
+                                .to_vec();
+                            for (i, lane) in rows.chunks_exact_mut(4).enumerate() {
+                                let raw = match i % 10 {
+                                    0 => 0u64,
+                                    1 => 1,
+                                    2 => p - 1,
+                                    3 => p,
+                                    4 => p + 1,
+                                    5 => 0x7FFF_FFFF,
+                                    6 => 0x8000_0000,
+                                    7 => 0xFFFF_FFFF,
+                                    _ => continue,
+                                };
+                                lane.copy_from_slice(&(raw as u32).to_le_bytes());
+                            }
+                            // The independent oracle: reduce both raw words,
+                            // take the twiddle product, then add and
+                            // subtract canonically.
+                            let mut want = vec![0u8; stage_bytes];
+                            let block_bytes = 2 * half * row_len;
+                            for block in 0..blocks {
+                                let base = block * block_bytes;
+                                let (lows, highs) =
+                                    rows[base..base + block_bytes].split_at(half * row_len);
+                                let (want_lows, want_highs) =
+                                    want[base..base + block_bytes].split_at_mut(half * row_len);
+                                for (j, (((low, high), want_low), want_high)) in lows
+                                    .chunks_exact(row_len)
+                                    .zip(highs.chunks_exact(row_len))
+                                    .zip(want_lows.chunks_exact_mut(row_len))
+                                    .zip(want_highs.chunks_exact_mut(row_len))
+                                    .enumerate()
+                                {
+                                    let c = twiddle_values[j];
+                                    for (((l, lh), hl), hr) in want_low
+                                        .chunks_exact_mut(4)
+                                        .zip(low.chunks_exact(4))
+                                        .zip(want_high.chunks_exact_mut(4))
+                                        .zip(high.chunks_exact(4))
+                                    {
+                                        let u =
+                                            u64::from(u32::from_le_bytes(lh.try_into().unwrap()))
+                                                % p;
+                                        let v =
+                                            u64::from(u32::from_le_bytes(hr.try_into().unwrap()))
+                                                % p;
+                                        let w =
+                                            (u128::from(v) * u128::from(c) % u128::from(p)) as u64;
+                                        let sum = u + w;
+                                        l.copy_from_slice(
+                                            &(if sum >= p { sum - p } else { sum } as u32)
+                                                .to_le_bytes(),
+                                        );
+                                        let diff = if u >= w { u - w } else { u + p - w };
+                                        hl.copy_from_slice(&(diff as u32).to_le_bytes());
+                                    }
+                                }
+                            }
+                            let mut backing = noise(pad, 0x2b3 + p + row_len as u64);
+                            let before = backing.clone();
+                            backing[offset..offset + stage_bytes].copy_from_slice(&rows);
+                            {
+                                let rows = &mut backing[offset..offset + stage_bytes];
+                                residue_entry!(
+                                    token,
+                                    x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
+                                    x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
+                                    rows,
+                                    row_len,
+                                    &prepared,
+                                    p as u32 => {
+                                        assert_eq!(rows, &want, "residue butterfly p {p} row_len {row_len} half {half} blocks {blocks} off {offset}");
+                                    }
+                                );
+                            }
+                            assert_eq!(&backing[..offset], &before[..offset], "head guard");
+                            assert_eq!(
+                                &backing[offset + stage_bytes..],
+                                &before[offset + stage_bytes..],
+                                "tail guard"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// The direct butterfly-stage entries reject bad geometry before the first
+/// lane: a zero or partial-lane row width, an empty twiddle table, and a
+/// buffer that is not a whole number of row blocks.
+#[test]
+fn proven_residue_butterfly_stage_rejects_bad_geometry() {
+    let prepared = [x86::residue::PreparedResidue::from_word(0)];
+    let empty: [x86::residue::PreparedResidue; 0] = [];
+    let cases: [(&str, usize, usize, usize, &str); 4] = [
+        (
+            "residue butterfly zero row_len",
+            0,
+            1,
+            64,
+            "not a positive whole four-byte lane width",
+        ),
+        (
+            "residue butterfly partial lane",
+            6,
+            1,
+            64,
+            "not a positive whole four-byte lane width",
+        ),
+        (
+            "residue butterfly empty twiddles",
+            32,
+            0,
+            64,
+            "twiddles is empty",
+        ),
+        (
+            "residue butterfly partial block",
+            32,
+            1,
+            32,
+            "not a whole number of",
+        ),
+    ];
+    for (entry, row_len, half, rows_len, fragment) in cases {
+        for_residue_kernels(|token| {
+            let mut rows = vec![0u8; rows_len];
+            let twiddles: &[x86::residue::PreparedResidue] =
+                if half == 0 { &empty } else { &prepared[..half] };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                residue_call!(
+                    token,
+                    x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
+                    x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
+                    &mut rows,
+                    row_len,
+                    twiddles,
+                    65_537u32
+                );
+            }));
+            let message = outcome
+                .expect_err(&format!("{entry} must reject bad geometry"))
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            assert!(message.contains(fragment), "{entry}: {message}");
+        });
+    }
+}

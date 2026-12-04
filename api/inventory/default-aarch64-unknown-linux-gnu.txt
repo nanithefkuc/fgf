@@ -1215,6 +1215,7 @@ pub fn fgf::ops::CoeffVecRef<'a, F>::get(self, usize) -> core::option::Option<fg
 pub fn fgf::ops::CoeffVecRef<'a, F>::into_coeffs(self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = fgf::ops::CoeffRef<'a, F>>
 pub fn fgf::ops::CoeffVecRef<'a, F>::is_empty(self) -> bool
 pub fn fgf::ops::CoeffVecRef<'a, F>::len(self) -> usize
+pub fn fgf::ops::CoeffVecRef<'a, F>::slice(self, core::ops::range::Range<usize>) -> core::option::Option<Self>
 pub fn fgf::ops::CoeffVecRef<'a, F>::values(self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = fgf::Elem<F>> + 'a
 impl<'a, F: core::clone::Clone + fgf::FieldBuffer> core::clone::Clone for fgf::ops::CoeffVecRef<'a, F>
 pub fn fgf::ops::CoeffVecRef<'a, F>::clone(&self) -> Self
@@ -1238,6 +1239,8 @@ pub fn fgf::ops::add_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::add_assign_rows<F: fgf::FieldBuffer>(&mut [u8], usize, &[u8])
 pub fn fgf::ops::add_assign_scalar<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>)
 pub fn fgf::ops::add_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[u32], &[u8])
+pub fn fgf::ops::butterfly_dit_stage<F: fgf::FieldBuffer>(&mut [u8], usize, &[fgf::Elem<F>])
+pub fn fgf::ops::butterfly_dit_stage_with<F: fgf::FieldBuffer>(&mut [u8], usize, fgf::ops::CoeffVecRef<'_, F>)
 pub fn fgf::ops::canonicalize_assign<F: fgf::FieldBuffer>(&mut [u8])
 pub fn fgf::ops::canonicalize_into<F: fgf::FieldBuffer>(&mut [u8], &[u8])
 pub fn fgf::ops::div_elementwise_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])

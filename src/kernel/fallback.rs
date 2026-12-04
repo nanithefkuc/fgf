@@ -313,6 +313,72 @@ pub(crate) fn sub_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: &F::Prepa
     }
 }
 
+/// One radix-2 DIT butterfly stage over paired row groups, decoded lane by
+/// lane.
+///
+/// Every raw lane bit pattern is legal and every written lane is canonical,
+/// zero and unit twiddles included: the stage computes `w = t * high` for
+/// the decoded lanes and encodes `low + w` and `low - w`, so a stage over
+/// raw inputs needs no canonicalization pre-pass.
+pub(crate) fn butterfly_dit_stage<F: FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    twiddles: &[Elem<F>],
+) {
+    let half = twiddles.len();
+    let half_bytes = half * row_len;
+    for block in rows.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), &tw) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            for (l, h) in low
+                .chunks_exact_mut(F::BYTES)
+                .zip(high.chunks_exact_mut(F::BYTES))
+            {
+                let u = F::decode(l);
+                let v = F::decode(h);
+                let w = v.mul(tw);
+                F::encode(l, u.add(w));
+                F::encode(h, u.sub(w));
+            }
+        }
+    }
+}
+
+/// [`butterfly_dit_stage`] over already-prepared coefficients.
+#[cfg(feature = "alloc")]
+pub(crate) fn butterfly_dit_stage_with<F: KernelDispatch + FieldBuffer>(
+    rows: &mut [u8],
+    row_len: usize,
+    twiddles: &[F::Prepared],
+) {
+    let half = twiddles.len();
+    let half_bytes = half * row_len;
+    for block in rows.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), prepared) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            let tw = F::prepared_coeff(RawDispatch, prepared);
+            for (l, h) in low
+                .chunks_exact_mut(F::BYTES)
+                .zip(high.chunks_exact_mut(F::BYTES))
+            {
+                let u = F::decode(l);
+                let v = F::decode(h);
+                let w = v.mul(tw);
+                F::encode(l, u.add(w));
+                F::encode(h, u.sub(w));
+            }
+        }
+    }
+}
+
 /// Whether every lane decodes to zero.
 pub(crate) fn is_zero<F: FieldBuffer>(row: &[u8]) -> bool {
     if F::Characteristic::CHARACTERISTIC == 2 && F::STORAGE_BITS == F::DEGREE {
@@ -633,6 +699,33 @@ macro_rules! fallback_entry {
             $crate::kernel::fallback::sub_assign_scalar::<Self>(dst, value)
         }
     };
+    (row butterfly_dit_stage) => {
+        #[inline]
+        fn butterfly_dit_stage(
+            _proof: $crate::field::dispatch::RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            twiddles: &[Elem<Self>],
+        ) where
+            Self: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::fallback::butterfly_dit_stage::<Self>(rows, row_len, twiddles)
+        }
+    };
+    (row butterfly_dit_stage_with) => {
+        #[cfg(feature = "alloc")]
+        #[inline]
+        fn butterfly_dit_stage_with(
+            _proof: $crate::field::dispatch::RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            twiddles: &[Self::Prepared],
+        ) where
+            Self: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::fallback::butterfly_dit_stage_with::<Self>(rows, row_len, twiddles)
+        }
+    };
     (row is_zero) => {
         #[inline]
         fn is_zero(_proof: $crate::field::dispatch::RawDispatch, row: &[u8]) -> bool
@@ -948,6 +1041,31 @@ macro_rules! fallback_entry {
             $crate::kernel::fallback::sub_assign_scalar::<F>(dst, value)
         }
     };
+    (storage butterfly_dit_stage) => {
+        #[inline]
+        fn butterfly_dit_stage<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
+            _proof: $crate::field::dispatch::RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            twiddles: &[Elem<F>],
+        ) {
+            $crate::kernel::fallback::butterfly_dit_stage::<F>(rows, row_len, twiddles)
+        }
+    };
+    (storage butterfly_dit_stage_with) => {
+        #[cfg(feature = "alloc")]
+        #[inline]
+        fn butterfly_dit_stage_with<
+            F: $crate::field::extension::storage::StorageRow<B, D, Self>,
+        >(
+            _proof: $crate::field::dispatch::RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            twiddles: &[Self::Prepared],
+        ) {
+            $crate::kernel::fallback::butterfly_dit_stage_with::<F>(rows, row_len, twiddles)
+        }
+    };
     (storage is_zero) => {
         #[inline]
         fn is_zero<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
@@ -1018,7 +1136,8 @@ macro_rules! fallback_defaults {
             mul_into_gather, mul_add_scatter_with, mul_add_gather_with,
             mul_into_gather_with, mul_into_gather_plan, mul_into_matrix,
             mul_into_matrix_plan, mul_add_matrix_at, mul_add_matrix_at_rows,
-            mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan
+            mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan,
+            butterfly_dit_stage, butterfly_dit_stage_with
             $(, $extra)*
         );
     };

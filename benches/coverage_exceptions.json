@@ -1,6 +1,11 @@
 {
   "exceptions": [
     {
+      "key": "src/kernel/routing.rs::FAN_PAAR_BYTE_SIMD_MIN",
+      "class": "unreachable",
+      "reason": "the comparison guards the packed-u8 Fan-Paar storage mul_add (src/kernel/extension.rs:601); the operations bench registers no packed-u8 Fan-Paar presentation, so no cell reaches the site. The packed Fan-Paar8 differential tests cover the route it selects."
+    },
+    {
       "item": "src/kernel/routing.rs::DELAYED_MIN_SOURCES",
       "key": "src/kernel/routing.rs::DELAYED_MIN_SOURCES",
       "class": "unmapped_branch",

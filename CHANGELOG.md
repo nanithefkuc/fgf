@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Apply one radix-2 DIT butterfly stage over paired row groups with
+  `ops::butterfly_dit_stage` and the prepared
+  `ops::butterfly_dit_stage_with`, with every output lane canonical — zero
+  and unit twiddles included. Four-byte prime residue rows run one fused
+  single-pass AVX2 and AVX-512 stage kernel at the vector floors.
+- Borrow one window of a prepared coefficient vector with
+  `ops::CoeffVecRef::slice`.
+  [#166](https://github.com/nanithefkuc/fgf/issues/166).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed

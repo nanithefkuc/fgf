@@ -362,6 +362,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
 
     fallback_defaults!(
         row: add_assign_scalar, sub_assign_scalar, is_zero, is_equal, canonicalize_assign,
+        butterfly_dit_stage, butterfly_dit_stage_with,
     );
 
     #[inline]

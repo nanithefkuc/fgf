@@ -61,12 +61,17 @@
 //! over its buffers, and it is what these kernels preserve. Scalar element
 //! arithmetic shares the same totality: the [`FieldElem`](crate::FieldElem) operations accept
 //! any raw lane value and always reduce canonically.
+//! The butterfly stage keeps the totality with no byte-preserving
+//! exception at all: every written lane is canonical, zero and unit
+//! twiddles included, because its outputs are consumed as encoded values
+//! by the next stage rather than as preserved payload.
 //!
 //! [`is_zero`] and [`is_equal`] compare packed rows by decoded value rather
 //! than by their bytes. [`canonicalize_assign`] normalizes a row in place and
 //! [`canonicalize_into`] writes the canonical encoding of one row into
 //! another, both without element scratch, for uses such as serialization.
 
+mod butterfly;
 mod coefficient;
 mod dot;
 mod gather;
@@ -79,6 +84,7 @@ mod single;
 
 pub mod bits;
 
+pub use butterfly::butterfly_dit_stage;
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;
 pub use gather::{add_gather_offsets, mul_add_gather, mul_into_gather};
@@ -92,6 +98,8 @@ pub use single::{
     sub_assign, sub_assign_rows, sub_assign_scalar,
 };
 
+#[cfg(feature = "alloc")]
+pub use butterfly::butterfly_dit_stage_with;
 #[cfg(feature = "alloc")]
 pub use coefficient::{CoeffMatrix, CoeffRef, CoeffVec, CoeffVecRef};
 #[cfg(feature = "alloc")]

@@ -6149,3 +6149,322 @@ fn flat_rows_report_scalar_and_accept_empty_rows() {
     ops::mul_add::<Flat64>(&mut [], Elem::<Flat64>::ONE, &[]);
     ops::mul_into::<Flat12>(&mut [], Elem::<Flat12>::ZERO, &[]);
 }
+
+// ---------------------------------------------------------------------------
+// butterfly stage
+// ---------------------------------------------------------------------------
+
+/// Raw prime-field lane words that alias the modulus or exceed it: every
+/// decoded value is legal and every stage output must re-encode canonically.
+fn prime_lane_words(p: u64) -> Vec<u64> {
+    vec![
+        0,
+        1,
+        p - 1,
+        p,
+        p + 1,
+        p.wrapping_mul(2),
+        u64::from(u32::MAX),
+        u64::MAX,
+        7,
+        123_456_789,
+    ]
+}
+
+/// Packs one lane word per element: the low `F::BYTES` bytes of each word,
+/// cycling through the list.
+fn packed_raw_lanes<F: FieldBuffer>(lanes: usize, words: &[u64]) -> Vec<u8> {
+    let mut rows = Vec::with_capacity(lanes * F::BYTES);
+    for k in 0..lanes {
+        let bytes = words[k % words.len()].to_le_bytes();
+        rows.extend_from_slice(&bytes[..F::BYTES]);
+    }
+    rows
+}
+
+/// Independent butterfly expectation: per-lane scalar `Elem` arithmetic over
+/// the whole block layout, producing canonical bytes.
+fn butterfly_expectation<F: FieldBuffer>(
+    rows: &[u8],
+    row_len: usize,
+    twiddles: &[Elem<F>],
+) -> Vec<u8> {
+    let half = twiddles.len();
+    let half_bytes = half * row_len;
+    let mut want = rows.to_vec();
+    for block in want.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), &t) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            for (l, h) in low
+                .chunks_exact_mut(F::BYTES)
+                .zip(high.chunks_exact_mut(F::BYTES))
+            {
+                let u = F::decode(l);
+                let v = F::decode(h);
+                let w = v.mul(t);
+                F::encode(l, u.add(w));
+                F::encode(h, u.sub(w));
+            }
+        }
+    }
+    want
+}
+
+/// Deterministic twiddle elements: zero, one, and index-derived spread.
+fn butterfly_twiddles<F: FieldBuffer>(half: usize) -> Vec<Elem<F>> {
+    (0..half)
+        .map(|j| {
+            let index = match j % 6 {
+                0 => 0u128,
+                1 => 1,
+                2 => F::ORDER / 3,
+                3 => F::ORDER - 1,
+                4 => F::ORDER / 2,
+                _ => (7 * (j as u128 + 1)) % F::ORDER,
+            };
+            Elem::<F>::from_index(index % F::ORDER)
+                .unwrap_or_else(|_| Elem::<F>::from_index(1).expect("one is in range"))
+        })
+        .collect()
+}
+
+/// The stage matches independent per-lane arithmetic on every listed
+/// presentation, over several row lengths, halves, and two blocks, with raw
+/// alias lanes in and canonical lanes out.
+#[test]
+fn butterfly_dit_stage_matches_scalar_oracle() {
+    const BLOCKS: usize = 2;
+    fn run<F: FieldBuffer>(label: &str, raw_words: Option<Vec<u64>>) {
+        let elem_bytes = F::BYTES;
+        for &row_elems in &[1usize, 2, 3, 8, 16] {
+            let row_len = row_elems * elem_bytes;
+            for &half in &[1usize, 2, 4] {
+                let twiddles = butterfly_twiddles::<F>(half);
+                let lanes_per_row = row_elems;
+                let block_elems = 2 * half * lanes_per_row;
+                let rows = match &raw_words {
+                    Some(words) => packed_raw_lanes::<F>(BLOCKS * block_elems, words),
+                    None => noise(BLOCKS * block_elems * elem_bytes, 0x51),
+                };
+                let want = butterfly_expectation::<F>(&rows, row_len, &twiddles);
+                let mut got = rows.clone();
+                ops::butterfly_dit_stage::<F>(&mut got, row_len, &twiddles);
+                assert_eq!(got, want, "{label}: stage row_len {row_len} half {half}");
+            }
+        }
+    }
+
+    run::<FiniteField<2, 8, Polynomial<AES>>>("gf8/aes", Some(vec![u64::MAX]));
+    run::<Gf16>("gf16/rijndael", Some(vec![u64::MAX]));
+    run::<Mersenne31>("m31", Some(prime_lane_words(0x7FFF_FFFF)));
+    run::<Goldilocks>("goldilocks", Some(prime_lane_words(0xFFFF_FFFF_0000_0001)));
+    run::<FiniteField<0xFFF0_0001, 1>>("gf-fff00001", Some(prime_lane_words(0xFFF0_0001)));
+    run::<FiniteField<1_000_000_007, 1>>("gf-1e9p7", Some(prime_lane_words(1_000_000_007)));
+    run::<FiniteField<65_537, 1>>("gf-65537", Some(prime_lane_words(65_537)));
+    run::<FiniteField<251, 1>>("gf-251", Some(prime_lane_words(251)));
+    run::<QuadMersenne31>("qm31", Some(prime_lane_words(0x7FFF_FFFF)));
+}
+
+/// Zero and unit twiddles canonicalize the raw rows too: `t = 0` reduces
+/// both rows of the pair to their canonical residues and `t = 1` folds them
+/// exactly, so no caller needs a canonicalization pre-pass.
+#[test]
+fn butterfly_dit_stage_canonicalizes_raw_lanes_on_zero_and_unit_twiddles() {
+    type F = FiniteField<1_000_000_007, 1>;
+    let raw = packed_raw_lanes::<F>(8, &prime_lane_words(1_000_000_007));
+    for raw_twiddle in [0u64, 1] {
+        let twiddles = [Elem::<F>::from_raw(raw_twiddle)];
+        let mut got = raw.clone();
+        ops::butterfly_dit_stage::<F>(&mut got, 4, &twiddles);
+        for lane in got.chunks_exact(4) {
+            let stored = u32::from_le_bytes(lane.try_into().unwrap());
+            assert!(
+                stored < 1_000_000_007,
+                "twiddle {raw_twiddle}: lane {stored} is not canonical"
+            );
+        }
+        let want = butterfly_expectation::<F>(&raw, 4, &twiddles);
+        assert_eq!(got, want, "twiddle {raw_twiddle}: stage values");
+    }
+    // With the unit twiddle the values fold, not copy: `low' = low + high`.
+    let twiddles = [Elem::<F>::ONE];
+    let mut got = raw.clone();
+    ops::butterfly_dit_stage::<F>(&mut got, 4, &twiddles);
+    let want = butterfly_expectation::<F>(&raw, 4, &twiddles);
+    assert_eq!(got, want);
+}
+
+/// An empty row buffer is a valid no-op after geometry validation.
+#[test]
+fn butterfly_dit_stage_accepts_empty_rows() {
+    fn run<F: FieldBuffer>(row_len: usize) {
+        let twiddles = butterfly_twiddles::<F>(2);
+        let mut rows: Vec<u8> = Vec::new();
+        ops::butterfly_dit_stage::<F>(&mut rows, row_len, &twiddles);
+        assert!(rows.is_empty());
+    }
+    run::<FiniteField<2, 8, Polynomial<AES>>>(8);
+    run::<FiniteField<1_000_000_007, 1>>(4);
+    run::<QuadMersenne31>(8);
+}
+
+/// The prepared form matches the unprepared stage, including through one
+/// `slice` window of a larger coefficient vector whose neighbours hold
+/// different coefficients.
+#[cfg(feature = "alloc")]
+#[test]
+fn butterfly_dit_stage_with_matches_unprepared() {
+    const BLOCKS: usize = 2;
+    fn run<F: FieldBuffer>(row_len: usize, half: usize) {
+        let elems = BLOCKS * 2 * half * (row_len / F::BYTES);
+        let rows = noise(elems * F::BYTES, 0x77);
+        let twiddles = butterfly_twiddles::<F>(half);
+        let mut want = rows.clone();
+        ops::butterfly_dit_stage::<F>(&mut want, row_len, &twiddles);
+
+        let vector = ops::CoeffVec::<F>::new(&twiddles);
+        let mut got = rows.clone();
+        ops::butterfly_dit_stage_with::<F>(&mut got, row_len, vector.as_ref());
+        assert_eq!(got, want);
+
+        // One window of a longer prepared table drives the same stage. The
+        // window's neighbours are reversed copies, so a stage driven by the
+        // table's head cannot reproduce the window's coefficients.
+        let mut longer: Vec<Elem<F>> = butterfly_twiddles::<F>(3 * half);
+        longer[half..2 * half].copy_from_slice(&twiddles);
+        longer[..half].reverse();
+        longer[2 * half..].reverse();
+        let table = ops::CoeffVec::<F>::new(&longer);
+        let window = table
+            .as_ref()
+            .slice(half..2 * half)
+            .expect("window is in bounds");
+        let window_coeffs: Vec<Elem<F>> = window.into_coeffs().map(|coeff| coeff.value()).collect();
+        assert_eq!(
+            window_coeffs, twiddles,
+            "the window holds the stage twiddles"
+        );
+        let mut sliced = rows.clone();
+        ops::butterfly_dit_stage_with::<F>(&mut sliced, row_len, window);
+        assert_eq!(sliced, want);
+        assert!(table.as_ref().slice(half..longer.len() + 1).is_none());
+    }
+    run::<FiniteField<2, 8, Polynomial<AES>>>(64, 2);
+    run::<FiniteField<1_000_000_007, 1>>(64, 4);
+    run::<QuadMersenne31>(64, 2);
+    run::<FiniteField<2, 16, Extension<fgf::binary::Rijndael16, 2>>>(64, 2);
+}
+
+/// Four-byte routing edges: rows at and around the AVX2 and AVX-512 stage
+/// floors, and twiddle counts across the unprepared form's prepared-word
+/// stack chunk, against the independent oracle on GF(0xFFF00001).
+#[cfg(feature = "alloc")]
+#[test]
+fn butterfly_dit_stage_routes_four_byte_edges() {
+    type F = FiniteField<0xFFF0_0001, 1>;
+    for &row_len in &[32usize, 36, 60, 64] {
+        for &half in &[1usize, 32, 33] {
+            let twiddles = butterfly_twiddles::<F>(half);
+            let lanes = 2 * 2 * half * (row_len / 4);
+            let rows = noise(lanes * 4, 0x9C);
+            let want = butterfly_expectation::<F>(&rows, row_len, &twiddles);
+            let mut got = rows.clone();
+            ops::butterfly_dit_stage::<F>(&mut got, row_len, &twiddles);
+            assert_eq!(got, want, "unprepared stage row_len {row_len} half {half}");
+            let vector = ops::CoeffVec::<F>::new(&twiddles);
+            let mut got = rows;
+            ops::butterfly_dit_stage_with::<F>(&mut got, row_len, vector.as_ref());
+            assert_eq!(got, want, "prepared stage row_len {row_len} half {half}");
+        }
+    }
+}
+
+/// Bad geometry rejects before any write, leaving the rows byte-identical.
+#[test]
+fn butterfly_dit_stage_rejects_geometry_without_writing() {
+    type F = FiniteField<1_000_000_007, 1>;
+    let rows_before = vec![0x5Au8; 32];
+    let twiddles = butterfly_twiddles::<F>(3);
+    let cases: [(usize, usize, &str); 4] = [
+        (0, 2, "row_len is 0"),
+        (3, 2, "not a whole number"),
+        (4, 0, "twiddles is empty"),
+        (4, 3, "not a whole number of"),
+    ];
+    for (row_len, half, fragment) in cases {
+        let twiddles: &[Elem<F>] = if half == 0 { &[] } else { &twiddles[..half] };
+        let mut rows = rows_before.clone();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ops::butterfly_dit_stage::<F>(&mut rows, row_len, twiddles);
+        }));
+        let payload = outcome.expect_err("bad geometry must reject");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+            .unwrap_or_default();
+        assert!(message.contains(fragment), "{fragment}: {message}");
+        assert_eq!(rows, rows_before, "rows changed on rejected geometry");
+    }
+}
+
+#[test]
+#[should_panic(expected = "butterfly_dit_stage: row_len is 0")]
+fn butterfly_dit_stage_rejects_zero_row_len() {
+    let mut rows = [0u8; 16];
+    ops::butterfly_dit_stage::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut rows,
+        0,
+        &[Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE],
+    );
+}
+
+#[test]
+#[should_panic(expected = "butterfly_dit_stage: row_len of 3 bytes is not a whole number")]
+fn butterfly_dit_stage_rejects_partial_lane_row_len() {
+    let mut rows = [0u8; 24];
+    ops::butterfly_dit_stage::<Gf16>(&mut rows, 3, &[Elem::<Gf16>::ONE]);
+}
+
+#[test]
+#[should_panic(expected = "butterfly_dit_stage: twiddles is empty")]
+fn butterfly_dit_stage_rejects_empty_twiddles() {
+    let mut rows = [0u8; 8];
+    ops::butterfly_dit_stage::<FiniteField<2, 8, Polynomial<AES>>>(&mut rows, 8, &[]);
+}
+
+#[test]
+#[should_panic(
+    expected = "butterfly_dit_stage: rows of 4 bytes is not a whole number of 16-byte blocks"
+)]
+fn butterfly_dit_stage_rejects_partial_block() {
+    let mut rows = [0u8; 4];
+    ops::butterfly_dit_stage::<FiniteField<1_000_000_007, 1>>(
+        &mut rows,
+        4,
+        &[Elem::<FiniteField<1_000_000_007, 1>>::ONE; 2],
+    );
+}
+
+#[test]
+#[should_panic(expected = "overflows usize")]
+fn butterfly_dit_stage_rejects_block_length_overflow() {
+    ops::butterfly_dit_stage::<FiniteField<1_000_000_007, 1>>(
+        &mut [],
+        usize::MAX - 3,
+        &[Elem::<FiniteField<1_000_000_007, 1>>::ONE; 4],
+    );
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+#[should_panic(expected = "butterfly_dit_stage_with: twiddles is empty")]
+fn butterfly_dit_stage_with_names_the_operation() {
+    let vector = ops::CoeffVec::<FiniteField<1_000_000_007, 1>>::new(&[]);
+    let mut rows: Vec<u8> = Vec::new();
+    ops::butterfly_dit_stage_with::<FiniteField<1_000_000_007, 1>>(&mut rows, 4, vector.as_ref());
+}
