@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Detect all-zero packed bit vectors with `ops::bits::is_zero`.
+  [#186](https://github.com/nanithefkuc/fgf/issues/186).
+
 ## [4.2.1] - 2026-12-03
 
 ### Fixed

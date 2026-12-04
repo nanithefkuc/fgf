@@ -321,6 +321,72 @@ fn weight_and_parity_match_per_bit_oracle() {
     }
 }
 
+#[test]
+fn is_zero_matches_per_bit_oracle() {
+    // bits == 0 is zero for any buffer, including empty and dirty bytes.
+    assert!(bits::is_zero(&[], 0));
+    assert!(bits::is_zero(&[0xff; 3], 0));
+
+    // Small counts exhaustively: a single set bit at every position, over
+    // dirty padding in the final partial byte and one surplus byte.
+    for bits_len in 1..=256usize {
+        let bytes = bits::bytes_for(bits_len);
+        let mut buf = vec![0u8; bytes + 1];
+        if bits_len % 8 != 0 {
+            buf[bytes - 1] = !((1u8 << (bits_len % 8)) - 1);
+        }
+        buf[bytes] = 0xff;
+        assert!(bits::is_zero(&buf, bits_len), "zero {bits_len}");
+        for i in 0..bits_len {
+            put(&mut buf, i, true);
+            assert!(!bits::is_zero(&buf, bits_len), "bit {i} of {bits_len}");
+            put(&mut buf, i, false);
+        }
+        assert!(bits::is_zero(&buf, bits_len), "cleared again {bits_len}");
+    }
+
+    // Larger counts across byte, word, 32-byte, and 64-byte boundaries.
+    for &bits_len in BIT_LENGTHS {
+        if bits_len == 0 {
+            continue;
+        }
+        let mut buf = vec![0u8; bits::bytes_for(bits_len)];
+        assert!(bits::is_zero(&buf, bits_len), "zero {bits_len}");
+        for &i in &[0usize, bits_len / 2, bits_len - 1] {
+            put(&mut buf, i, true);
+            assert!(!bits::is_zero(&buf, bits_len), "bit {i} of {bits_len}");
+            put(&mut buf, i, false);
+        }
+    }
+}
+
+/// Dirty tail bits of the final partial byte and dirty bytes past
+/// `bytes_for(bits)` are padding: neither can make the live bits nonzero.
+#[test]
+fn is_zero_ignores_padding_and_surplus_bytes() {
+    // Exactly-sized buffer: the partial-byte tail beyond 13 live bits
+    // (byte 1 holds live bits 8..12, padding bits 13..15).
+    let mut buf = vec![0u8; bits::bytes_for(13)];
+    buf[1] = 0b1110_0000;
+    assert!(bits::is_zero(&buf, 13));
+    put(&mut buf, 12, true);
+    assert!(!bits::is_zero(&buf, 13));
+
+    // Word-padded storage: dirty padding inside the last live byte
+    // (byte 12 holds live bits 96..99, padding bits 100..103) and dirty
+    // surplus bytes past `bytes_for(100)` are ignored.
+    let mut buf = vec![0u8; 16];
+    buf[12] = 0b1111_0000;
+    buf[13..].fill(0xff);
+    assert!(bits::is_zero(&buf, 100));
+
+    // A live bit set does count.
+    put(&mut buf, 99, true);
+    assert!(!bits::is_zero(&buf, 100));
+    put(&mut buf, 99, false);
+    assert!(bits::is_zero(&buf, 100));
+}
+
 /// Exhaustively exercises every take/skip combination of the power-of-two
 /// remainder steps (`0..64` whole words), both below one 512-byte block and
 /// after a full 512-byte block, with and without trailing partial bits.
@@ -535,6 +601,12 @@ fn set_range_rejects_range_past_live_bits() {
 #[should_panic(expected = "bits::set_range:")]
 fn set_range_rejects_short_buffer() {
     bits::set_range(&mut [0u8; 2], 17, 0, 17);
+}
+
+#[test]
+#[should_panic(expected = "bits::is_zero:")]
+fn is_zero_rejects_short_buffer() {
+    let _ = bits::is_zero(&[0u8; 1], 9);
 }
 
 #[test]

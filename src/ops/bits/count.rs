@@ -33,6 +33,49 @@ pub fn weight(buf: &[u8], bits: usize) -> usize {
     total
 }
 
+/// Whether every live bit in `[0, bits)` is zero.
+///
+/// Padding bits — the tail of the final partial byte and any bytes past
+/// [`bytes_for`](super::bytes_for)`(bits)` — never affect the result.
+///
+/// # Panics
+/// Panics if `buf` is shorter than [`bytes_for`](super::bytes_for)`(bits)`.
+///
+/// # Examples
+///
+/// ```
+/// use fgf::ops::bits;
+/// // Elements 2 and 5 are set: byte 0b0010_0100 with a dirty padding tail.
+/// let mut a = [0b1010_0100];
+/// assert!(!bits::is_zero(&a, 7));
+/// bits::clear_range(&mut a, 7, 2, 3);
+/// bits::clear_range(&mut a, 7, 5, 6);
+/// assert!(bits::is_zero(&a, 7));
+/// // The dirty padding tail and the surplus byte do not count.
+/// let b = [0u8, 0xff];
+/// assert!(bits::is_zero(&b, 8));
+/// ```
+#[must_use]
+pub fn is_zero(buf: &[u8], bits: usize) -> bool {
+    check_holds("bits::is_zero", "buf", buf.len(), bits);
+    let full_bytes = bits / 8;
+    let (words, rest) = buf[..full_bytes].as_chunks::<8>();
+    for word in words {
+        if u64::from_le_bytes(*word) != 0 {
+            return false;
+        }
+    }
+    if !rest.iter().all(|&byte| byte == 0) {
+        return false;
+    }
+    let tail_bits = bits % 8;
+    // `check_holds` guarantees a byte at `full_bytes` whenever `tail_bits > 0`.
+    if tail_bits != 0 && buf[full_bytes] & ((1u8 << tail_bits) - 1) != 0 {
+        return false;
+    }
+    true
+}
+
 /// The GF(2) inner product of two packed vectors: the parity of
 /// `popcount(a & b)` over the live bits.
 ///

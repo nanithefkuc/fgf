@@ -618,6 +618,7 @@ fn bits_steady_state_allocates_nothing() {
     fgf::ops::bits::clear_range(&mut dst, bits, 0, 64);
     fgf::ops::bits::set_range(&mut dst, bits, 0, 64);
     let _ = fgf::ops::bits::weight(&dst, bits);
+    let _ = fgf::ops::bits::is_zero(&dst, bits);
     let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
     fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
 
@@ -630,6 +631,7 @@ fn bits_steady_state_allocates_nothing() {
         fgf::ops::bits::clear_range(&mut dst, bits, 0, 64);
         fgf::ops::bits::set_range(&mut dst, bits, 0, 64);
         let _ = fgf::ops::bits::weight(&dst, bits);
+        let _ = fgf::ops::bits::is_zero(&dst, bits);
         let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
         fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
     });
