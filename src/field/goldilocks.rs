@@ -158,7 +158,9 @@ impl super::private::RawArithmetic<u64> for Goldilocks {
         if reduce(value) == 0 {
             return 0;
         }
-        super::powmod(reduce(value), MODULUS - 2, MODULUS)
+        Elem::<Goldilocks>::from_raw(value)
+            .pow((MODULUS - 2) as u128)
+            .to_raw()
     }
 }
 
