@@ -9,8 +9,8 @@
 //! geometry.
 
 use super::{EPS, P, PM1};
-use crate::field::Elem;
 use crate::field::goldilocks::Goldilocks;
+use crate::field::{Elem, FieldBuffer};
 use crate::kernel::proven_checks::{check_elem_multiple, check_equal};
 use crate::kernel::{prime, scalar};
 
@@ -126,6 +126,21 @@ fn submod(a: __m256i, b: __m256i, _pcst: __m256i, eps: __m256i) -> __m256i {
     _mm256_sub_epi64(d, _mm256_and_si256(borrow, eps))
 }
 
+/// The sub-lane remainder of [`add_assign_avx2`], one scalar modular add
+/// per element.
+///
+/// `#[inline(never)]` keeps the one-to-three-lane remainder out of the
+/// vector body: an inlined remainder loop lowers to masked `vpmaskmovq`
+/// load/extract/repack sequences that cost more than the scalar adds they
+/// replace.
+#[inline(never)]
+fn add_assign_tail(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst.chunks_exact_mut(8).zip(src.chunks_exact(8)) {
+        let value = Goldilocks::decode(d).add(Goldilocks::decode(s));
+        Goldilocks::encode(d, value);
+    }
+}
+
 /// `dst += src (mod p)`, Goldilocks, AVX2.
 ///
 /// # Panics
@@ -151,7 +166,7 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
         let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
         _mm256_storeu_si256(dst_lane, addmod(d, s, pcst, pm1, eps));
     }
-    prime::add_assign::<Goldilocks>(dst_tail, src_tail);
+    add_assign_tail(dst_tail, src_tail);
 }
 
 /// `dst -= src (mod p)`, Goldilocks, AVX2.

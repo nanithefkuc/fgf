@@ -9,6 +9,8 @@
 
 use super::super::{broadcast_words, check_elements, swap_mask_avx2};
 
+use crate::field::FieldBuffer;
+use crate::field::binary::tower::Rijndael16Field;
 use crate::kernel::routing::HALF_LANE_PEEL_MIN;
 use crate::kernel::tables::TowerCoeff;
 use crate::kernel::x86::{PREFETCH_AHEAD, nt_split, prefetch_dst, prefetch_tile, store_avx2};
@@ -30,6 +32,26 @@ fn scale_half(src: __m128i, swapped: __m128i, same: __m128i, cross: __m128i) -> 
         _mm_gf2p8mul_epi8(src, same),
         _mm_gf2p8mul_epi8(swapped, cross),
     )
+}
+
+/// The product of one element word with `coeff` through one 128-bit lane
+/// multiply, in line.
+///
+/// The element rides in the low halfword of a zero-padded vector, so only
+/// its two bytes are multiplied and only those are read back; the padding
+/// multiplies to zero and is never copied out. This is the same
+/// [`scale_half`] pair the lane bodies run, with no staging array and no
+/// out-of-line call.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+fn scale_one(word: u16, coeff: TowerCoeff) -> u16 {
+    let (same_word, cross_word) = broadcast_words(coeff);
+    let same_half = _mm256_castsi256_si128(_mm256_set1_epi16(same_word));
+    let cross_half = _mm256_castsi256_si128(_mm256_set1_epi16(cross_word));
+    let swap_half = _mm256_castsi256_si128(swap_mask_avx2());
+    let x = _mm_set_epi16(0, 0, 0, 0, 0, 0, 0, word as i16);
+    let product = scale_half(x, _mm_shuffle_epi8(x, swap_half), same_half, cross_half);
+    _mm_cvtsi128_si64(product).cast_unsigned() as u16
 }
 
 /// Scale at most one 128-bit lane of elements through one staged multiply.
@@ -128,6 +150,17 @@ pub fn mul_add_gfni(
         dst.len(),
         src.len(),
     );
+    // A one-element row is entirely sub-lane tail: one in-line lane
+    // multiply covers it, so it does not pay the staged out-of-line route
+    // the body would hand it. Longer sub-lane rows keep the staged route:
+    // one lane multiply per row beats per-element scalar products there.
+    if !dst.is_empty() && dst.len() <= Rijndael16Field::BYTES {
+        let product = scale_one(u16::from_le_bytes([src[0], src[1]]), coeff);
+        let [p0, p1] = product.to_le_bytes();
+        dst[0] ^= p0;
+        dst[1] ^= p1;
+        return;
+    }
     // The half-lane case pays one 128-bit head so the 32-byte lanes stop
     // splitting cache lines; the floor is HALF_LANE_PEEL_MIN. The aligned
     // path hands its slices to the body untouched.
@@ -211,6 +244,18 @@ fn mul_add_impl(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
 #[archmage::arcane(import_intrinsics)]
 pub fn mul_assign_gfni(_token: archmage::X64V3GfniCryptoToken, dst: &mut [u8], coeff: TowerCoeff) {
     check_elements("gf16::mul_assign_gfni", dst.len());
+    // A one-element row is entirely sub-lane tail: one in-line lane
+    // multiply replaces it, so it does not pay the staged out-of-line
+    // route the body would hand it. Longer sub-lane rows keep the staged
+    // route: one lane multiply per row beats per-element scalar products
+    // there.
+    if !dst.is_empty() && dst.len() <= Rijndael16Field::BYTES {
+        let product = scale_one(u16::from_le_bytes([dst[0], dst[1]]), coeff);
+        let [p0, p1] = product.to_le_bytes();
+        dst[0] = p0;
+        dst[1] = p1;
+        return;
+    }
     // The half-lane case pays one 128-bit head so the 32-byte lanes stop
     // splitting cache lines; the floor is HALF_LANE_PEEL_MIN. The aligned
     // path hands its slices to the body untouched.
@@ -293,6 +338,18 @@ pub fn mul_into_gfni(
         dst.len(),
         src.len(),
     );
+    // A one-element row is entirely sub-lane tail: one in-line lane
+    // multiply replaces the destination, so it does not pay the staged
+    // out-of-line route the body would hand it. Longer sub-lane rows keep
+    // the staged route: one lane multiply per row beats per-element scalar
+    // products there.
+    if !dst.is_empty() && dst.len() <= Rijndael16Field::BYTES {
+        let product = scale_one(u16::from_le_bytes([src[0], src[1]]), coeff);
+        let [p0, p1] = product.to_le_bytes();
+        dst[0] = p0;
+        dst[1] = p1;
+        return;
+    }
     if let Some(peel) = nt_split(dst, 2) {
         let (head, body) = dst.split_at_mut(peel);
         let (src_head, src_body) = src.split_at(peel);
