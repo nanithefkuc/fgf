@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-06
+
+### Fixed
+
+- Keep short Goldilocks row additions on AVX2 hosts in their scalar tail
+  instead of a lowered masked-vector remainder.
+  [#200](https://github.com/nanithefkuc/fgf/issues/200).
+- Restore Goldilocks inversion over the field's own split-fold multiply
+  path.
+  [#200](https://github.com/nanithefkuc/fgf/issues/200).
+- Scale one-element and sub-lane GF(2^16) rows in line on GFNI hosts
+  instead of the staged out-of-line tail.
+  [#200](https://github.com/nanithefkuc/fgf/issues/200).
+- Restore the dedicated GF(2^16) tower square path: `FieldElem::square`
+  reaches `rijndael16_square` through a crate-private hook, and the
+  Rijndael16 row dispatch keeps its inline chain.
+  [#202](https://github.com/nanithefkuc/fgf/issues/202).
+
 ### Changed
 
 - Run `ops::butterfly_dit_stage[_with]` over Goldilocks and QuadMersenne31
