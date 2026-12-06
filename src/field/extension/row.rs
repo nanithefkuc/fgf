@@ -18,6 +18,7 @@ use super::storage::{ExtensionStorage, StorageBuffer, StorageDisplay, StorageRep
 use super::{Extension, ExtensionField, ExtensionSpec};
 use crate::field::binary::binary_private;
 use crate::field::binary::description::BinaryDescription;
+use crate::field::binary::tower;
 use crate::field::binary::{BinaryDegree, BinaryField};
 use crate::field::finite_field::{FiniteField, FiniteFieldRepr, checked_order};
 use crate::field::private::{RawArithmetic, RowAccess};
@@ -451,12 +452,42 @@ impl<const P: u64, const N: u32, const D: usize, S: ExtensionSpec<D>>
     }
 
     #[inline(always)]
+    // The raw word holds a canonical u16 by construction; the narrowing is
+    // exact, not a lossy cast.
+    #[allow(clippy::cast_possible_truncation)]
     fn mul_raw(left: RawOf<S, D>, right: RawOf<S, D>) -> RawOf<S, D> {
         let () = Validate::<Self>::OK;
         if let Some(instance) = const { instance_of::<Self>() } {
-            return <S::Storage as StorageRepr<S::Base, D>>::mul_pinned(instance, left, right);
+            return match instance {
+                // Route the pinned GF(2^16) row straight to the tower body:
+                // the wide Rijndael branches pull in too much to inline
+                // through the instance dispatch, which would outline the
+                // multiply and cost a call per product.
+                Instance::Rijndael16 => from_word::<S, D>(u64::from(tower::rijndael16_mul(
+                    word::<S, D>(left) as u16,
+                    word::<S, D>(right) as u16,
+                ))),
+                _ => <S::Storage as StorageRepr<S::Base, D>>::mul_pinned(instance, left, right),
+            };
         }
         generic_mul::<S, D>(left, right)
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn square_raw(value: RawOf<S, D>) -> RawOf<S, D> {
+        let () = Validate::<Self>::OK;
+        if let Some(instance) = const { instance_of::<Self>() } {
+            return match instance {
+                // The dedicated tower square skips the Karatsuba cross term
+                // a general multiply would carry; see [`RawArithmetic`].
+                Instance::Rijndael16 => from_word::<S, D>(u64::from(tower::rijndael16_square(
+                    word::<S, D>(value) as u16,
+                ))),
+                _ => from_word::<S, D>(instance.mul(word::<S, D>(value), word::<S, D>(value))),
+            };
+        }
+        Self::mul_raw(value, value)
     }
 
     #[inline]

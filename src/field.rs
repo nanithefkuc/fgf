@@ -45,7 +45,7 @@ mod private {
     ///
     /// Crate-private: raw words are a row's storage representation, and
     /// callers work with [`super::Elem`] and [`super::FieldElem`] instead.
-    pub(crate) trait RawArithmetic<Raw>: 'static {
+    pub(crate) trait RawArithmetic<Raw: Copy>: 'static {
         /// Raw word of the additive identity, in canonical coordinates.
         const ZERO_RAW: Raw;
         /// Raw word of the multiplicative identity, in canonical coordinates.
@@ -62,6 +62,12 @@ mod private {
         fn neg_raw(value: Raw) -> Raw;
         /// Raw field multiplication, over canonical inputs.
         fn mul_raw(left: Raw, right: Raw) -> Raw;
+        /// Raw field squaring, over a canonical input. The default is
+        /// multiplication by self; a row with a dedicated squaring
+        /// overrides it.
+        fn square_raw(value: Raw) -> Raw {
+            Self::mul_raw(value, value)
+        }
         /// Raw multiplicative inverse. Maps zero to zero by convention.
         fn inv_raw(value: Raw) -> Raw;
     }
@@ -713,7 +719,7 @@ impl<F: Field> FieldElem for Elem<F> {
     #[inline]
     fn square(self) -> Self {
         Elem {
-            raw: F::mul_raw(self.raw, self.raw),
+            raw: F::square_raw(self.raw),
         }
     }
 
