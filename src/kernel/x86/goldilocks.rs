@@ -17,15 +17,15 @@ mod avx512;
 mod sse42;
 
 pub use avx2::{
-    add_assign_avx2, add_assign_scalar_avx2, canonicalize_assign_avx2, is_equal_avx2, is_zero_avx2,
-    mul_add_avx2, mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2,
-    mul_into_avx2, sub_assign_avx2, sub_assign_scalar_avx2,
+    add_assign_avx2, add_assign_scalar_avx2, butterfly_dit_stage_avx2, canonicalize_assign_avx2,
+    is_equal_avx2, is_zero_avx2, mul_add_avx2, mul_assign_avx2, mul_elementwise_assign_avx2,
+    mul_elementwise_avx2, mul_into_avx2, sub_assign_avx2, sub_assign_scalar_avx2,
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    add_assign_avx512, add_assign_scalar_avx512, mul_add_avx512, mul_assign_avx512,
-    mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512, sub_assign_avx512,
-    sub_assign_scalar_avx512,
+    add_assign_avx512, add_assign_scalar_avx512, butterfly_dit_stage_avx512, mul_add_avx512,
+    mul_assign_avx512, mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
+    sub_assign_avx512, sub_assign_scalar_avx512,
 };
 pub use sse42::{
     add_assign_scalar_sse42, add_assign_sse42, canonicalize_assign_sse42, is_equal_sse42,
@@ -34,6 +34,41 @@ pub use sse42::{
 };
 
 use crate::field::goldilocks;
+
+/// The per-row twiddle class the DIT butterfly fast paths dispatch on.
+///
+/// `1` needs no product at all; `±2^k` reduces to an exact 128-bit shift
+/// that skips every multiply; every other canonical twiddle, zero
+/// included, runs the generic fused product.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TwiddleKind {
+    /// `tw == 1`.
+    Unit,
+    /// `tw == p - 1`, the additive inverse of one.
+    NegUnit,
+    /// `tw == 2^k` with `1 <= k < 64`.
+    Shift(u32),
+    /// `tw == p - 2^k` with `1 <= k < 64`, the additive inverse of `2^k`.
+    NegShift(u32),
+    /// Every other canonical twiddle, including zero.
+    Generic,
+}
+
+/// Classify one canonical Goldilocks twiddle for the butterfly fast
+/// paths.
+pub(super) fn twiddle_kind(tw: u64) -> TwiddleKind {
+    if tw == 1 {
+        TwiddleKind::Unit
+    } else if tw == goldilocks::MODULUS - 1 {
+        TwiddleKind::NegUnit
+    } else if tw.is_power_of_two() {
+        TwiddleKind::Shift(tw.trailing_zeros())
+    } else if (goldilocks::MODULUS - tw).is_power_of_two() {
+        TwiddleKind::NegShift((goldilocks::MODULUS - tw).trailing_zeros())
+    } else {
+        TwiddleKind::Generic
+    }
+}
 
 /// The Goldilocks modulus as a signed lane constant.
 #[allow(clippy::cast_possible_wrap)]

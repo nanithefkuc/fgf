@@ -753,7 +753,11 @@ fn push_butterfly<F: FieldBuffer>(
     );
 }
 
-fn add_butterfly_stage<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str) {
+fn add_butterfly_stage<F: FieldBuffer>(
+    cells: &mut Vec<Cell>,
+    field: &'static str,
+    family: &'static str,
+) {
     for (operation, prep, row_len, half, blocks) in [
         ("butterfly_dit_stage", "unprepared", 16, 8, 8),
         ("butterfly_dit_stage", "unprepared", 32, 8, 8),
@@ -767,15 +771,7 @@ fn add_butterfly_stage<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static st
         ("butterfly_dit_stage", "unprepared", 64, 33, 2),
     ] {
         push_butterfly::<F>(
-            cells,
-            field,
-            fields::FAMILY_PRIME,
-            operation,
-            prep,
-            row_len,
-            half,
-            blocks,
-            0,
+            cells, field, family, operation, prep, row_len, half, blocks, 0,
         );
     }
 }
@@ -1298,7 +1294,21 @@ pub fn registry() -> Vec<Cell> {
     add_qm31_thresholds(&mut cells);
     add_residue_delayed::<fields::ResidueU32>(&mut cells, fields::RESIDUE_1E9P7);
     add_residue_delayed::<fields::ResidueU64>(&mut cells, fields::RESIDUE_MAX);
-    add_butterfly_stage::<fields::ResidueU32>(&mut cells, fields::RESIDUE_1E9P7);
+    add_butterfly_stage::<fields::ResidueU32>(
+        &mut cells,
+        fields::RESIDUE_1E9P7,
+        fields::FAMILY_PRIME,
+    );
+    add_butterfly_stage::<fgf::prime::Goldilocks>(
+        &mut cells,
+        fields::GOLDILOCKS,
+        fields::FAMILY_GDL,
+    );
+    add_butterfly_stage::<fgf::extension::QuadMersenne31>(
+        &mut cells,
+        fields::QM31,
+        fields::FAMILY_M31,
+    );
     add_recip::<fgf::prime::Mersenne31>(&mut cells, fields::M31, fields::FAMILY_M31);
     add_recip::<fields::Gf8Aes>(&mut cells, fields::GF8_AES, fields::FAMILY_GF);
     // One streaming-store cell per routing family: GF(2^8) and GF(2^16).

@@ -904,6 +904,7 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
     fallback_defaults!(
         storage: mul_elementwise_assign, add_assign_scalar, sub_assign_scalar,
         is_zero, is_equal, canonicalize_assign,
+        butterfly_dit_stage, butterfly_dit_stage_with,
     );
 }
 
@@ -1157,6 +1158,90 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         }
         crate::kernel::fallback::canonicalize_assign::<F>(dst);
     }
+
+    /// One radix-2 DIT butterfly stage. A structurally matched QM31 row at
+    /// or above the stage floors in [`crate::kernel::routing`] runs the
+    /// fused single-pass stage kernels, an AVX-512 host's shorter rows
+    /// keeping the AVX2 kernel, with the row's raw words supplying the
+    /// canonical `(re, im)` twiddle limbs in place; every other shape and
+    /// every other component row runs the portable stage body.
+    fn butterfly_dit_stage<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<F>],
+    ) {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if is_quad_mersenne::<F>() && !rows.is_empty() && !twiddles.is_empty() {
+            match crate::kernel::routing::butterfly_backend(row_len) {
+                #[cfg(feature = "simd512")]
+                crate::kernel::ResidueStrategy::Avx512 => {
+                    x86::quad_mersenne31::butterfly_dit_stage_avx512(
+                        crate::kernel::x86_v4_token(),
+                        rows,
+                        row_len,
+                        twiddles.len(),
+                        |j| quad::<B, D>(twiddles[j].raw).to_raw(),
+                    );
+                    return;
+                }
+                crate::kernel::ResidueStrategy::Avx2 => {
+                    x86::quad_mersenne31::butterfly_dit_stage_avx2(
+                        crate::kernel::x86_v3_token(),
+                        rows,
+                        row_len,
+                        twiddles.len(),
+                        |j| quad::<B, D>(twiddles[j].raw).to_raw(),
+                    );
+                    return;
+                }
+                crate::kernel::ResidueStrategy::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::butterfly_dit_stage::<F>(rows, row_len, twiddles);
+    }
+
+    /// [`butterfly_dit_stage`](Self::butterfly_dit_stage) over
+    /// already-prepared coefficients. A structurally matched QM31 row's
+    /// prepared coefficient is its `(re, im)` limb pair, which the fused
+    /// kernels consume directly at the vector floors.
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
+    ) {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if is_quad_mersenne::<F>() && !rows.is_empty() && !twiddles.is_empty() {
+            match crate::kernel::routing::butterfly_backend(row_len) {
+                #[cfg(feature = "simd512")]
+                crate::kernel::ResidueStrategy::Avx512 => {
+                    x86::quad_mersenne31::butterfly_dit_stage_avx512(
+                        crate::kernel::x86_v4_token(),
+                        rows,
+                        row_len,
+                        twiddles.len(),
+                        |j| quad::<B, D>(twiddles[j]).to_raw(),
+                    );
+                    return;
+                }
+                crate::kernel::ResidueStrategy::Avx2 => {
+                    x86::quad_mersenne31::butterfly_dit_stage_avx2(
+                        crate::kernel::x86_v3_token(),
+                        rows,
+                        row_len,
+                        twiddles.len(),
+                        |j| quad::<B, D>(twiddles[j]).to_raw(),
+                    );
+                    return;
+                }
+                crate::kernel::ResidueStrategy::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::butterfly_dit_stage_with::<F>(rows, row_len, twiddles);
+    }
+
     fallback_defaults!(
         storage: add_gather_offsets, mul_add_scatter_plan, mul_add_gather_plan,
         mul_add_matrix_plan,
