@@ -16,7 +16,7 @@ API_SEMVER_CHECKS := '0.51.0'
 API_FORMAT := '61'
 API_TARGETS := 'x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu wasm32-unknown-unknown'
 API_PATHS_MODE := 'enforce'
-API_MAJOR := '4'
+API_MAJOR := '5'
 
 # Every Cargo feature except `default` and `internals`; `_api-generate` fails
 # when it disagrees with the manifest, so a new feature cannot drop out of the
