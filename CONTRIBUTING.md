@@ -3,6 +3,20 @@
 Contributions start with an Issue and resolve through a linked Pull Request.
 `CHANGELOG.md` is a concise release index, not a decision or implementation log.
 
+## Branch model
+
+`main` is the stable release line and the default branch. It is a release
+pointer only: it takes no direct commits and only fast-forwards onto a
+released commit.
+
+`v4` is the 4.x line, where fixes and releases for the current major
+integrate. `v5` is the 5.x development line, which stays current with `v4`
+through forward-merges. Target 4.x changes at `v4` and 5.x changes at `v5`.
+
+A 4.x release lands on `v4`, then fast-forwards `main` onto it and
+forward-merges `v4` into `v5`. The 5.0.0 release tags `v5` and fast-forwards
+`main` onto it.
+
 ## Issues, resolutions, and release notes
 
 Every substantive change has an Issue describing the problem or specification,
