@@ -1,10 +1,18 @@
 //! The public vector operation surface.
 //!
-//! Every entry is generic over [`FieldBuffer`](crate::FieldBuffer) alone.
-//! Buffers are plain `&[u8]` holding packed elements in the stable
+//! Most entries are generic over [`FieldBuffer`](crate::FieldBuffer) alone;
+//! the `butterfly_additive_*` pair additionally requires
+//! [`BinaryField`](crate::binary::BinaryField), because its steps are
+//! characteristic-two crosses. Buffers are plain `&[u8]` holding packed
+//! elements in the stable
 //! little-endian byte form [`FieldBuffer`](crate::FieldBuffer) defines, so
 //! canonically encoded payloads need no repacking. The process backend
 //! selects how each operation runs; results are identical on every backend.
+//!
+//! The `batch_invert_*_scratch` forms are the one exception to the
+//! `FieldBuffer` bound: they are generic over [`Field`](crate::Field) and
+//! operate on [`Elem`](crate::Elem) slices for callers that hold decoded
+//! values.
 //!
 //! Once the process backend is resolved, no operation here allocates except
 //! `pack_to_vec`, `unpack_to_vec`, `CoeffMatrix::to_source_major`, and the
@@ -17,7 +25,9 @@
 //! `_gather` folds many sources into one row, and `_matrix` does
 //! many-to-many.
 //! These three shapes cover systematic encoding, symbol reconstruction,
-//! and erasure decoding respectively.
+//! and erasure decoding respectively. The `butterfly_additive_*` pair
+//! rewrites two lanes in place around one coefficient — the radix-2
+//! step of an additive transform over a characteristic-two field.
 //!
 //! # Examples
 //!
@@ -61,11 +71,17 @@
 //! over its buffers, and it is what these kernels preserve. Scalar element
 //! arithmetic shares the same totality: the [`FieldElem`](crate::FieldElem) operations accept
 //! any raw lane value and always reduce canonically.
+//! The butterfly stage keeps the totality with no byte-preserving
+//! exception at all: every written lane is canonical, zero and unit
+//! twiddles included, because its outputs are consumed as encoded values
+//! by the next stage rather than as preserved payload.
 //!
 //! [`is_zero`] and [`is_equal`] compare packed rows by decoded value rather
-//! than by their bytes. [`canonicalize_assign`] normalizes a row in place,
-//! without element scratch, for uses such as serialization.
+//! than by their bytes. [`canonicalize_assign`] normalizes a row in place and
+//! [`canonicalize_into`] writes the canonical encoding of one row into
+//! another, both without element scratch, for uses such as serialization.
 
+mod butterfly;
 mod coefficient;
 mod dot;
 mod gather;
@@ -78,19 +94,31 @@ mod single;
 
 pub mod bits;
 
+pub use butterfly::{
+    butterfly_additive_forward_assign, butterfly_additive_forward_assign_with,
+    butterfly_additive_inverse_assign, butterfly_additive_inverse_assign_with, butterfly_dit_stage,
+};
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;
-pub use gather::{add_gather_offsets, mul_add_gather, mul_into_gather};
+pub use gather::{
+    add_gather_offsets, mul_add_gather, mul_add_gather_offsets, mul_into_gather,
+    mul_into_gather_offsets,
+};
 pub use matrix::{mul_add_matrix, mul_add_matrix_at, mul_into_matrix, mul_into_matrix_at};
-pub use packing::{canonicalize_assign, is_equal, is_zero, pack, unpack};
-pub use recip::{div_elementwise_assign, div_elementwise_into, inv_assign, inv_into};
+pub use packing::{canonicalize_assign, canonicalize_into, is_equal, is_zero, pack, unpack};
+pub use recip::{
+    batch_invert_assign_scratch, batch_invert_into_scratch, div_elementwise_assign,
+    div_elementwise_into, inv_assign, inv_into,
+};
 pub use scatter::{mul_add_scatter, mul_into_scatter};
 pub use single::{
     add_assign, add_assign_rows, add_assign_scalar, mul_add, mul_add_with, mul_assign,
     mul_assign_with, mul_elementwise_assign, mul_elementwise_into, mul_into, mul_into_with,
-    sub_assign, sub_assign_rows, sub_assign_scalar,
+    sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
 };
 
+#[cfg(feature = "alloc")]
+pub use butterfly::butterfly_dit_stage_with;
 #[cfg(feature = "alloc")]
 pub use coefficient::{CoeffMatrix, CoeffRef, CoeffVec, CoeffVecRef};
 #[cfg(feature = "alloc")]

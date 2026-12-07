@@ -77,6 +77,37 @@ pub fn sub_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
     F::sub_assign(RawDispatch, dst, src);
 }
 
+/// `dst = a - b`, overwriting `dst`.
+///
+/// Elementwise field subtraction out of place: the prior destination bytes
+/// are never read. Accepts the same raw lane encodings as [`sub_assign`]:
+/// byte XOR in characteristic two, the canonical modular difference in the
+/// prime fields. As in [`sub_assign`], padded binary lanes pass their
+/// padding bits through, so feed canonical lanes when the output's padding
+/// matters.
+///
+/// # Panics
+/// Panics on a length mismatch or a partial trailing element.
+///
+/// # Examples
+///
+/// ```
+/// use fgf::{FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// let a = [0x11u8, 0x22, 0x33, 0x44];
+/// let b = [0x01u8, 0x02, 0x03, 0x04];
+/// let mut dst = [0xFFu8; 4];
+///
+/// ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &a, &b);
+/// assert_eq!(dst, [0x10, 0x20, 0x30, 0x40]);
+/// ```
+#[inline]
+pub fn sub_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    check_pair::<F>("sub_into", "dst", dst.len(), "a", a.len());
+    check_pair::<F>("sub_into", "dst", dst.len(), "b", b.len());
+    F::sub_into(RawDispatch, dst, a, b);
+}
+
 /// Subtracts pairwise rows: `dst_row[j] -= src_row[j]` for every row.
 ///
 /// The row-geometry counterpart of [`sub_assign`], mirroring

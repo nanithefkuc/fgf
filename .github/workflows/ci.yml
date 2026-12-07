@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, v4]
+    branches: [main, v4, v5]
   pull_request:
 
 env:

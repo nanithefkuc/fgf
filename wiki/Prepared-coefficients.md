@@ -78,9 +78,11 @@ The scalar checks make source-major ordering explicit.
 
 ## Gather views and lifetimes
 
-`CoeffVec::as_ref()` feeds gather or scatter calls. `CoeffMatrix::source(s)`
-borrows source `s` across all outputs; `get` and `get_at` borrow individual
-entries. Views cannot outlive their owner and do not copy its tables.
+`CoeffVec::as_ref()` feeds gather, scatter, or butterfly-stage calls;
+`CoeffVecRef::slice` borrows a sub-window of a prepared vector.
+`CoeffMatrix::source(s)` borrows source `s` across all outputs; `get` and
+`get_at` borrow individual entries. Views cannot outlive their owner and do not
+copy its tables.
 
 ## Keep allocation outside the repeated loop
 

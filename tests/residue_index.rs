@@ -7,10 +7,13 @@
 //! and deterministic samples. Residues agree with repeated addition at
 //! small primes and double-and-add at full width.
 
-use fgf::binary::{AES, Cantor, Normal, Polynomial};
+use fgf::binary::{
+    AES, Cantor, FanPaar2, FanPaar4, FanPaar8, FanPaar16, FanPaar32, FanPaar64, Normal, Polynomial,
+    Rijndael16, Rijndael32, Rijndael64,
+};
 use fgf::extension::{
-    ComplexMersenne31, Components, Extension, ExtensionField, ExtensionSpec, QuadMersenne31,
-    Relation,
+    ComplexMersenne31, Components, Extension, ExtensionField, ExtensionSpec, PackedPadded,
+    QuadMersenne31, Relation,
 };
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
 use fgf::{Elem, Field, FieldElem, FiniteField, RangeError};
@@ -428,4 +431,281 @@ fn degree_64_odd_row_round_trips_indices_at_the_cap() {
         let element = Elem::<Row>::from_index(index).unwrap();
         assert_eq!(element.to_index(), index, "sampled index {index}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Binary index differential: the index is the row's own coordinate word
+// ---------------------------------------------------------------------------
+
+/// The stride walk over a wide row samples about this many indices.
+const BINARY_WIDE_SAMPLES: u128 = 2048;
+
+/// Checks one binary row's index contract: the index is the flattened
+/// coordinate word, rebuilt here from the row's own raw form, and addition
+/// is XOR on the index. `word` reads the coordinate word independently of
+/// the index conversion; `from_word` rebuilds an element from it.
+fn binary_index_differential<F: Field>(
+    word: impl Fn(Elem<F>) -> u64,
+    from_word: impl Fn(u64) -> Elem<F>,
+) {
+    assert!(
+        F::ORDER <= 1 << 64,
+        "a binary index fits one coordinate word"
+    );
+    let check = |index: u128| {
+        let element = Elem::<F>::from_index(index).expect("index below the order");
+        assert_eq!(element.to_index(), index, "to_index {index:#x}");
+        assert_eq!(word(element), index as u64, "coordinate word {index:#x}");
+        assert_eq!(from_word(index as u64), element, "from word {index:#x}");
+    };
+    let order = F::ORDER;
+    assert!(matches!(
+        Elem::<F>::from_index(order),
+        Err(RangeError { .. })
+    ));
+    if order <= 1 << 16 {
+        for index in 0..order {
+            check(index);
+        }
+    } else {
+        for index in [0, 1, 2, order / 2 - 1, order / 2, order - 2, order - 1] {
+            check(index);
+        }
+        let stride = (order / BINARY_WIDE_SAMPLES).max(1);
+        let mut index = 0;
+        while index < order {
+            check(index);
+            index += stride;
+        }
+        for bit in 0..64u32 {
+            let index = u128::from(1u64 << bit);
+            if index < order {
+                check(index);
+            }
+        }
+        for prefix in 1..=64u32 {
+            let index = if prefix == 64 {
+                u128::from(u64::MAX)
+            } else {
+                u128::from((1u64 << prefix) - 1)
+            };
+            if index < order {
+                check(index);
+            }
+        }
+    }
+    // Addition is XOR on the coordinate index across sampled pairs.
+    let mut samples: Vec<u128> = [
+        0u128,
+        1,
+        2,
+        3,
+        order / 2,
+        order / 2 + 1,
+        order - 2,
+        order - 1,
+    ]
+    .into_iter()
+    .filter(|&index| index < order)
+    .collect();
+    let mut state = 0x243F_6A88_85A3_08D3u128;
+    while samples.len() < 12 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        samples.push(state % order);
+    }
+    for &left in &samples {
+        for &right in &samples {
+            let left_element = Elem::<F>::from_index(left).expect("index below the order");
+            let right_element = Elem::<F>::from_index(right).expect("index below the order");
+            assert_eq!(
+                (left_element + right_element).to_index(),
+                left_element.to_index() ^ right_element.to_index(),
+                "addition {left:#x} + {right:#x}",
+            );
+        }
+    }
+}
+
+/// Runs the binary index differential for one flat row, whose raw word is
+/// the coordinate word.
+macro_rules! flat_binary_index_differential {
+    ($row:ty, $raw:ty) => {
+        binary_index_differential::<$row>(
+            |element| u64::from(element.to_raw()),
+            |word| Elem::<$row>::from_raw(<$raw>::try_from(word).unwrap()),
+        );
+    };
+}
+
+/// Runs the binary index differential for one quadratic extension: the two
+/// base components pack into the coordinate word, least significant first.
+macro_rules! quadratic_binary_index_differential {
+    ($row:ty, $base:ty, $base_raw:ty, $base_degree:literal) => {
+        binary_index_differential::<$row>(
+            |element| {
+                let [low, high] = <$row as ExtensionField<2>>::to_components(element);
+                let low = u64::from(low.to_raw());
+                let high = u64::from(high.to_raw());
+                low | (high << $base_degree)
+            },
+            |word| {
+                let low = <$base_raw>::try_from(word & ((1u64 << $base_degree) - 1)).unwrap();
+                let high = <$base_raw>::try_from(word >> $base_degree).unwrap();
+                <$row as ExtensionField<2>>::from_components([
+                    Elem::<$base>::from_raw(low),
+                    Elem::<$base>::from_raw(high),
+                ])
+            },
+        );
+    };
+}
+
+/// Runs the binary index differential for one cubic extension over GF(2).
+macro_rules! cubic_binary_index_differential {
+    ($row:ty, $base:ty) => {
+        binary_index_differential::<$row>(
+            |element| {
+                let [low, middle, high] = <$row as ExtensionField<3>>::to_components(element);
+                u64::from(low.to_raw())
+                    | (u64::from(middle.to_raw()) << 1)
+                    | (u64::from(high.to_raw()) << 2)
+            },
+            |word| {
+                <$row as ExtensionField<3>>::from_components([
+                    Elem::<$base>::from_raw((word & 0b001) as u8),
+                    Elem::<$base>::from_raw(((word >> 1) & 0b001) as u8),
+                    Elem::<$base>::from_raw(((word >> 2) & 0b001) as u8),
+                ])
+            },
+        );
+    };
+}
+
+/// `t^2 + t + 0x2C` over the AES byte field, in component storage.
+#[derive(Clone, Copy)]
+struct Gf16CustomComponents;
+
+impl ExtensionSpec<2> for Gf16CustomComponents {
+    type Base = FiniteField<2, 8, Polynomial<AES>>;
+    type Storage = Components;
+    const NAME: &'static str = "custom component GF(2^16)";
+    const RELATION: Relation =
+        Relation::from_binary_words::<FiniteField<2, 8, Polynomial<AES>>>(&[0x2C, 0x01]);
+}
+
+/// `t^3 + t + 1` over GF(2), in component storage.
+#[derive(Clone, Copy)]
+struct Gf3CubicComponents;
+
+impl ExtensionSpec<3> for Gf3CubicComponents {
+    type Base = FiniteField<2, 1, Polynomial<3>>;
+    type Storage = Components;
+    const NAME: &'static str = "custom component GF(2^3)";
+    const RELATION: Relation =
+        Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1, 0]);
+}
+
+/// `t^3 + t + 1` over GF(2), in padded packed storage.
+#[derive(Clone, Copy)]
+struct Gf3CubicPacked;
+
+impl ExtensionSpec<3> for Gf3CubicPacked {
+    type Base = FiniteField<2, 1, Polynomial<3>>;
+    type Storage = PackedPadded<u8>;
+    const NAME: &'static str = "custom packed GF(2^3)";
+    const RELATION: Relation =
+        Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1, 0]);
+}
+
+#[test]
+fn binary_index_matches_the_coordinate_word_across_families() {
+    // Flat polynomial, normal, and Cantor rows: the raw word is the index.
+    flat_binary_index_differential!(FiniteField<2, 1, Polynomial<3>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 2, Polynomial<0x7>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 2, Normal<7, 2>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 2, Cantor<7, 2>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 4, Polynomial<0x13>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 4, Normal<0x13, 8>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 4, Cantor<0x13, 8>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 8, Polynomial<AES>>, u8);
+    flat_binary_index_differential!(FiniteField<2, 16, Polynomial<0x1100B>>, u16);
+    flat_binary_index_differential!(FiniteField<2, 32, Polynomial<0x1000000C5>>, u32);
+    flat_binary_index_differential!(FiniteField<2, 64, Polynomial<0x1000000000000001B>>, u64);
+
+    // The Rijndael tower, from the AES byte field to degree 64.
+    quadratic_binary_index_differential!(
+        FiniteField<2, 16, Extension<Rijndael16, 2>>,
+        FiniteField<2, 8, Polynomial<AES>>,
+        u8,
+        8
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 32, Extension<Rijndael32, 2>>,
+        FiniteField<2, 16, Extension<Rijndael16, 2>>,
+        u16,
+        16
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 64, Extension<Rijndael64, 2>>,
+        FiniteField<2, 32, Extension<Rijndael32, 2>>,
+        u32,
+        32
+    );
+
+    // The Fan-Paar tower, from GF(2) to degree 64.
+    quadratic_binary_index_differential!(
+        FiniteField<2, 2, Extension<FanPaar2, 2>>,
+        FiniteField<2, 1, Polynomial<3>>,
+        u8,
+        1
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 4, Extension<FanPaar4, 2>>,
+        FiniteField<2, 2, Extension<FanPaar2, 2>>,
+        u8,
+        2
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 8, Extension<FanPaar8, 2>>,
+        FiniteField<2, 4, Extension<FanPaar4, 2>>,
+        u8,
+        4
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 16, Extension<FanPaar16, 2>>,
+        FiniteField<2, 8, Extension<FanPaar8, 2>>,
+        u8,
+        8
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 32, Extension<FanPaar32, 2>>,
+        FiniteField<2, 16, Extension<FanPaar16, 2>>,
+        u16,
+        16
+    );
+    quadratic_binary_index_differential!(
+        FiniteField<2, 64, Extension<FanPaar64, 2>>,
+        FiniteField<2, 32, Extension<FanPaar32, 2>>,
+        u32,
+        32
+    );
+
+    // User-defined characteristic-two extensions: component storage at
+    // relative degrees two and three, and padded packed storage.
+    quadratic_binary_index_differential!(
+        FiniteField<2, 16, Extension<Gf16CustomComponents, 2>>,
+        FiniteField<2, 8, Polynomial<AES>>,
+        u8,
+        8
+    );
+    cubic_binary_index_differential!(
+        FiniteField<2, 3, Extension<Gf3CubicComponents, 3>>,
+        FiniteField<2, 1, Polynomial<3>>
+    );
+    cubic_binary_index_differential!(
+        FiniteField<2, 3, Extension<Gf3CubicPacked, 3>>,
+        FiniteField<2, 1, Polynomial<3>>
+    );
 }

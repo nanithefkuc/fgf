@@ -173,6 +173,39 @@ macro_rules! portable_scaled_rows {
     };
 }
 
+/// Emits one prime-lane field's butterfly-stage entries: the fused stage
+/// dispatch through `$stage`, or the contract's fallback composition.
+macro_rules! prime_butterfly {
+    ($field:ident, fallback) => {
+        fallback_entry!(row butterfly_dit_stage);
+        fallback_entry!(row butterfly_dit_stage_with);
+    };
+    ($field:ident, $stage:ident) => {
+        fn butterfly_dit_stage(
+            _proof: $crate::field::dispatch::RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            twiddles: &[$crate::field::Elem<$field>],
+        ) where
+            $field: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::$stage::butterfly_dit_stage(rows, row_len, twiddles)
+        }
+
+        #[cfg(feature = "alloc")]
+        fn butterfly_dit_stage_with(
+            _proof: $crate::field::dispatch::RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            twiddles: &[<$field as $crate::field::dispatch::KernelDispatch>::Prepared],
+        ) where
+            $field: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::$stage::butterfly_dit_stage_with(rows, row_len, twiddles)
+        }
+    };
+}
+
 /// Generates the whole `KernelDispatch` implementation for one shipped
 /// prime-lane field.
 ///
@@ -183,9 +216,11 @@ macro_rules! portable_scaled_rows {
 /// per-field is the field's own arithmetic, the lane width, and the module
 /// docs. The overwrite fallback keeps the field's canonicalizing
 /// `from_raw` loop rather than the portable prime body, so noncanonical
-/// input lanes canonicalize exactly as before.
+/// input lanes canonicalize exactly as before. `$stage` names the field's
+/// butterfly-stage dispatch module, or `fallback` to leave both stage
+/// entries to the contract's fallback.
 macro_rules! prime_dispatch {
-    ($field:ident, $kernels:ident, $lane:ty $(,)?) => {
+    ($field:ident, $kernels:ident, $lane:ty, $stage:ident $(,)?) => {
         impl $crate::field::dispatch::KernelDispatch for $field {
             /// The canonical lane word, broadcast by the kernels on entry.
             type Prepared = $crate::field::Elem<$field>;
@@ -203,6 +238,8 @@ macro_rules! prime_dispatch {
                 mul_into_matrix, mul_into_matrix_plan, mul_add_matrix_at,
                 mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan,
             );
+
+            prime_butterfly!($field, $stage);
 
             #[inline]
             fn prepare(

@@ -122,6 +122,24 @@ pub(crate) fn sub_assign<const P: u64>(dst: &mut [u8], src: &[u8]) {
     u32::sub_assign_avx512(crate::kernel::x86_v4_token(), dst, src, P as u32);
 }
 
+/// Run one butterfly stage through this field's AVX-512 entry after routing
+/// selects `V4x`.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn butterfly_dit_stage<const P: u64>(
+    rows: &mut [u8],
+    row_len: usize,
+    twiddles: &[PreparedResidue],
+) {
+    u32::butterfly_dit_stage_avx512(
+        crate::kernel::x86_v4_token(),
+        rows,
+        row_len,
+        twiddles,
+        P as u32,
+    );
+}
+
 /// The sub-vector tail of bytes past the 64-byte vector body.
 pub(super) fn src_tail_avx512(src: &[u8]) -> &[u8] {
     let (_, tail) = src.as_chunks::<64>();

@@ -15,6 +15,7 @@ use super::super::{
     add_mod_avx512, combine_halves_avx512, narrow_avx512, normalize_avx512, sub_mod_avx512,
 };
 use crate::kernel::proven_checks::check_equal;
+use crate::kernel::residue::PreparedResidue;
 use crate::kernel::x86::residue::U32Params;
 
 // ---------------------------------------------------------------------------
@@ -464,5 +465,133 @@ fn tail_mul_assign(dest: &mut [u8], src: &[u8], modulus: u32) {
         let x = u64::from(u32::from_le_bytes(lane.try_into().unwrap())) % wide;
         let y = u64::from(u32::from_le_bytes(word.try_into().unwrap())) % wide;
         lane.copy_from_slice(&((x * y % wide) as u32).to_le_bytes());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// u32 radix-2 DIT butterfly stage
+// ---------------------------------------------------------------------------
+
+/// Whole-block butterfly geometry: a positive whole-lane row width, a
+/// nonempty twiddle table, and a whole number of `2 * half`-row blocks.
+fn check_stage_geometry(name: &str, rows_len: usize, row_width: usize, half: usize) {
+    assert!(
+        row_width > 0 && row_width.is_multiple_of(4),
+        "{name}: row_width is {row_width}, not a positive whole four-byte lane width"
+    );
+    assert!(half > 0, "{name}: twiddles is empty");
+    let block = half
+        .checked_mul(row_width)
+        .and_then(|bytes| bytes.checked_mul(2))
+        .unwrap_or_else(|| panic!("{name}: the block byte length overflows usize"));
+    assert!(
+        rows_len.is_multiple_of(block),
+        "{name}: rows of {rows_len} bytes is not a whole number of {block}-byte blocks"
+    );
+}
+
+/// The portable tail of one butterfly row pair: reduce both raw words, take
+/// the high lane's Shoup product, then modular add and subtract.
+#[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
+fn tail_butterfly(low: &mut [u8], high: &mut [u8], c: u32, q: u32, modulus: u32) {
+    let wide = u64::from(modulus);
+    for (l, h) in low.chunks_exact_mut(4).zip(high.chunks_exact_mut(4)) {
+        let u = u64::from(u32::from_le_bytes(l.as_ref().try_into().unwrap())) % wide;
+        let v = u32::from_le_bytes(h.as_ref().try_into().unwrap());
+        let w = u64::from(scalar_shoup32(v, c, q, modulus));
+        let sum = u + w;
+        l.copy_from_slice(
+            &u32::try_from(if sum >= wide { sum - wide } else { sum })
+                .expect("butterfly tail below P")
+                .to_le_bytes(),
+        );
+        let diff = if u >= w { u - w } else { u + wide - w };
+        h.copy_from_slice(
+            &u32::try_from(diff)
+                .expect("butterfly tail below P")
+                .to_le_bytes(),
+        );
+    }
+}
+
+/// One radix-2 DIT butterfly stage over four-byte residue lanes, AVX-512.
+///
+/// `rows` holds whole blocks of `2 * twiddles.len()` contiguous
+/// `row_len`-byte rows: `twiddles.len()` low rows followed by
+/// `twiddles.len()` high rows. For every block and every `j`, the low row
+/// `j` becomes `low[j] + twiddles[j] * high[j]` and the high row `j`
+/// becomes `low[j] - twiddles[j] * high[j]`, all modulo `p`. Sixteen lanes
+/// per vector share the fused single-pass body of [`mul_into_avx512`]: the
+/// raw low lane normalizes once through the Barrett quotient estimate, the
+/// raw high lane joins the Shoup product without normalizing (the widened
+/// pair keeps the remainder exact for arbitrary raw lanes), and one
+/// carry-aware 32-bit add and borrow-aware subtract canonicalize both
+/// outputs. Every raw lane bit pattern is legal, and every stored lane is
+/// canonical — zero and unit twiddles included.
+///
+/// # Panics
+///
+/// Panics if `row_len` is zero or holds a partial four-byte lane, if
+/// `twiddles` is empty, or if `rows.len()` is not a whole number of
+/// `2 * twiddles.len() * row_len`-byte blocks.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::used_underscore_binding,
+    clippy::cast_possible_truncation
+)]
+#[archmage::arcane(import_intrinsics)]
+pub fn butterfly_dit_stage_avx512(
+    _token: archmage::X64V4Token,
+    rows: &mut [u8],
+    row_len: usize,
+    twiddles: &[PreparedResidue],
+    p: u32,
+) {
+    check_stage_geometry(
+        "residue::avx512::single::u32::butterfly_dit_stage_avx512",
+        rows.len(),
+        row_len,
+        twiddles.len(),
+    );
+    let p64 = _mm512_set1_epi64(i64::from(p));
+    let p_m1 = _mm512_set1_epi64(i64::from(p.wrapping_sub(1)));
+    let norm_mu = _mm512_set1_epi64(i64::from(norm_mu32(p)));
+    let p32 = _mm512_set1_epi32(p as i32);
+    let half_bytes = twiddles.len() * row_len;
+    for block in rows.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), &tw) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            let c = tw.word as u32;
+            let q = (tw.word >> 32) as u32;
+            let cv = _mm512_set1_epi32(c as i32);
+            let qv = _mm512_set1_epi32(q as i32);
+            let (low_lanes, low_tail) = low.as_chunks_mut::<64>();
+            let (high_lanes, high_tail) = high.as_chunks_mut::<64>();
+            for (dl, dh) in low_lanes.iter_mut().zip(high_lanes.iter_mut()) {
+                let u = normalize_avx512(_mm512_loadu_si512(&*dl), norm_mu, p32);
+                let vh = _mm512_loadu_si512(&*dh);
+                let vo = _mm512_shuffle_epi32::<0xB1>(vh);
+                let re = shoup64(
+                    _mm512_mul_epu32(vh, cv),
+                    _mm512_mul_epu32(vh, qv),
+                    p64,
+                    p_m1,
+                );
+                let ro = shoup64(
+                    _mm512_mul_epu32(vo, cv),
+                    _mm512_mul_epu32(vo, qv),
+                    p64,
+                    p_m1,
+                );
+                let w = combine_halves_avx512(re, ro);
+                _mm512_storeu_si512(dl, add_mod_avx512(u, w, p64, p_m1));
+                _mm512_storeu_si512(dh, sub_mod_avx512(u, w, p64));
+            }
+            tail_butterfly(low_tail, high_tail, c, q, p);
+        }
     }
 }

@@ -12,6 +12,11 @@
 //! - Four-byte rows prepare the Shoup pair
 //!   `(c, floor(c * 2^32 / P))`; `mul_into`, `mul_add`, and `mul_assign`
 //!   vectorize through the same selector.
+//! - Four-byte rows run one fused radix-2 DIT butterfly stage —
+//!   unprepared or prepared — through the stage selector in
+//!   [`crate::kernel::routing`]; the unprepared form caps the twiddle
+//!   table at [`crate::kernel::routing::STAGE_MAX_TWIDDLES`] and a stage
+//!   past it runs the portable body.
 //! - Eight-byte rows with odd `P` prepare the Montgomery word
 //!   `c * 2^64 mod P`; fixed-coefficient operations route through Montgomery
 //!   REDC through the same selector.
@@ -435,6 +440,103 @@ impl<const P: u64> KernelDispatch for FiniteField<P, 1, Residue> {
     /// Modular broadcast subtraction, for the same reason.
     fn sub_assign_scalar(_proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared) {
         prime::sub_assign_scalar::<Self>(dst, Self::prepared_coeff(RawDispatch, value));
+    }
+
+    /// One radix-2 DIT butterfly stage. Four-byte rows at or above the
+    /// stage floors in [`crate::kernel::routing`] run the fused single-pass
+    /// stage kernels, an AVX-512 host's shorter rows keeping the AVX2
+    /// kernel; every other shape runs the portable stage body. The
+    /// unprepared form resolves at most one stack chunk of prepared
+    /// coefficients — [`crate::kernel::routing::STAGE_MAX_TWIDDLES`] — so
+    /// it stays allocation-free at any twiddle count, and a stage with
+    /// more twiddles runs the portable body.
+    fn butterfly_dit_stage(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Elem<Self>],
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Self::BYTES == 4 && !twiddles.is_empty() && twiddles.len() <= routing::STAGE_MAX_TWIDDLES
+        {
+            match routing::butterfly_backend(row_len) {
+                #[cfg(feature = "simd512")]
+                ResidueStrategy::Avx512 => {
+                    let words = Self::stage_words(twiddles);
+                    let prepared = &words[..twiddles.len()];
+                    return avx512::single::butterfly_dit_stage::<P>(rows, row_len, prepared);
+                }
+                ResidueStrategy::Avx2 => {
+                    let words = Self::stage_words(twiddles);
+                    let prepared = &words[..twiddles.len()];
+                    crate::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2(
+                        crate::kernel::x86_v3_token(),
+                        rows,
+                        row_len,
+                        prepared,
+                        Self::U32_PARAMS.p,
+                    );
+                    return;
+                }
+                ResidueStrategy::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::butterfly_dit_stage::<Self>(rows, row_len, twiddles);
+    }
+
+    /// The prepared butterfly stage: the fused kernels consume the prepared
+    /// words directly at the vector floors, an AVX-512 host's shorter rows
+    /// keeping the AVX2 kernel; every other shape runs the portable stage
+    /// body.
+    #[cfg(feature = "alloc")]
+    fn butterfly_dit_stage_with(
+        _proof: RawDispatch,
+        rows: &mut [u8],
+        row_len: usize,
+        twiddles: &[Self::Prepared],
+    ) {
+        if rows.is_empty() {
+            return;
+        }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if Self::BYTES == 4 && !twiddles.is_empty() {
+            match routing::butterfly_backend(row_len) {
+                #[cfg(feature = "simd512")]
+                ResidueStrategy::Avx512 => {
+                    return avx512::single::butterfly_dit_stage::<P>(rows, row_len, twiddles);
+                }
+                ResidueStrategy::Avx2 => {
+                    crate::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2(
+                        crate::kernel::x86_v3_token(),
+                        rows,
+                        row_len,
+                        twiddles,
+                        Self::U32_PARAMS.p,
+                    );
+                    return;
+                }
+                ResidueStrategy::Scalar => {}
+            }
+        }
+        crate::kernel::fallback::butterfly_dit_stage_with::<Self>(rows, row_len, twiddles);
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<const P: u64> FiniteField<P, 1, Residue> {
+    /// Prepares the call's Shoup words into one stack chunk sized by
+    /// [`routing::STAGE_MAX_TWIDDLES`](crate::kernel::routing::STAGE_MAX_TWIDDLES):
+    /// the caller has already bounded `twiddles` by that cap, so the
+    /// untouched tail slots are never read.
+    fn stage_words(twiddles: &[Elem<Self>]) -> [PreparedResidue; routing::STAGE_MAX_TWIDDLES] {
+        let mut prepared = [PreparedResidue { word: 0 }; routing::STAGE_MAX_TWIDDLES];
+        for (slot, &coeff) in prepared.iter_mut().zip(twiddles) {
+            *slot = PreparedResidue::prepare::<P>(4, coeff.to_raw());
+        }
+        prepared
     }
 }
 

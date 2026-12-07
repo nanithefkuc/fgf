@@ -12,10 +12,11 @@
 
 use std::hint::black_box;
 
+use fgf::binary::BinaryField;
 use fgf::{Elem, FieldBuffer, ops};
 use fgf::{Field, FieldElem};
 
-use crate::fields::{self, for_each_bulk_field};
+use crate::fields::{self, for_each_binary_bulk_field, for_each_bulk_field};
 use crate::fixture;
 use crate::registry::{self, Case, CaseCtx, Scope};
 use crate::scalar::seed_for;
@@ -48,6 +49,7 @@ fn short_bytes<F: FieldBuffer>() -> usize {
 
 const API_ADD_ASSIGN: &[&str] = &["fgf::ops::add_assign"];
 const API_SUB_ASSIGN: &[&str] = &["fgf::ops::sub_assign"];
+const API_SUB_INTO: &[&str] = &["fgf::ops::sub_into"];
 const API_ADD_ROWS: &[&str] = &["fgf::ops::add_assign_rows"];
 const API_MUL_ADD: &[&str] = &["fgf::ops::mul_add"];
 const API_MUL_ADD_WITH: &[&str] = &[
@@ -69,6 +71,16 @@ const API_DOT_PRODUCT: &[&str] = &["fgf::ops::dot_product"];
 const API_SUB_ROWS: &[&str] = &["fgf::ops::sub_assign_rows"];
 const API_ADD_SCALAR: &[&str] = &["fgf::ops::add_assign_scalar"];
 const API_SUB_SCALAR: &[&str] = &["fgf::ops::sub_assign_scalar"];
+const API_BUTTERFLY_FORWARD: &[&str] = &["fgf::ops::butterfly_additive_forward_assign"];
+const API_BUTTERFLY_FORWARD_WITH: &[&str] = &[
+    "fgf::ops::butterfly_additive_forward_assign_with",
+    "fgf::ops::Coeff::new",
+];
+const API_BUTTERFLY_INVERSE: &[&str] = &["fgf::ops::butterfly_additive_inverse_assign"];
+const API_BUTTERFLY_INVERSE_WITH: &[&str] = &[
+    "fgf::ops::butterfly_additive_inverse_assign_with",
+    "fgf::ops::Coeff::new",
+];
 const API_ZERO_UNIT_ROUTES: &[&str] = &[
     "fgf::ops::mul_add",
     "fgf::ops::mul_into",
@@ -220,6 +232,38 @@ fn register_sub_assign<F: FieldBuffer>(label: &'static str) {
             let backend = fields::backend_name::<F>();
             registry::time(case, ctx, &backend, || {
                 ops::sub_assign::<F>(black_box(&mut dst), black_box(&src));
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
+fn register_sub_into<F: FieldBuffer>(label: &'static str) {
+    let bytes = resident_bytes::<F>();
+    let lanes = bytes / F::BYTES;
+    bulk_case::<F>(
+        "sub-into",
+        API_SUB_INTO,
+        label,
+        None,
+        bytes,
+        lanes,
+        2,
+        |case, ctx| {
+            let lanes = case.lanes;
+            let (mut dst, a) = packed_pair::<F>(lanes, seed_for(&case.case));
+            let (b, _) = packed_pair::<F>(lanes, seed_for(&case.case) ^ 0x5EED);
+            verify_pair::<F>(
+                &case.case,
+                |d, s| {
+                    let left = d.to_vec();
+                    ops::sub_into::<F>(d, &left, s);
+                },
+                |x, y| x - y,
+            );
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::sub_into::<F>(black_box(&mut dst), black_box(&a), black_box(&b));
                 fixture::observe(dst.len());
             });
         },
@@ -931,7 +975,7 @@ fn register_packed_values() {
         usize,
         fn(&Case, &CaseCtx),
     );
-    let cases: [CaseSpec; 3] = [
+    let cases: [CaseSpec; 4] = [
         ("is-zero", &["fgf::ops::is_zero"], 1, 0, |case, ctx| {
             let row = P.to_le_bytes().repeat(LANES);
             assert!(ops::is_zero::<F>(&row), "{}: modulus is zero", case.case);
@@ -973,6 +1017,24 @@ fn register_packed_values() {
                 });
             },
         ),
+        (
+            "canonicalize-into",
+            &["fgf::ops::canonicalize_into"],
+            1,
+            1,
+            |case, ctx| {
+                let src = (P + 1).to_le_bytes().repeat(LANES);
+                let want = 1u32.to_le_bytes().repeat(LANES);
+                let mut dst = vec![0xA5u8; src.len()];
+                ops::canonicalize_into::<F>(&mut dst, &src);
+                fixture::assert_bytes_equal(&case.case, &dst, &want);
+                let backend = fields::backend_name::<F>();
+                registry::time(case, ctx, &backend, || {
+                    ops::canonicalize_into::<F>(black_box(&mut dst), black_box(&src));
+                    fixture::observe(&dst);
+                });
+            },
+        ),
     ];
     for (op, api, sources, destinations, run) in cases {
         registry::add(Case {
@@ -992,12 +1054,123 @@ fn register_packed_values() {
     }
 }
 
+/// Verify one butterfly direction on a small fixture against per-lane
+/// arithmetic. Both buffers are outputs, so the check rewrites both.
+///
+/// `prepared` selects the `Coeff` spelling; the arithmetic reference is
+/// identical for both.
+fn verify_butterfly<F: BinaryField + FieldBuffer>(
+    case: &str,
+    forward: bool,
+    prepared: bool,
+    coeff: Elem<F>,
+) {
+    let (mut low, _) = packed_pair::<F>(ORACLE_LANES, 0xA1);
+    let (mut high, _) = packed_pair::<F>(ORACLE_LANES, 0xB2);
+    let before_low = fixture::lanes::<F>(&low);
+    let before_high = fixture::lanes::<F>(&high);
+    let prep = ops::Coeff::<F>::new(coeff);
+    match (forward, prepared) {
+        (true, false) => ops::butterfly_additive_forward_assign::<F>(&mut low, &mut high, coeff),
+        (true, true) => {
+            ops::butterfly_additive_forward_assign_with::<F>(&mut low, &mut high, &prep)
+        }
+        (false, false) => ops::butterfly_additive_inverse_assign::<F>(&mut low, &mut high, coeff),
+        (false, true) => {
+            ops::butterfly_additive_inverse_assign_with::<F>(&mut low, &mut high, &prep)
+        }
+    }
+    let mut want_low_lanes = Vec::with_capacity(ORACLE_LANES);
+    let mut want_high_lanes = Vec::with_capacity(ORACLE_LANES);
+    for (u, v) in before_low.iter().zip(&before_high) {
+        if forward {
+            let crossed = *u + coeff * *v;
+            want_low_lanes.push(crossed);
+            want_high_lanes.push(*v + crossed);
+        } else {
+            let crossed = *v + *u;
+            want_high_lanes.push(crossed);
+            want_low_lanes.push(*u + coeff * crossed);
+        }
+    }
+    let mut want_low = vec![0u8; ORACLE_LANES * F::BYTES];
+    let mut want_high = vec![0u8; ORACLE_LANES * F::BYTES];
+    fixture::write_lanes::<F>(&mut want_low, &want_low_lanes);
+    fixture::write_lanes::<F>(&mut want_high, &want_high_lanes);
+    fixture::assert_bytes_equal(case, &low, &want_low);
+    fixture::assert_bytes_equal(case, &high, &want_high);
+}
+
+/// Register the characteristic-two butterfly panel: forward and inverse,
+/// one-shot and prepared, over the binary bulk-kernel subset.
+fn register_butterfly<F: BinaryField + FieldBuffer>(label: &'static str) {
+    let bytes = resident_bytes::<F>();
+    let lanes = bytes / F::BYTES;
+    for (op, api) in [
+        ("butterfly-forward", API_BUTTERFLY_FORWARD),
+        ("butterfly-forward-prepared", API_BUTTERFLY_FORWARD_WITH),
+        ("butterfly-inverse", API_BUTTERFLY_INVERSE),
+        ("butterfly-inverse-prepared", API_BUTTERFLY_INVERSE_WITH),
+    ] {
+        registry::add(Case {
+            case: format!("bulk/{op}/{label}"),
+            api,
+            field: label.to_string(),
+            operation: op.to_string(),
+            scope: Scope::Steady,
+            bytes,
+            lanes,
+            sources: 1,
+            destinations: 2,
+            control: false,
+            phase: None,
+            run: |case, ctx| {
+                let lanes = case.lanes;
+                let (mut low, _) = packed_pair::<F>(lanes, seed_for(&case.case));
+                let (mut high, _) = packed_pair::<F>(lanes, seed_for(&case.case) ^ 0x5EED);
+                let c = coeff::<F>(&case.case);
+                let prep = ops::Coeff::<F>::new(c);
+                let forward = case.operation.contains("forward");
+                let prepared = case.operation.ends_with("prepared");
+                verify_butterfly::<F>(&case.case, forward, prepared, c);
+                let backend = fields::backend_name::<F>();
+                registry::time(case, ctx, &backend, || {
+                    match (forward, prepared) {
+                        (true, false) => ops::butterfly_additive_forward_assign::<F>(
+                            black_box(&mut low),
+                            black_box(&mut high),
+                            c,
+                        ),
+                        (true, true) => ops::butterfly_additive_forward_assign_with::<F>(
+                            black_box(&mut low),
+                            black_box(&mut high),
+                            &prep,
+                        ),
+                        (false, false) => ops::butterfly_additive_inverse_assign::<F>(
+                            black_box(&mut low),
+                            black_box(&mut high),
+                            c,
+                        ),
+                        (false, true) => ops::butterfly_additive_inverse_assign_with::<F>(
+                            black_box(&mut low),
+                            black_box(&mut high),
+                            &prep,
+                        ),
+                    }
+                    fixture::observe(low.len() + high.len());
+                });
+            },
+        });
+    }
+}
+
 /// Register the single-row bulk panel.
 pub fn register() {
     macro_rules! walk {
         ($label:literal, $F:ty) => {
             register_add_assign::<$F>($label);
             register_sub_assign::<$F>($label);
+            register_sub_into::<$F>($label);
             register_add_rows::<$F>($label);
             register_mul_add::<$F>($label);
             register_mul_add_prepared::<$F>($label);
@@ -1018,6 +1191,12 @@ pub fn register() {
         };
     }
     for_each_bulk_field!(walk);
+    macro_rules! butterfly_walk {
+        ($label:literal, $F:ty) => {
+            register_butterfly::<$F>($label);
+        };
+    }
+    for_each_binary_bulk_field!(butterfly_walk);
     register_size_sweep();
     register_special_routes();
     register_packed_values();

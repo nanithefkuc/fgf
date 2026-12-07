@@ -318,23 +318,27 @@ pub(crate) const FANPAAR8_DESC: &BinaryDescription =
 // matches the pinned Rijndael presentation, keeping the existing tower
 // arithmetic (Karatsuba with the relation fold, single base inversion).
 
+#[inline]
 const fn aes_mul(a: u8, b: u8) -> u8 {
     Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
         .mul(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(b))
         .to_raw()
 }
 
+#[inline]
 const fn aes_square(a: u8) -> u8 {
     let e = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a);
     e.mul(e).to_raw()
 }
 
+#[inline]
 const fn aes_inv(a: u8) -> u8 {
     Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
         .inv()
         .to_raw()
 }
 
+#[inline]
 const fn aes_sqrt(a: u8) -> u8 {
     Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
         .sqrt()
@@ -342,6 +346,7 @@ const fn aes_sqrt(a: u8) -> u8 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_mul(a: u16, b: u16) -> u16 {
     let (x0, x1) = (a as u8, (a >> 8) as u8);
@@ -354,6 +359,7 @@ pub(crate) const fn rijndael16_mul(a: u16, b: u16) -> u16 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_square(a: u16) -> u16 {
     let (x0, x1) = (a as u8, (a >> 8) as u8);
@@ -367,6 +373,7 @@ pub(crate) const fn rijndael16_square(a: u16) -> u16 {
 // component is a base square root, and the low one is a base square root of
 // `u ^ c0*v` with `v` the high component's square.
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_sqrt(a: u16) -> u16 {
     let (u, v) = (a as u8, (a >> 8) as u8);
@@ -376,6 +383,7 @@ pub(crate) const fn rijndael16_sqrt(a: u16) -> u16 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael16_inv(a: u16) -> u16 {
     if a == 0 {
@@ -396,6 +404,7 @@ pub(crate) const fn rijndael16_inv(a: u16) -> u16 {
 // with the level's relation, so the instance bodies stay raw-word code.
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael32_mul(a: u32, b: u32) -> u32 {
     let x0 = Elem::<Rijndael16Field>::from_raw(a as u16);
@@ -410,6 +419,7 @@ pub(crate) const fn rijndael32_mul(a: u32, b: u32) -> u32 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael32_square(a: u32) -> u32 {
     let x0 = Elem::<Rijndael16Field>::from_raw(a as u16);
@@ -421,6 +431,7 @@ pub(crate) const fn rijndael32_square(a: u32) -> u32 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael32_sqrt(a: u32) -> u32 {
     let (u, v) = (a as u16, (a >> 16) as u16);
@@ -430,6 +441,7 @@ pub(crate) const fn rijndael32_sqrt(a: u32) -> u32 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael32_inv(a: u32) -> u32 {
     if a == 0 {
@@ -446,6 +458,7 @@ pub(crate) const fn rijndael32_inv(a: u32) -> u32 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael64_mul(a: u64, b: u64) -> u64 {
     let x0 = Elem::<Rijndael32Field>::from_raw(a as u32);
@@ -460,6 +473,7 @@ pub(crate) const fn rijndael64_mul(a: u64, b: u64) -> u64 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael64_square(a: u64) -> u64 {
     let x0 = Elem::<Rijndael32Field>::from_raw(a as u32);
@@ -471,6 +485,7 @@ pub(crate) const fn rijndael64_square(a: u64) -> u64 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael64_sqrt(a: u64) -> u64 {
     let (u, v) = (a as u32, (a >> 32) as u32);
@@ -480,6 +495,7 @@ pub(crate) const fn rijndael64_sqrt(a: u64) -> u64 {
 }
 
 // Splitting the raw word into halves: the truncation IS the operation.
+#[inline]
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn rijndael64_inv(a: u64) -> u64 {
     if a == 0 {

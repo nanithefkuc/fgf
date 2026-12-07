@@ -319,6 +319,23 @@ impl<'a, F: FieldBuffer> CoeffVecRef<'a, F> {
     pub fn values(self) -> impl ExactSizeIterator<Item = Elem<F>> + 'a {
         self.values.iter().copied()
     }
+
+    /// Borrows a contiguous sub-range of the prepared coefficients, or
+    /// `None` when the range is out of bounds.
+    ///
+    /// The result is the same view shape the whole vector carries, so a
+    /// stage operation can consume one window of a larger prepared table —
+    /// for example one NTT stage's twiddles out of the whole ladder —
+    /// without copying or re-preparing anything.
+    #[inline]
+    #[must_use]
+    pub fn slice(self, range: core::ops::Range<usize>) -> Option<Self> {
+        Some(Self {
+            prepared: self.prepared.get(range.start..range.end)?,
+            values: self.values.get(range.start..range.end)?,
+            field: self.field,
+        })
+    }
 }
 
 #[cfg(feature = "alloc")]

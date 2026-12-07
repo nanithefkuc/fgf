@@ -736,6 +736,22 @@
       "module": "fgf::kernel::x86::quad_mersenne31::avx2"
     },
     {
+      "call": "crate::kernel::x86::goldilocks::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx2::butterfly_dit_stage_avx2",
+      "file": "src/kernel/goldilocks.rs",
+      "module": "fgf::kernel::goldilocks"
+    },
+    {
+      "call": "crate::kernel::x86::goldilocks::butterfly_dit_stage_avx512",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::butterfly_dit_stage_avx512",
+      "file": "src/kernel/goldilocks.rs",
+      "module": "fgf::kernel::goldilocks"
+    },
+    {
       "call": "crate::kernel::x86::mersenne31::canonicalize_assign_avx2",
       "caller": "canonicalize_assign",
       "count": 1,
@@ -964,6 +980,22 @@
       "caller": "add_assign",
       "count": 1,
       "entry": "fgf::kernel::x86::residue::avx2::single::u32::add_assign_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage_with",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::butterfly_dit_stage_avx2",
       "file": "src/kernel/residue.rs",
       "module": "fgf::kernel::residue"
     },
@@ -1412,6 +1444,14 @@
       "caller": "add_assign",
       "count": 1,
       "entry": "fgf::kernel::x86::residue::avx512::single::u32::add_assign_avx512",
+      "file": "src/kernel/x86/residue/avx512/single.rs",
+      "module": "fgf::kernel::x86::residue::avx512::single"
+    },
+    {
+      "call": "u32::butterfly_dit_stage_avx512",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx512::single::u32::butterfly_dit_stage_avx512",
       "file": "src/kernel/x86/residue/avx512/single.rs",
       "module": "fgf::kernel::x86::residue::avx512::single"
     },
@@ -2666,6 +2706,38 @@
       "entry": "fgf::kernel::x86::gf8::ssse3::mul_into_ssse3",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::quad_mersenne31::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::butterfly_dit_stage_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::quad_mersenne31::butterfly_dit_stage_avx2",
+      "caller": "butterfly_dit_stage_with",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::butterfly_dit_stage_avx2",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::quad_mersenne31::butterfly_dit_stage_avx512",
+      "caller": "butterfly_dit_stage",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::butterfly_dit_stage_avx512",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
+    },
+    {
+      "call": "x86::quad_mersenne31::butterfly_dit_stage_avx512",
+      "caller": "butterfly_dit_stage_with",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::butterfly_dit_stage_avx512",
+      "file": "src/kernel/extension.rs",
+      "module": "fgf::kernel::extension"
     },
     {
       "call": "x86::xor_avx2",

@@ -2905,6 +2905,7 @@ def summarize_thresholds(
 
 _COUNT_AXIS_FIELDS = {
     "source count": "sources",
+    "twiddle count": "rows",
     "sources per register group": "sources",
     "cohort fill": "rows",
     "row group width": "rows",
@@ -2971,6 +2972,10 @@ _COHORT_WIDTH = 4
 def _axis_quantity(axis: str, field: str, value: int) -> int:
     if axis == "cohort fill" and field == "rows":
         return ((value - 1) % _COHORT_WIDTH) + 1
+    # The butterfly cells carry two rows per stage block, one low and one
+    # high per twiddle, so the twiddle count is half the row count.
+    if axis == "twiddle count" and field == "rows":
+        return value // 2
     return value
 
 

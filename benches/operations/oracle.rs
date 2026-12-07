@@ -94,6 +94,31 @@ pub fn sub_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     }
 }
 
+/// One radix-2 DIT butterfly stage over paired row groups, lane by lane.
+pub fn butterfly_dit_stage<F: FieldBuffer>(dst: &mut [u8], row_len: usize, twiddles: &[Elem<F>]) {
+    assert_width::<F>("oracle::butterfly_dit_stage", row_len);
+    let half_bytes = twiddles.len() * row_len;
+    for block in dst.chunks_exact_mut(2 * half_bytes) {
+        let (lows, highs) = block.split_at_mut(half_bytes);
+        for ((low, high), &t) in lows
+            .chunks_exact_mut(row_len)
+            .zip(highs.chunks_exact_mut(row_len))
+            .zip(twiddles)
+        {
+            for (l, h) in low
+                .chunks_exact_mut(F::BYTES)
+                .zip(high.chunks_exact_mut(F::BYTES))
+            {
+                let u = F::decode(l);
+                let v = F::decode(h);
+                let w = v.mul(t);
+                F::encode(l, u.add(w));
+                F::encode(h, u.sub(w));
+            }
+        }
+    }
+}
+
 pub fn inv_into<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
     assert_width::<F>("oracle::inv_into", dst.len());
     for (lane, source) in dst

@@ -45,7 +45,7 @@ mod private {
     ///
     /// Crate-private: raw words are a row's storage representation, and
     /// callers work with [`super::Elem`] and [`super::FieldElem`] instead.
-    pub(crate) trait RawArithmetic<Raw>: 'static {
+    pub(crate) trait RawArithmetic<Raw: Copy>: 'static {
         /// Raw word of the additive identity, in canonical coordinates.
         const ZERO_RAW: Raw;
         /// Raw word of the multiplicative identity, in canonical coordinates.
@@ -62,6 +62,12 @@ mod private {
         fn neg_raw(value: Raw) -> Raw;
         /// Raw field multiplication, over canonical inputs.
         fn mul_raw(left: Raw, right: Raw) -> Raw;
+        /// Raw field squaring, over a canonical input. The default is
+        /// multiplication by self; a row with a dedicated squaring
+        /// overrides it.
+        fn square_raw(value: Raw) -> Raw {
+            Self::mul_raw(value, value)
+        }
         /// Raw multiplicative inverse. Maps zero to zero by convention.
         fn inv_raw(value: Raw) -> Raw;
     }
@@ -164,6 +170,7 @@ mod private {
 /// [`RangeError`] otherwise. The inherent `const` residue constructors and
 /// the [`FieldElem::from_residue`] blanket implementation share this range
 /// check; construction and readout share each row's conversion body.
+#[inline]
 pub(crate) const fn check_residue(value: u64, characteristic: u64) -> Result<u64, RangeError> {
     if value < characteristic {
         Ok(value)
@@ -177,6 +184,7 @@ pub(crate) const fn check_residue(value: u64, characteristic: u64) -> Result<u64
 /// `Σ_i coordinates[i] · characteristic^i`, evaluated widening so the full
 /// `u128` order range never overflows. Shared by the [`FieldElem::to_index`]
 /// blanket implementation.
+#[inline]
 pub(crate) fn coordinates_index(coordinates: &[u64], characteristic: u64) -> u128 {
     let mut index = 0u128;
     let mut place = 1u128;
@@ -195,6 +203,7 @@ pub(crate) fn coordinates_index(coordinates: &[u64], characteristic: u64) -> u12
 /// digits, least significant first. The buffer is the shared coordinate
 /// capacity, so every degree at or under the total cap fits. Shared by the
 /// [`FieldElem::from_index`] blanket implementation.
+#[inline]
 pub(crate) fn index_coordinates(
     index: u128,
     degree: u32,
@@ -668,14 +677,14 @@ impl<F: Field> FieldElem for Elem<F> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Elem {
             raw: F::sub_raw(self.raw, rhs.raw),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn neg(self) -> Self {
         Elem {
             raw: F::neg_raw(self.raw),
@@ -689,14 +698,14 @@ impl<F: Field> FieldElem for Elem<F> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn inv(self) -> Self {
         Elem {
             raw: F::inv_raw(self.raw),
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Self) -> Self {
         if rhs.raw == F::ZERO_RAW {
             Self::ZERO
@@ -710,7 +719,7 @@ impl<F: Field> FieldElem for Elem<F> {
     #[inline]
     fn square(self) -> Self {
         Elem {
-            raw: F::mul_raw(self.raw, self.raw),
+            raw: F::square_raw(self.raw),
         }
     }
 
@@ -761,6 +770,16 @@ impl<F: Field> FieldElem for Elem<F> {
             return Err(RangeError);
         }
         let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
+        if characteristic == 2 {
+            // The binary cap holds the order at or below `2^64`, so every
+            // in-range index fits the coordinate word, and the word is the
+            // flattened coordinate index: bit `i` is coordinate `i`.
+            #[allow(clippy::cast_possible_truncation)]
+            let word = index as u64;
+            return Ok(Elem {
+                raw: F::from_coordinate_word(word),
+            });
+        }
         let coordinates = index_coordinates(index, F::DEGREE, characteristic);
         Ok(Elem {
             raw: F::canonical_raw(F::from_prime_coordinates(
@@ -773,6 +792,11 @@ impl<F: Field> FieldElem for Elem<F> {
     fn to_index(self) -> u128 {
         use crate::field::extension::descriptor::COORDINATES;
         let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
+        if characteristic == 2 {
+            // The coordinate word is the flattened coordinate index: bit
+            // `i` is coordinate `i`, and the characteristic is two.
+            return u128::from(F::coordinate_word(self.raw));
+        }
         let mut coordinates = [0u64; COORDINATES];
         F::prime_coordinates_into(&mut coordinates[..F::DEGREE as usize], self.raw);
         coordinates_index(&coordinates[..F::DEGREE as usize], characteristic)
@@ -791,7 +815,7 @@ impl<F: Field> core::ops::Add for Elem<F> {
 
 impl<F: Field> core::ops::Sub for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Elem {
             raw: F::sub_raw(self.raw, rhs.raw),
@@ -801,7 +825,7 @@ impl<F: Field> core::ops::Sub for Elem<F> {
 
 impl<F: Field> core::ops::Neg for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn neg(self) -> Self {
         Elem {
             raw: F::neg_raw(self.raw),
@@ -821,7 +845,7 @@ impl<F: Field> core::ops::Mul for Elem<F> {
 
 impl<F: Field> core::ops::Div for Elem<F> {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn div(self, rhs: Self) -> Self {
         <Self as FieldElem>::div(self, rhs)
     }
@@ -835,7 +859,7 @@ impl<F: Field> core::ops::AddAssign for Elem<F> {
 }
 
 impl<F: Field> core::ops::SubAssign for Elem<F> {
-    #[inline]
+    #[inline(always)]
     fn sub_assign(&mut self, rhs: Self) {
         *self = *self - rhs;
     }
@@ -849,7 +873,7 @@ impl<F: Field> core::ops::MulAssign for Elem<F> {
 }
 
 impl<F: Field> core::ops::DivAssign for Elem<F> {
-    #[inline]
+    #[inline(always)]
     fn div_assign(&mut self, rhs: Self) {
         *self = *self / rhs;
     }

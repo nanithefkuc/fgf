@@ -15,7 +15,8 @@ coefficients. Suffixes do not imply every combination exists.
 Start accumulation at zero for a new sum, or at an existing value for an update.
 Addition folds this into the verb: `add_assign` adds a source; `add_gather_offsets`
 adds sources addressed in one region. Subtraction mirrors addition:
-`sub_assign` subtracts a source and `sub_assign_rows` subtracts pairwise rows
+`sub_into` writes `a - b` without reading the destination, `sub_assign`
+subtracts a source, and `sub_assign_rows` subtracts pairwise rows
 (identical to addition in characteristic two).
 
 ```rust
@@ -52,7 +53,7 @@ and matrix ownership. Bit operations use the same convention:
 
 `_at` means destination rows are addressed by explicit offsets within a mutable region, instead of being consecutive rows. In byte-lane `ops`, offsets are measured in bytes. Destination spans must fit, begin on lane boundaries relative to the region, and be disjoint. Bytes outside those spans are not outputs of the call.
 
-`_offsets` names offset-addressed sources instead. For example, `add_gather_offsets` gathers sources from a shared immutable region into one destination. It does not change destination addressing. [Linear operations and row geometry](Linear-operations-and-row-geometry) includes an `_at` example with untouched frame bytes.
+`_offsets` names offset-addressed sources instead. For example, `add_gather_offsets`, `mul_add_gather_offsets`, and `mul_into_gather_offsets` gather sources from a shared immutable region into one destination. It does not change destination addressing. [Linear operations and row geometry](Linear-operations-and-row-geometry) includes an `_at` example with untouched frame bytes.
 
 The shape words answer a different question:
 
@@ -77,8 +78,9 @@ row is `coeffs[j] * src` with prior contents ignored.
 `pack_to_vec` packs elements into a new byte vector and `unpack_to_vec`
 decodes bytes into a new element vector. `unpack` instead fills
 caller-owned element storage.
-`_with` means reusable state, not scratch workspace: `fgf` has no public
-`_scratch` operation.
+`_with` means reusable prepared state; `_scratch` borrows caller-owned
+temporary workspace (`ops::batch_invert_assign_scratch`,
+`ops::batch_invert_into_scratch`).
 
 Use [row geometry](Linear-operations-and-row-geometry) to select the call and
 the [ops reference](https://docs.rs/fgf/4.0.0/fgf/ops/index.html) for exact sizes,

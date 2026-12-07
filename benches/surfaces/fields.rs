@@ -123,6 +123,9 @@ pub type Gf65521 = FiniteField<65_521, 1>;
 pub type Gf65537 = FiniteField<65_537, 1>;
 pub type Gf1e9p7 = FiniteField<1_000_000_007, 1>;
 pub type GfU32Max = FiniteField<4_294_967_291, 1>;
+/// A four-byte prime at the AVX-512 stage route's 128-byte NTT row width;
+/// the butterfly stage panel measures it beside the 64-byte default row.
+pub type GfFff00001 = FiniteField<0xFFF0_0001, 1, Residue>;
 /// The largest `u64` prime.
 pub const MAX_PRIME: u64 = 18_446_744_073_709_551_557;
 pub type GfMaxPrime = FiniteField<MAX_PRIME, 1>;
@@ -298,6 +301,33 @@ macro_rules! for_each_bulk_field {
 }
 pub(crate) use for_each_bulk_field;
 
+/// Iterate the binary bulk-kernel subset: every [`for_each_field`] row the
+/// characteristic-two butterfly bound admits, in registration order.
+#[allow(unused_macros)]
+macro_rules! for_each_binary_bulk_field {
+    ($callback:ident) => {
+        $callback!("gf2p8-aes", crate::fields::Gf2p8Aes);
+        $callback!("gf2p8-rs", crate::fields::Gf2p8Rs);
+        $callback!("gf2p8-normal", crate::fields::Gf2p8Normal);
+        $callback!("gf2p8-cantor", crate::fields::Gf2p8Cantor);
+        $callback!("gf2p8-fanpaar", crate::fields::Gf2p8FanPaar);
+        $callback!("gf2p16-fanpaar", crate::fields::Gf2p16FanPaar);
+        $callback!("gf2p32-fanpaar", crate::fields::Gf2p32FanPaar);
+        $callback!("gf2p64-fanpaar", crate::fields::Gf2p64FanPaar);
+        $callback!("gf2p16-rijndael", crate::fields::Gf2p16Rijndael);
+        $callback!("gf2p32-rijndael", crate::fields::Gf2p32Rijndael);
+        $callback!("gf2p64-rijndael", crate::fields::Gf2p64Rijndael);
+        $callback!("gf2p16-custom-rs", crate::fields::Gf2p16CustomRs);
+        $callback!(
+            "gf2p16-custom-rijndael",
+            crate::fields::Gf2p16CustomRijndael
+        );
+        $callback!("gf2p16-custom-normal", crate::fields::Gf2p16CustomNormal);
+        $callback!("gf2p16-custom-cantor", crate::fields::Gf2p16CustomCantor);
+    };
+}
+pub(crate) use for_each_binary_bulk_field;
+
 /// Capability lines: one `FIELD_BACKEND` record per registered field, in
 /// registration order, so every run states where each field's routing sits.
 pub fn print_field_backends() {
@@ -307,6 +337,13 @@ pub fn print_field_backends() {
         };
     }
     for_each_field!(line);
+    // The butterfly stage panel measures one extra 128-byte row over a
+    // four-byte prime beside the 64-byte default; it reports under its
+    // measured-width label.
+    println!(
+        "FIELD_BACKEND\tgfff00001-128\t{}",
+        backend_name::<GfFff00001>()
+    );
     macro_rules! scalar_line {
         ($label:literal, $F:ty) => {
             println!("FIELD_BACKEND\t{}\tscalar", $label);

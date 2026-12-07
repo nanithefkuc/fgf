@@ -346,6 +346,61 @@ pub fn single_row_backend(bytes: usize, p: u64, len: usize, op: VectorOp) -> Res
     }
 }
 
+// ---------------------------------------------------------------------------
+// Residue butterfly stage thresholds.
+// ---------------------------------------------------------------------------
+
+/// Shortest four-byte row the AVX2 butterfly stage serves, in bytes: eight
+/// four-byte lanes. The value reuses the measured four-byte single-row
+/// floor of the 3.0.2 residue record at
+/// <https://github.com/nanithefkuc/fgf/blob/v3.0.2/benchmarks/v3/residue.md>;
+/// the stage's own paired measurement owns the record link that revises it.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+pub const STAGE_AVX2_MIN_BYTES: usize = 32;
+
+/// Shortest four-byte row the AVX-512 butterfly stage serves, in bytes:
+/// sixteen four-byte lanes. The value reuses the measured AVX-512
+/// single-row floor of the 3.0.2 residue record at
+/// <https://github.com/nanithefkuc/fgf/blob/v3.0.2/benchmarks/v3/residue.md>;
+/// the stage's own paired measurement owns the record link that revises it.
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub const STAGE_AVX512_MIN_BYTES: usize = 64;
+
+/// Most twiddles per call the unprepared butterfly stage serves with
+/// prepared words: the unprepared form resolves one stack chunk of this
+/// many prepared coefficients, and a stage with more twiddles runs the
+/// portable body. The prepared form carries no cap. Uncited threshold
+/// pending a paired measurement on the acceptance hosts.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+pub const STAGE_MAX_TWIDDLES: usize = 32;
+
+/// Select the butterfly stage kernel class for this stage row width.
+///
+/// `Scalar` runs the portable stage body. On an AVX-512 host, a row below
+/// [`STAGE_AVX512_MIN_BYTES`] keeps the AVX2 route, so a shorter row never
+/// falls to the portable arm while any vector tier is available. The caller
+/// gates the row class — four-byte residue lanes and the eight-byte
+/// Goldilocks-lane and QM31-element rows alike — and the prepared-form
+/// twiddle cap; this selector folds the host tier and the row width. The
+/// byte floors reuse the measured four-byte stage floors of the 3.0.2
+/// record; a wide stage's own paired measurement owns the record link that
+/// revises them. Routing evidence is the 3.0.2 record at
+/// <https://github.com/nanithefkuc/fgf/blob/v3.0.2/benchmarks/v3/residue.md>.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[must_use]
+#[inline]
+pub fn butterfly_backend(row_len: usize) -> ResidueStrategy {
+    let strategy = residue_strategy();
+    if matches!(strategy, ResidueStrategy::Scalar) || row_len < STAGE_AVX2_MIN_BYTES {
+        return ResidueStrategy::Scalar;
+    }
+    #[cfg(feature = "simd512")]
+    if matches!(strategy, ResidueStrategy::Avx512) && row_len >= STAGE_AVX512_MIN_BYTES {
+        return ResidueStrategy::Avx512;
+    }
+    ResidueStrategy::Avx2
+}
+
 /// Sources per delayed group: `K = floor(2^32 / P)`, the largest count
 /// whose 64-bit products stay below `2^32 * P`. Four-byte rows hold
 /// `P < 2^32`, so the quotient fits the delay depth. The benchmark

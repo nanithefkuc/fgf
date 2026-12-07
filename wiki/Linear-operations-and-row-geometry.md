@@ -10,12 +10,16 @@ the same flow with their [lane encoding](Coordinates-and-packed-bytes).
 | Equation at each lane | Shape | Operation |
 | --- | --- | --- |
 | `dst += src` | One source, one output | `add_assign` |
+| `dst = a - b` | Two sources, one output | `sub_into` |
+| `dst -= src` | One source, one output | `sub_assign` |
 | `dst += c * src` | One source, one output | `mul_add` |
 | `dst = c * src` | One source, one output | `mul_into` |
 | `dst *= c` | Destination is also the source | `mul_assign` |
 | `out[o] += c[o] * src` | One source, many outputs | `mul_add_scatter` |
 | `dst = sum(c[s] * src[s])` | Many sources, one output | `mul_into_gather` |
 | `out[o] = sum(c[s,o] * src[s])` | Many sources, many outputs | `mul_into_matrix` |
+| `(lo, hi) = (lo + w*hi, lo - w*hi)` | Paired row groups, in place | `butterfly_dit_stage` / `butterfly_dit_stage_with` |
+| `(a, b) = (a + c*b, b + (a + c*b))` | Characteristic-two pair, in place | `butterfly_additive_forward_assign` / `butterfly_additive_inverse_assign` |
 | `dst[i] = a[i] * b[i]` | Two varying operands | `mul_elementwise_into` |
 | `dst[i] = 1 / src[i]` | One row, reciprocal lanes | `inv_into` / `inv_assign` |
 | `dst[i] = a[i] / b[i]` | Two varying operands | `div_elementwise_into` / `div_elementwise_assign` |
@@ -97,7 +101,7 @@ assert_eq!(frame, [0xee, 1, 2, 0xee, 0xee, 2, 4, 0xee]);
 
 This is accumulation, so the example initializes only the output slots to zero. Offset lists do not relax borrowing: sources still borrow memory disjoint from the destination. `split_at_mut` can separate source and destination regions of one allocation before constructing their views.
 
-`add_gather_offsets` addresses sources in a shared region instead. `_offsets` names source addressing; `_at` names destination addressing. They are not interchangeable suffixes.
+`add_gather_offsets`, `mul_add_gather_offsets`, and `mul_into_gather_offsets` address sources in a shared region instead. `_offsets` names source addressing; `_at` names destination addressing. They are not interchangeable suffixes.
 
 ## Geometry and errors
 

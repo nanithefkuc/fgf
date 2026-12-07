@@ -158,7 +158,9 @@ impl super::private::RawArithmetic<u64> for Goldilocks {
         if reduce(value) == 0 {
             return 0;
         }
-        super::powmod(reduce(value), MODULUS - 2, MODULUS)
+        Elem::<Goldilocks>::from_raw(value)
+            .pow((MODULUS - 2) as u128)
+            .to_raw()
     }
 }
 
@@ -167,6 +169,7 @@ impl super::private::RowAccess for Goldilocks {
         &Descriptor::prime(MODULUS, PrimePresentation::GoldilocksFold);
     const BINARY_DESCRIPTION: Option<&'static super::binary::description::BinaryDescription> = None;
 
+    #[inline]
     fn prime_coordinates_into(dst: &mut [u64], raw: <Self as Field>::Raw) {
         let () = Validate::<Self>::OK;
         assert_eq!(
@@ -177,6 +180,7 @@ impl super::private::RowAccess for Goldilocks {
         dst[0] = reduce(raw);
     }
 
+    #[inline]
     fn from_prime_coordinates(src: &[u64]) -> <Self as Field>::Raw {
         let () = Validate::<Self>::OK;
         assert_eq!(
@@ -191,12 +195,14 @@ impl super::private::RowAccess for Goldilocks {
         src[0]
     }
 
+    #[inline]
     fn from_prime(value: u64) -> <Self as Field>::Raw {
         // Shares the inherent `from_raw` body, so const and runtime
         // contexts build exactly the same element.
         Elem::<Self>::from_raw(value).to_raw()
     }
 
+    #[inline]
     fn to_prime(raw: <Self as Field>::Raw) -> Option<u64> {
         let () = Validate::<Self>::OK;
         Some(reduce(raw))

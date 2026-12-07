@@ -131,6 +131,7 @@ impl super::private::RowAccess for Mersenne31 {
         &Descriptor::prime(MODULUS as u64, PrimePresentation::MersenneFold);
     const BINARY_DESCRIPTION: Option<&'static super::binary::description::BinaryDescription> = None;
 
+    #[inline]
     fn prime_coordinates_into(dst: &mut [u64], raw: <Self as Field>::Raw) {
         let () = Validate::<Self>::OK;
         assert_eq!(
@@ -141,6 +142,7 @@ impl super::private::RowAccess for Mersenne31 {
         dst[0] = u64::from(reduce(raw));
     }
 
+    #[inline]
     fn from_prime_coordinates(src: &[u64]) -> <Self as Field>::Raw {
         let () = Validate::<Self>::OK;
         assert_eq!(
@@ -158,6 +160,7 @@ impl super::private::RowAccess for Mersenne31 {
         residue
     }
 
+    #[inline]
     fn from_prime(value: u64) -> <Self as Field>::Raw {
         // Shares the inherent `from_raw` body, so const and runtime
         // contexts build exactly the same element. The remainder below
@@ -166,6 +169,7 @@ impl super::private::RowAccess for Mersenne31 {
         Elem::<Self>::from_raw((value % u64::from(MODULUS)) as u32).to_raw()
     }
 
+    #[inline]
     fn to_prime(raw: <Self as Field>::Raw) -> Option<u64> {
         let () = Validate::<Self>::OK;
         Some(u64::from(reduce(raw)))

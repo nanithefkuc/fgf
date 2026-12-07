@@ -1465,6 +1465,15 @@ OVERRIDES: dict[str, dict] = {
     "src/kernel/routing.rs::XOR_INLINE_MAX": _override(
         ROUTING, "bytes", "buffer length", "inline scalar XOR <-> dispatched SIMD XOR"
     ),
+    "src/kernel/routing.rs::STAGE_AVX2_MIN_BYTES": _override(
+        ROUTING, "bytes", "row length", "portable stage <-> AVX2 stage"
+    ),
+    "src/kernel/routing.rs::STAGE_AVX512_MIN_BYTES": _override(
+        ROUTING, "bytes", "row length", "AVX2 stage <-> AVX-512 stage"
+    ),
+    "src/kernel/routing.rs::STAGE_MAX_TWIDDLES": _override(
+        ROUTING, "count", "twiddle count", "portable stage <-> prepared-word stage"
+    ),
     "src/kernel/routing.rs::QUAD_VECTOR_ADD_MIN_BYTES": _override(
         ROUTING, "bytes", "destination length", "scalar add <-> AVX2/AVX-512 add"
     ),

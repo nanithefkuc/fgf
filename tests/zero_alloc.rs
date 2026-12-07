@@ -1,11 +1,11 @@
 #![cfg(feature = "std")]
 
 use fgf::binary::{AES, RS};
-use fgf::binary::{Normal, Polynomial};
+use fgf::binary::{FanPaar2, Normal, Polynomial};
 use fgf::extension::{Components, Extension, ExtensionSpec, Packed, QuadMersenne31, Relation};
 use fgf::maps::{Embedding, Isomorphism};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
-use fgf::{Elem, FieldBuffer, FieldElem, FiniteField, ops};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, ops};
 
 #[path = "common/zero_alloc.rs"]
 mod common;
@@ -30,6 +30,9 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
     let quad_zero = [0; 128];
     let mut goldilocks_aliases = [0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff].repeat(8);
     let goldilocks_zero = [0; 64];
+    let mut m31_into = [0xA5; 64];
+    let mut quad_into = [0xA5; 128];
+    let mut goldilocks_into = [0xA5; 64];
 
     // Resolve each field's dispatch and the process-wide backend selection
     // before counting; the first call initializes them.
@@ -40,10 +43,12 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
     let allocations = count_allocations(|| {
         assert!(ops::is_zero::<Mersenne31>(&aliases));
         assert!(ops::is_equal::<Mersenne31>(&aliases, &zero));
+        ops::canonicalize_into::<Mersenne31>(&mut m31_into, &aliases);
         ops::canonicalize_assign::<Mersenne31>(&mut aliases);
 
         assert!(ops::is_zero::<QuadMersenne31>(&quad_aliases));
         assert!(ops::is_equal::<QuadMersenne31>(&quad_aliases, &quad_zero));
+        ops::canonicalize_into::<QuadMersenne31>(&mut quad_into, &quad_aliases);
         ops::canonicalize_assign::<QuadMersenne31>(&mut quad_aliases);
 
         assert!(ops::is_zero::<Goldilocks>(&goldilocks_aliases));
@@ -51,12 +56,16 @@ fn packed_queries_and_canonicalization_do_not_allocate() {
             &goldilocks_aliases,
             &goldilocks_zero
         ));
+        ops::canonicalize_into::<Goldilocks>(&mut goldilocks_into, &goldilocks_aliases);
         ops::canonicalize_assign::<Goldilocks>(&mut goldilocks_aliases);
     });
     assert_eq!(allocations, 0);
     assert_eq!(aliases, zero);
     assert_eq!(quad_aliases, quad_zero);
     assert_eq!(goldilocks_aliases, goldilocks_zero);
+    assert_eq!(m31_into, zero);
+    assert_eq!(quad_into, quad_zero);
+    assert_eq!(goldilocks_into, goldilocks_zero);
 }
 
 /// A custom degree-32 extension over GF(2^16): `t^2 + t + 0x2001`, distinct
@@ -182,6 +191,49 @@ fn mul_into_gather_steady_state_allocates_nothing() {
         )
     });
     assert_eq!(prepared, 0, "prepared dot product allocated");
+}
+
+/// The offset-addressed gathers stage their source windows in a stack array
+/// and reuse the slice gather kernels, so a source list past the dispatch
+/// chunk must still run allocation-free.
+#[test]
+fn mul_gather_offsets_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let len = 96;
+    let region = noise(len * 6, 0x880);
+    let offsets: Vec<u32> = (0..41).map(|i| ((i % 6) * len) as u32).collect();
+    let coeffs: Vec<_> = (0..41)
+        .map(|index| {
+            Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(
+                (index as u8).wrapping_mul(37).wrapping_add(2),
+            )
+        })
+        .collect();
+    let mut dst = noise(len, 0x890);
+
+    // Resolve backend selection and warm every code path before counting.
+    ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst, &coeffs, &offsets, &region,
+    );
+    ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+        &mut dst, &coeffs, &offsets, &region,
+    );
+
+    let added = count_allocations(|| {
+        ops::mul_add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+            &mut dst, &coeffs, &offsets, &region,
+        )
+    });
+    assert_eq!(added, 0, "offset gather accumulation allocated");
+
+    let overwritten = count_allocations(|| {
+        ops::mul_into_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(
+            &mut dst, &coeffs, &offsets, &region,
+        )
+    });
+    assert_eq!(overwritten, 0, "offset gather overwrite allocated");
 }
 
 #[test]
@@ -448,6 +500,32 @@ fn residue_steady_state_allocates_nothing() {
     assert_prime_steady_state_zero_alloc::<ResidueTwo>(Elem::<ResidueTwo>::ONE);
 }
 
+/// The out-of-place subtraction falls back to a copy and an in-place fold,
+/// both allocation-free; the counted window follows the warm-up calls that
+/// resolve each field's dispatch.
+#[test]
+fn sub_into_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let len = 4096;
+    let a = noise(len, 0x1550);
+    let b = noise(len, 0x1551);
+
+    let mut dst = noise(len, 0x1552);
+    ops::sub_into::<Mersenne31>(&mut dst, &a, &b);
+    let allocations = count_allocations(|| {
+        ops::sub_into::<Mersenne31>(&mut dst, &a, &b);
+    });
+    assert_eq!(allocations, 0, "prime sub_into allocated");
+
+    ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &a, &b);
+    let allocations = count_allocations(|| {
+        ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &a, &b);
+    });
+    assert_eq!(allocations, 0, "binary sub_into allocated");
+}
+
 /// Residue rows: prepared coefficients resolve into the row's one-word
 /// backend form (the canonical element on byte rows, the Shoup pair on
 /// word rows, the Montgomery word on doubleword rows), so preparation and
@@ -597,32 +675,41 @@ fn bits_steady_state_allocates_nothing() {
     let a = noise(len, 0x100);
     let b = noise(len, 0x200);
     let mut dst = noise(len, 0x300);
+    let mut byte_view = noise(bits, 0x500);
     let sources: Vec<Vec<u8>> = (0..4).map(|i| noise(len, 0x400 + i)).collect();
     let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
 
     // Warm dispatch before counting.
     fgf::ops::bits::xor_assign(&mut dst, &a);
     fgf::ops::bits::xor_range(&mut dst, bits, 100, 4000, &a);
+    fgf::ops::bits::copy_range_into(&mut dst, bits, 100..1000, bits, 200, &a);
     fgf::ops::bits::and_into(&mut dst, &a, &b);
     fgf::ops::bits::and_assign(&mut dst, &a);
     fgf::ops::bits::andnot_assign(&mut dst, &a);
     fgf::ops::bits::clear_range(&mut dst, bits, 0, 64);
     fgf::ops::bits::set_range(&mut dst, bits, 0, 64);
     let _ = fgf::ops::bits::weight(&dst, bits);
+    let _ = fgf::ops::bits::is_zero(&dst, bits);
     let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
     fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
+    fgf::ops::bits::pack_bytes_into(&mut dst, &byte_view);
+    fgf::ops::bits::unpack_bytes_into(&mut byte_view, &dst);
 
     let allocations = count_allocations(|| {
         fgf::ops::bits::xor_assign(&mut dst, &a);
         fgf::ops::bits::xor_range(&mut dst, bits, 100, 4000, &a);
+        fgf::ops::bits::copy_range_into(&mut dst, bits, 100..1000, bits, 200, &a);
         fgf::ops::bits::and_into(&mut dst, &a, &b);
         fgf::ops::bits::and_assign(&mut dst, &a);
         fgf::ops::bits::andnot_assign(&mut dst, &a);
         fgf::ops::bits::clear_range(&mut dst, bits, 0, 64);
         fgf::ops::bits::set_range(&mut dst, bits, 0, 64);
         let _ = fgf::ops::bits::weight(&dst, bits);
+        let _ = fgf::ops::bits::is_zero(&dst, bits);
         let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
         fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
+        fgf::ops::bits::pack_bytes_into(&mut dst, &byte_view);
+        fgf::ops::bits::unpack_bytes_into(&mut byte_view, &dst);
     });
     assert_eq!(allocations, 0, "bits steady-state op allocated");
 }
@@ -669,6 +756,7 @@ fn embedding_construction_and_application_allocate_nothing() {
     let byte_tower = Embedding::<FiniteField<2, 8, Polynomial<AES>>, Gf64>::new();
     let fanpaar_tower = Embedding::<FanPaar8Row, Gf64>::new();
     let absolute = Embedding::<Gf1, Gf64>::new();
+    let prime = Embedding::<Mersenne31, QuadMersenne31>::new();
     let source = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53);
     let target = Elem::<Gf64>::from_raw(u64::MAX);
 
@@ -695,6 +783,8 @@ fn embedding_construction_and_application_allocate_nothing() {
     assert_eq!(constructions, 0, "embedding construction allocated");
 
     let applications = count_allocations(|| {
+        let lifted_prime = prime.embed(std::hint::black_box(Elem::<Mersenne31>::ONE));
+        assert_eq!(lifted_prime.to_raw(), [1, 0]);
         let lifted = byte_tower.embed(source);
         let _ = byte_tower.contains(lifted);
         let _ = byte_tower.restrict(lifted);
@@ -1066,6 +1156,7 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
     let src = noise(1024, 0xf40);
     let mut dst = noise(1024, 0xf41);
     let mut dirty = noise(1024, 0xf42);
+    let mut copied = noise(1024, 0xf43);
     let coeff12 = Elem::<F12>::from_index(0x9AB).expect("index below the order");
     let coeff13 = Elem::<F13>::from_index(0x1A5B).expect("index below the order");
 
@@ -1073,6 +1164,7 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
     ops::mul_add::<F12>(&mut dst, coeff12, &src);
     ops::mul_add::<F13>(&mut dst, coeff13, &src);
     assert!(!ops::is_zero::<F12>(&dirty));
+    ops::canonicalize_into::<F12>(&mut copied, &dirty);
     ops::canonicalize_assign::<F12>(&mut dirty);
 
     let allocations = count_allocations(|| {
@@ -1080,7 +1172,123 @@ fn flat_polynomial_rows_steady_state_allocate_nothing() {
         ops::mul_add::<F13>(&mut dst, coeff13, &src);
         let _ = ops::is_zero::<F12>(&dst);
         let _ = ops::is_equal::<F12>(&dst, &src);
+        ops::canonicalize_into::<F13>(&mut copied, &dirty);
         ops::canonicalize_assign::<F13>(&mut dirty);
     });
     assert_eq!(allocations, 0, "flat polynomial rows allocated");
+}
+
+/// Montgomery batch inversion over `Elem` slices is a core scalar path: both
+/// public forms over a prime field, a binary tower, and a padded packed row
+/// allocate nothing in their steady state.
+#[test]
+fn batch_invert_scratch_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    type FanPaar2Tower = FiniteField<2, 2, Extension<FanPaar2, 2>>;
+
+    fn check<F: Field>(tag: &str) {
+        let mut values: Vec<Elem<F>> = (0..9usize)
+            .map(|index| {
+                if index % 3 == 2 {
+                    Elem::<F>::ZERO
+                } else {
+                    let span = F::ORDER - 1;
+                    let lane = (index as u128 * 7 % span) + 1;
+                    Elem::<F>::from_index(lane).expect("index below the order")
+                }
+            })
+            .collect();
+
+        // Warm the calls once so first-touch and lazy state land before
+        // counting; the steady-state work is pure scalar.
+        let mut scratch: Vec<Elem<F>> = vec![Elem::<F>::ZERO; values.len() + 3];
+        let mut dst: Vec<Elem<F>> = vec![Elem::<F>::ZERO; values.len()];
+        ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+        ops::batch_invert_into_scratch(&mut dst, &values, &mut scratch);
+
+        let allocations = count_allocations(|| {
+            ops::batch_invert_assign_scratch(&mut values, &mut scratch);
+            ops::batch_invert_into_scratch(&mut dst, &values, &mut scratch);
+        });
+        assert_eq!(allocations, 0, "{tag}: batch inversion allocated");
+    }
+
+    check::<Goldilocks>("goldilocks");
+    check::<Aes8>("aes8");
+    check::<FanPaar2Tower>("fanpaar2");
+}
+
+#[test]
+fn butterfly_steady_state_does_not_allocate() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    let mut low = noise(128, 0xB01);
+    let mut high = noise(128, 0xB02);
+    let c16 = Elem::<Gf16>::from_raw(0x1234);
+    let c64 = Elem::<Gf64>::from_raw(0x00C0_FFEE_00C0_FFEE);
+    let prepared16 = ops::Coeff::<Gf16>::new(c16);
+    let prepared64 = ops::Coeff::<Gf64>::new(c64);
+
+    // Resolve each field's dispatch and warm the butterfly composition
+    // before counting.
+    ops::butterfly_additive_forward_assign::<Gf16>(&mut low, &mut high, c16);
+    ops::butterfly_additive_inverse_assign::<Gf64>(&mut low, &mut high, c64);
+
+    let allocations = count_allocations(|| {
+        ops::butterfly_additive_forward_assign::<Gf16>(&mut low, &mut high, c16);
+        ops::butterfly_additive_forward_assign_with::<Gf16>(&mut low, &mut high, &prepared16);
+        ops::butterfly_additive_inverse_assign::<Gf16>(&mut low, &mut high, c16);
+        ops::butterfly_additive_inverse_assign_with::<Gf16>(&mut low, &mut high, &prepared16);
+        ops::butterfly_additive_inverse_assign::<Gf64>(&mut low, &mut high, c64);
+        ops::butterfly_additive_inverse_assign_with::<Gf64>(&mut low, &mut high, &prepared64);
+        ops::butterfly_additive_forward_assign_with::<Gf64>(&mut low, &mut high, &prepared64);
+    });
+    assert_eq!(allocations, 0, "butterfly steady state allocated");
+}
+
+/// Both butterfly-stage forms and the coefficient window borrow run
+/// allocation-free on the host's selected backend.
+#[test]
+fn butterfly_stage_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+
+    fn run<F: FieldBuffer>(row_len: usize, half: usize, seed: u64) {
+        let elems = 2 * half * (row_len / F::BYTES);
+        let mut rows = noise(elems * F::BYTES, seed);
+        let twiddles: Vec<Elem<F>> = (0..half)
+            .map(|j| Elem::<F>::from_index((j as u128 + 2) % F::ORDER).unwrap_or(Elem::<F>::ONE))
+            .collect();
+        let vector = ops::CoeffVec::<F>::new(&twiddles);
+        let view = vector.as_ref();
+
+        // Resolve dispatch and warm both paths before counting.
+        ops::butterfly_dit_stage::<F>(&mut rows, row_len, &twiddles);
+        ops::butterfly_dit_stage_with::<F>(&mut rows, row_len, view);
+        let _ = view.slice(0..half);
+
+        let allocations = count_allocations(|| {
+            ops::butterfly_dit_stage::<F>(&mut rows, row_len, &twiddles);
+            ops::butterfly_dit_stage_with::<F>(&mut rows, row_len, view);
+            let _ = view.slice(0..half);
+            let _ = view.slice(1..half);
+            let _ = view.slice(0..view.len() + 1);
+        });
+        assert_eq!(allocations, 0, "butterfly stage allocated");
+    }
+
+    run::<FiniteField<1_000_000_007, 1, Residue>>(64, 4, 0xB10);
+    run::<FiniteField<0xFFF0_0001, 1, Residue>>(64, 33, 0xB11);
+    run::<Mersenne31>(64, 2, 0xB12);
+    run::<Goldilocks>(64, 2, 0xB13);
+    run::<QuadMersenne31>(64, 2, 0xB14);
+    run::<Gf16>(64, 2, 0xB15);
+    run::<FanPaar8Row>(32, 2, 0xB16);
+    run::<ResidueTwo>(64, 2, 0xB17);
 }
