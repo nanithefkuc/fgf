@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.3.2] - 2026-12-08
+
+### Changed
+
+- Pin `simdispatch = "=0.2.1"` and `archmage = "=0.9.33"` (no `Backend`
+  type or public API change; inherits Archmage's macro span fixes on the
+  `4.x` line).
+- Development tooling: the ≥95% coverage gate now includes the GFNI and
+  AVX-512 kernel files, superseding the ISA-list exclusions of
+  [#160](https://github.com/nanithefkuc/fgf/pull/160); the hosted merged
+  scope excludes only the two binary-field dispatch modules, whose generic
+  line totals `llvm-cov` scores structurally. Local coverage runs resolve a
+  provisioned scope (`FGF_COVERAGE_SCOPE=gfni-native` on GFNI-capable hosts
+  below `v4x`) and fail closed when the host cannot execute the scope's
+  tier; the unfiltered merged lcov is uploaded as a CI artifact.
+  [#146](https://github.com/nanithefkuc/fgf/issues/146),
+  [#160](https://github.com/nanithefkuc/fgf/pull/160).
+- Development tooling: crate recipes move from the vendored `crate.just`
+  into `scripts/` behind a top-level `justfile` (`just validate <check>`,
+  `just doctor`, `just test`); add `benches/README.md` (benchmark harness
+  guide) and `UNSAFE.md` (the crate's unsafe residue ledger).
+
 ## [4.3.1] - 2026-12-06
 
 ### Fixed
@@ -2281,7 +2303,8 @@ behaviour.
 
 Initial public release.
 
-[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.3.1...HEAD
+[Unreleased]: https://github.com/nanithefkuc/fgf/compare/v4.3.2...HEAD
+[4.3.2]: https://github.com/nanithefkuc/fgf/compare/v4.3.1...v4.3.2
 [4.3.1]: https://github.com/nanithefkuc/fgf/compare/v4.3.0...v4.3.1
 [4.3.0]: https://github.com/nanithefkuc/fgf/compare/v4.2.1...v4.3.0
 [4.2.1]: https://github.com/nanithefkuc/fgf/compare/v4.2.0...v4.2.1

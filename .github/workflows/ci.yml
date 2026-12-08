@@ -42,14 +42,14 @@ jobs:
         run: |
           for tier in v4x v3_gfni_crypto v3 v2 scalar; do
             echo "── SIMD_BACKEND=${tier}"
-            SIMD_BACKEND="${tier}" just example backend_report --all-features
+            SIMD_BACKEND="${tier}" cargo run --example backend_report --all-features
           done
       - uses: actions/download-artifact@v4
         with:
           name: kernel-registry
           path: target/kernel-registry
       - name: fail closed, then tier differentials audited per entry
-        run: just isa-accept v3 target/kernel-registry/registry.json
+        run: just validate isa v3 target/kernel-registry/registry.json
 
   # Derive the kernel-entry registry from the pinned nightly's all-features
   # x86_64 rustdoc documents and run its static checks: unmapped, generic, or
@@ -67,21 +67,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup toolchain install nightly-2026-09-30 --profile minimal
       - uses: extractions/setup-just@v2
-      - run: just kernel-registry-check
+      - run: just validate registry
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-registry
           path: target/kernel-registry/registry.json
           if-no-files-found: error
 
-  # Coverage merges tiers and portable features. `COV_IGNORE` in crate.just is
-  # one shared scope: the local `just cover` and this `cover-merge` gate the
-  # same 95% of lines, so local and hosted results stay comparable. It lists
-  # the GFNI and AVX-512 files, whose `#[archmage::arcane]` kernel bodies are
-  # largely unmapped by llvm-cov, and the two binary-field dispatch modules,
-  # whose generic field-type by tier arms cannot all execute on one host and
-  # distort line totals (see the crate's AGENTS.md). Every other kernel file
-  # gates the 95%.
+  # Coverage merges tiers and portable features. Gate scope (scripts/common.sh):
+  # only the two binary-field dispatch modules are excluded -- llvm-cov scores
+  # generic functions by their best single instantiation, so kernel/gf8.rs and
+  # kernel/tower.rs read 1596/1958 (81.51%) even with every tier executing
+  # under SDE, pending an audit of the unfiltered merged lcov. The GFNI and
+  # AVX-512 kernel files are GATED, superseding the ISA-list part of PR #160:
+  # on 4.x they map only wrapper scaffolding (374 lines) because
+  # archmage-macros <=0.9.31 dropped #[archmage::arcane]/#[archmage::rite]
+  # body spans (fixed upstream in 0.9.32); the real kernel lines arrive with
+  # archmage >=0.9.32 on v5, and the same defect thins the non-listed AVX2/
+  # SSSE3/SSE4.2 kernel files here.
   #
   # Hosted runner CPUs differ, and `SIMD_BACKEND` only downgrades, so the
   # GFNI and AVX-512 tiers (`COV_EMULATED_TIERS`) run under Intel SDE with
@@ -91,7 +94,9 @@ jobs:
   # `cover-merge` refuses shards whose recorded build inputs differ.
   # `coverage` checks every shard succeeded, merges the profiles, prints the
   # informational GFNI, AVX-512, and dispatch group figures, and applies the
-  # 95% gate once to the shared scope.
+  # 95% gate once to the full-ISA scope. Local hosts below v4x that execute
+  # GFNI opt into the gfni-native scope via FGF_COVERAGE_SCOPE; the probe
+  # requires an exact native-tier match and fails closed otherwise.
   coverage-shard:
     name: coverage shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
@@ -129,8 +134,8 @@ jobs:
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$GITHUB_WORKSPACE/.github/scripts/sde-runner.sh" >> "$GITHUB_ENV"
       - name: emulated tier executes
         if: matrix.shard != 'native'
-        run: SIMD_BACKEND=${{ matrix.shard }} just example backend_report --all-features -- ${{ matrix.shard }}
-      - run: just cover-shard ${{ matrix.shard }}
+        run: SIMD_BACKEND=${{ matrix.shard }} cargo run --example backend_report --all-features -- ${{ matrix.shard }}
+      - run: just _cover-shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-${{ matrix.shard }}
@@ -161,12 +166,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: coverage-*
-      - run: just cover-merge
+      - run: just _cover-merge
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-lcov
           path: coverage.lcov
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lcov-unfiltered
+          path: lcov-unfiltered.lcov
 
   cross:
     name: cross-check aarch64 + wasm32
@@ -178,7 +188,7 @@ jobs:
           targets: aarch64-unknown-linux-gnu,wasm32-unknown-unknown
       - uses: extractions/setup-just@v2
       # Every feature combination retains portable scalar compilation here.
-      - run: just cross-check
+      - run: just validate cross
       # Default-feature link builds per target, mirroring the release matrix.
       - run: cargo build --target aarch64-unknown-linux-gnu
       - run: cargo build --target wasm32-unknown-unknown
@@ -201,7 +211,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.93.0
       - uses: extractions/setup-just@v2
       - run: rustup toolchain install 1.93 --profile minimal
-      - run: just msrv-accept
+      - run: just validate msrv
 
   # The internals exposure closure: SIMD-less compilation and every SIMD
   # feature set compile the facade and the internals consumers together.
@@ -212,7 +222,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v2
-      - run: just features-internals
+      - run: just validate features-internals
 
   # The gather regression executes as i686 release code with wrapping arithmetic
   # under both feature ends. Default-feature i686 uses the portable backend;
@@ -227,7 +237,7 @@ jobs:
           targets: i686-unknown-linux-gnu
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - uses: extractions/setup-just@v2
-      - run: just test-gather-validation-32
+      - run: just validate gather32
 
   # All educational examples under the default features and under alloc-only
   # (no std), then the library-noalloc examples with no features at all.
@@ -238,7 +248,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v2
-      - run: just examples
+      - run: just validate examples
 
   # Every standalone comparison package type-checks against the working
   # copy. The native toolchains the build scripts require: Go and Intel
@@ -254,7 +264,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y pkg-config libisal-dev golang-go gcc g++
       - uses: extractions/setup-just@v2
-      - run: just comparisons-check
+      - run: just validate comparisons
 
   # Portable benchmark fixtures plus a compiler-derived API inventory.
   # Native GF16 execution belongs to benchmark-check-native on capable hosts.
@@ -267,12 +277,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config git
       - run: rustup toolchain install nightly-2026-09-30 --profile minimal
       - uses: extractions/setup-just@v2
-      - run: just benchmark-check
+      - run: just validate benchmarks
 
   # The committed stable API inventory: twelve feature/target cells, the
   # cross-target equality check, and the one-path report. Read-only; an
   # authorized API change commits the regenerated inventory with the source.
-  # Tool versions match API_PUBLIC_API and API_SEMVER_CHECKS in crate.just.
+  # Tool versions match API_PUBLIC_API and API_SEMVER_CHECKS in scripts/common.sh.
   api:
     name: api inventory
     runs-on: ubuntu-latest
@@ -284,7 +294,7 @@ jobs:
         with:
           tool: cargo-public-api@0.52.0,cargo-semver-checks@0.51.0
       - uses: extractions/setup-just@v2
-      - run: just api
+      - run: just validate api
 
   lint:
     name: fmt + clippy + docs
@@ -327,7 +337,7 @@ jobs:
       # owned-unsafe residue. MIRIFLAGS is fixed for this recipe.
       # Non-temporal stores are gated out of Miri in `tests/internals.rs`
       # and stay proof-review-only.
-      - run: just unsafe-check-gfni
+      - run: just validate miri
         env:
           MIRIFLAGS: -Zmiri-disable-isolation
 
@@ -342,5 +352,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: extractions/setup-just@v2
       - run: rustup toolchain install 1.93 --profile minimal
-      - run: just package-check
-      - run: just publish-dry
+      - run: just validate package
+      - run: just validate publish-dry
