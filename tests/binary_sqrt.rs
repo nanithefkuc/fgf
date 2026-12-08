@@ -4,8 +4,8 @@
 //! Squaring is a field automorphism in characteristic two, so every element
 //! has exactly one square root. The suite pins that contract through the
 //! sealed [`BinaryField::sqrt`] method and the inherent `const` surface, and
-//! covers the exhaustive small rows, the wide flat degrees, the shipped
-//! tower formulas, and the generic extension fallback.
+//! covers the exhaustive small rows, the wide flat degrees, the shipped tower
+//! formulas, and the generic extension fallback.
 
 use fgf::binary::{
     AES, BinaryField, Cantor, FanPaar2, FanPaar4, FanPaar8, FanPaar16, FanPaar32, FanPaar64,
@@ -50,9 +50,8 @@ type Gf16Rijndael = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 type Gf32Rijndael = FiniteField<2, 32, Extension<Rijndael32, 2>>;
 type Gf64Rijndael = FiniteField<2, 64, Extension<Rijndael64, 2>>;
 
-/// `t^2 + t + 0x2C` over the AES byte field: a user-defined binary row with
-/// no pinned specialized body, so it exercises the generic Frobenius
-/// fallback.
+/// `t^2 + t + 0x2C` over the AES byte field: a user-defined binary row with no
+/// pinned specialized body, so it exercises the generic Frobenius fallback.
 #[derive(Clone, Copy)]
 struct CustomSqrt16;
 
@@ -79,9 +78,22 @@ impl ExtensionSpec<3> for CustomCubic3 {
 
 type Gf3Cubic = FiniteField<2, 3, Extension<CustomCubic3, 3>>;
 
+/// Deterministic linear-congruential samples.
+fn lcg(seed: u64, count: usize) -> Vec<u64> {
+    let mut state = seed;
+    (0..count)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            state ^ (state >> 29)
+        })
+        .collect()
+}
+
 /// The sealed trait contract for one element: the root squares back to the
-/// input, the input's square roots back to the input, and zero and one are
-/// their own roots.
+/// input, the input's square roots back to the input, and `sqrt` is
+/// deterministic.
 fn check_trait_sqrt<F: BinaryField>(x: Elem<F>) {
     let root = F::sqrt(x);
     assert_eq!(<Elem<F> as FieldElem>::square(root), x, "sqrt(x)^2 == x");
@@ -110,28 +122,30 @@ fn generic_sqrt<F: BinaryField>(value: Elem<F>) -> Elem<F> {
     F::sqrt(value)
 }
 
-/// Exhaustively compares the inherent and trait square roots over one row
-/// whose element count is small.
+/// Inherent and trait roots agree and square back to the input, for one row.
+macro_rules! check_element {
+    ($field:ty, $x:expr) => {{
+        let x = $x;
+        let root = Elem::<$field>::sqrt(x);
+        assert_eq!(root.square(), x, "{}", stringify!($field));
+        assert_eq!(x.square().sqrt(), x, "{}", stringify!($field));
+        assert_eq!(
+            <$field as BinaryField>::sqrt(x),
+            root,
+            "{}",
+            stringify!($field)
+        );
+        check_trait_sqrt::<$field>(x);
+    }};
+}
+
+/// Exhaustively compares the inherent and trait roots over a small row.
 macro_rules! check_exhaustive {
     ($field:ty, $count:expr) => {{
         for index in 0u128..($count as u128) {
             let x = <Elem<$field> as FieldElem>::from_index(index)
                 .expect("index below the field order");
-            let root = Elem::<$field>::sqrt(x);
-            assert_eq!(root.square(), x, "{}: sqrt(x)^2 == x", stringify!($field));
-            assert_eq!(
-                x.square().sqrt(),
-                x,
-                "{}: sqrt(x^2) == x",
-                stringify!($field)
-            );
-            assert_eq!(
-                <$field as BinaryField>::sqrt(x),
-                root,
-                "{}: trait agrees with the inherent method",
-                stringify!($field)
-            );
-            check_trait_sqrt::<$field>(x);
+            check_element!($field, x);
         }
         check_identities::<$field>();
         assert_eq!(Elem::<$field>::ZERO.sqrt(), Elem::<$field>::ZERO);
@@ -158,53 +172,20 @@ macro_rules! check_samples {
         let one: <$field as Field>::Raw = 1;
         let high_bit = (mask >> 1) + one;
         for &word in &[0, one, high_bit, mask] {
-            let x = Elem::<$field>::from_raw(word);
-            let root = Elem::<$field>::sqrt(x);
-            assert_eq!(root.square(), x, "{}: boundary root", stringify!($field));
-            assert_eq!(
-                x.square().sqrt(),
-                x,
-                "{}: boundary square root",
-                stringify!($field)
-            );
-            assert_eq!(
-                <$field as BinaryField>::sqrt(x),
-                root,
-                "{}: boundary trait agreement",
-                stringify!($field)
-            );
-            check_trait_sqrt::<$field>(x);
+            check_element!($field, Elem::<$field>::from_raw(word));
         }
-        let mut state = 0x0123_4567_89ab_cdefu64;
-        for _ in 0..64 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            let index = u128::from(state ^ (state >> 29)) % <$field as Field>::ORDER;
+        for seed in lcg(0x0123_4567_89ab_cdef, 64) {
+            let index = u128::from(seed) % <$field as Field>::ORDER;
             let x = <Elem<$field> as FieldElem>::from_index(index)
                 .expect("index below the field order");
-            let root = Elem::<$field>::sqrt(x);
-            assert_eq!(root.square(), x, "{}: sampled root", stringify!($field));
-            assert_eq!(
-                x.square().sqrt(),
-                x,
-                "{}: sampled square root",
-                stringify!($field)
-            );
-            assert_eq!(
-                <$field as BinaryField>::sqrt(x),
-                root,
-                "{}: sampled trait agreement",
-                stringify!($field)
-            );
-            check_trait_sqrt::<$field>(x);
+            check_element!($field, x);
         }
         check_identities::<$field>();
     }};
 }
 
 #[test]
-fn exhaustive_small_flat_rows_have_unique_roots() {
+fn exhaustive_small_rows_have_unique_roots() {
     check_exhaustive!(Gf1, 2);
     check_exhaustive!(Gf2Poly, 4);
     check_exhaustive!(Gf3, 8);
@@ -221,17 +202,13 @@ fn exhaustive_small_flat_rows_have_unique_roots() {
     check_exhaustive!(Gf8Dm, 256);
     check_exhaustive!(Gf8Normal, 256);
     check_exhaustive!(Gf8Cantor, 256);
-}
-
-#[test]
-fn exhaustive_small_fan_paar_levels_have_unique_roots() {
     check_exhaustive!(Gf2FanPaar, 4);
     check_exhaustive!(Gf4FanPaar, 16);
     check_exhaustive!(Gf8FanPaar, 256);
 }
 
 #[test]
-fn wide_flat_rows_have_unique_roots() {
+fn wide_rows_have_unique_roots() {
     check_samples!(Gf9, 0x1FFu16);
     check_samples!(Gf12, 0xFFFu16);
     check_samples!(Gf16Flat, u16::MAX);
@@ -240,10 +217,6 @@ fn wide_flat_rows_have_unique_roots() {
     check_samples!(Gf48, 0x0000_FFFF_FFFF_FFFFu64);
     check_samples!(Gf63, 0x7FFF_FFFF_FFFF_FFFFu64);
     check_samples!(Gf64Flat, u64::MAX);
-}
-
-#[test]
-fn shipped_towers_have_unique_roots() {
     check_samples!(Gf16Rijndael, u16::MAX);
     check_samples!(Gf32Rijndael, u32::MAX);
     check_samples!(Gf64Rijndael, u64::MAX);
@@ -256,16 +229,11 @@ fn shipped_towers_have_unique_roots() {
 fn user_defined_binary_extensions_invert_the_frobenius() {
     // The cubic row has eight elements; the fallback squares twice.
     check_trait_exhaustive!(Gf3Cubic, 8);
-
     // The quadratic row has 65,536 elements; the fallback squares fifteen
     // times, so sample it deterministically.
     check_identities::<Gf16Custom>();
-    let mut state = 0x0F1E_2D3C_4B5A_6978u64;
-    for _ in 0..256 {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        let index = u128::from(state ^ (state >> 29)) % <Gf16Custom as Field>::ORDER;
+    for seed in lcg(0x0F1E_2D3C_4B5A_6978, 256) {
+        let index = u128::from(seed) % <Gf16Custom as Field>::ORDER;
         let x = <Elem<Gf16Custom> as FieldElem>::from_index(index)
             .expect("index below the field order");
         check_trait_sqrt::<Gf16Custom>(x);
@@ -275,22 +243,18 @@ fn user_defined_binary_extensions_invert_the_frobenius() {
     assert_eq!(<Elem<Gf16Custom> as FieldElem>::square(root), one);
 }
 
+/// Every shipped and custom row's generator has a root through both surfaces.
 #[test]
 fn generators_have_square_roots() {
     macro_rules! check {
         ($field:ty) => {{
             let generator = Elem::<$field>::GENERATOR;
             let root = Elem::<$field>::sqrt(generator);
-            assert_eq!(
-                root.square(),
-                generator,
-                "{}: generator root",
-                stringify!($field)
-            );
+            assert_eq!(root.square(), generator, "{}", stringify!($field));
             assert_eq!(
                 <$field as BinaryField>::sqrt(generator),
                 root,
-                "{}: generator trait agreement",
+                "{}",
                 stringify!($field)
             );
         }};
@@ -333,39 +297,25 @@ fn generic_binary_sqrt_agrees_with_the_trait() {
 }
 
 /// The inherent `sqrt` is callable in `const` context for the flat rows at
-/// degrees one, eight, twelve, and sixty-four.
+/// degrees one, eight, twelve, and sixty-four, and for the shipped towers.
 const _: () = {
     let x = Elem::<Gf1>::from_raw(1);
-    assert!(x.sqrt().to_raw() == 1);
-    assert!(x.sqrt().square().to_raw() == 1);
-
+    assert!(x.sqrt().to_raw() == 1 && x.sqrt().square().to_raw() == 1);
     let x = Elem::<Gf8Aes>::from_raw(0x53);
-    assert!(x.sqrt().square().to_raw() == 0x53);
-    assert!(x.square().sqrt().to_raw() == 0x53);
-
+    assert!(x.sqrt().square().to_raw() == 0x53 && x.square().sqrt().to_raw() == 0x53);
     let x = Elem::<Gf12>::from_raw(0xABC);
-    assert!(x.sqrt().square().to_raw() == 0xABC);
-    assert!(x.square().sqrt().to_raw() == 0xABC);
-
+    assert!(x.sqrt().square().to_raw() == 0xABC && x.square().sqrt().to_raw() == 0xABC);
     let x = Elem::<Gf64Flat>::from_raw(0x0123_4567_89ab_cdef);
-    assert!(x.sqrt().square().to_raw() == 0x0123_4567_89ab_cdef);
-    assert!(x.square().sqrt().to_raw() == 0x0123_4567_89ab_cdef);
-};
-
-/// The inherent `sqrt` is callable in `const` context for the shipped
-/// towers.
-const _: () = {
+    assert!(
+        x.sqrt().square().to_raw() == 0x0123_4567_89ab_cdef
+            && x.square().sqrt().to_raw() == 0x0123_4567_89ab_cdef
+    );
     let x = Elem::<Gf8FanPaar>::from_raw(0xAB);
-    assert!(x.sqrt().square().to_raw() == 0xAB);
-    assert!(x.square().sqrt().to_raw() == 0xAB);
-
+    assert!(x.sqrt().square().to_raw() == 0xAB && x.square().sqrt().to_raw() == 0xAB);
     let x = Elem::<Gf64FanPaar>::from_raw(0x0123_4567_89ab_cdef);
     assert!(x.sqrt().square().to_raw() == 0x0123_4567_89ab_cdef);
-
     let x = Elem::<Gf16Rijndael>::from_raw(0x1234);
-    assert!(x.sqrt().square().to_raw() == 0x1234);
-    assert!(x.square().sqrt().to_raw() == 0x1234);
-
+    assert!(x.sqrt().square().to_raw() == 0x1234 && x.square().sqrt().to_raw() == 0x1234);
     let x = Elem::<Gf64Rijndael>::from_raw(0x0123_4567_89ab_cdef);
     assert!(x.sqrt().square().to_raw() == 0x0123_4567_89ab_cdef);
 };

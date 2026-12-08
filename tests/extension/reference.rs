@@ -19,10 +19,6 @@ use fgf::maps::Embedding;
 use fgf::prime::{Goldilocks, Mersenne31, PrimeIdentity};
 use fgf::{Elem, Field, FieldElem, FiniteField};
 
-// ---------------------------------------------------------------------------
-// Rows under test
-// ---------------------------------------------------------------------------
-
 /// Declares one extension spec and its row alias. The relation is monic,
 /// with the constant coefficient first in base coordinates or words.
 macro_rules! spec {
@@ -163,10 +159,6 @@ spec!(
 
 type Gf16Tower = FiniteField<2, 16, Extension<fgf::binary::Rijndael16, 2>>;
 type FanPaar16Tower = FiniteField<2, 16, Extension<fgf::binary::FanPaar16, 2>>;
-
-// ---------------------------------------------------------------------------
-// The independent reference
-// ---------------------------------------------------------------------------
 
 /// One reference field: a prime field, or an extension by a monic
 /// relation whose non-leading coefficients are flattened base coordinates,
@@ -323,10 +315,6 @@ impl Reference {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Flattened coordinates of the rows under test
-// ---------------------------------------------------------------------------
-
 /// The flattened prime coordinates of one row, in component order through
 /// the base: the format the reference computes in.
 trait Coordinates {
@@ -434,10 +422,6 @@ impl Coordinates for Elem<Normal4> {
             .expect("the reference stays below the order")
     }
 }
-
-// ---------------------------------------------------------------------------
-// Exhaustive sweeps
-// ---------------------------------------------------------------------------
 
 /// Every element of a swept row, in flattened coordinate order.
 fn every_element<F: Field>() -> Vec<Elem<F>>
@@ -558,88 +542,45 @@ where
     relation_at_indeterminate::<F, D>(reference, name);
 }
 
-/// Runs one exhaustive sweep test over `$row`.
-macro_rules! sweep_test {
-    ($name:ident, $row:ty, $degree:literal, $reference:expr) => {
-        #[test]
-        fn $name() {
-            sweep::<$row, $degree>(&$reference);
-        }
-    };
+/// Exhaustive reference sweeps over the odd-characteristic rows: the
+/// binomial and full-relation GF(49) quadratics, the odd cubic GF(125)
+/// and quartic GF(625), and the odd depth-two GF(81) tower.
+#[test]
+fn odd_rows_match_the_reference_exhaustively() {
+    sweep::<Gf49, 2>(&ext(prime(7), 2, &[&[4], &[0]]));
+    sweep::<Gf49Full, 2>(&ext(prime(7), 2, &[&[3], &[1]]));
+    sweep::<Gf125, 3>(&ext(prime(5), 3, &[&[1], &[1], &[0]]));
+    sweep::<Gf343, 3>(&ext(prime(7), 3, &[&[5], &[0], &[0]]));
+    sweep::<Gf625, 4>(&ext(prime(5), 4, &[&[3], &[1], &[1], &[1]]));
+    // `1 + a` in GF(9) has flattened coordinates `[1, 1]`, so its negation
+    // is `[2, 2]`.
+    sweep::<Gf81Row, 2>(&ext(
+        ext(prime(3), 2, &[&[1], &[0]]),
+        2,
+        &[&[2, 2], &[0, 0]],
+    ));
 }
 
-sweep_test!(
-    gf49_matches_the_reference_exhaustively,
-    Gf49,
-    2,
-    ext(prime(7), 2, &[&[4], &[0]])
-);
-sweep_test!(
-    gf4_over_residues_matches_the_reference_exhaustively,
-    Gf4Row,
-    2,
-    ext(prime(2), 2, &[&[1], &[1]])
-);
-sweep_test!(
-    gf8_matches_the_reference_exhaustively,
-    Gf8Row,
-    3,
-    ext(prime(2), 3, &[&[1], &[1], &[0]])
-);
-// `alpha`, the GF(8) indeterminate, has flattened coordinates `[0, 1, 0]`.
-sweep_test!(
-    gf64_depth_two_tower_matches_the_reference_exhaustively,
-    Gf64Row,
-    2,
-    ext(
+/// Exhaustive reference sweeps over the binary rows: the GF(4) row over
+/// residues, the GF(8) cubic, the depth-two GF(64) tower, and component
+/// storage over the flat GF(4).
+#[test]
+fn binary_rows_match_the_reference_exhaustively() {
+    sweep::<Gf4Row, 2>(&ext(prime(2), 2, &[&[1], &[1]]));
+    sweep::<Gf8Row, 3>(&ext(prime(2), 3, &[&[1], &[1], &[0]]));
+    // `alpha`, the GF(8) indeterminate, has flattened coordinates
+    // `[0, 1, 0]`; `omega`, the flat GF(4) indeterminate, `[0, 1]`.
+    sweep::<Gf64Row, 2>(&ext(
         ext(prime(2), 3, &[&[1], &[1], &[0]]),
         2,
-        &[&[1, 0, 0], &[0, 1, 0]]
-    )
-);
-// `omega`, the flat GF(4) indeterminate, has coordinates `[0, 1]`.
-sweep_test!(
-    binary_components_row_matches_the_reference_exhaustively,
-    BinaryComponents,
-    2,
-    ext(ext(prime(2), 2, &[&[1], &[1]]), 2, &[&[0, 1], &[1, 0]])
-);
-sweep_test!(
-    gf49_full_relation_matches_the_reference_exhaustively,
-    Gf49Full,
-    2,
-    ext(prime(7), 2, &[&[3], &[1]])
-);
-sweep_test!(
-    gf125_matches_the_reference_exhaustively,
-    Gf125,
-    3,
-    ext(prime(5), 3, &[&[1], &[1], &[0]])
-);
-sweep_test!(
-    gf343_matches_the_reference_exhaustively,
-    Gf343,
-    3,
-    ext(prime(7), 3, &[&[5], &[0], &[0]])
-);
-sweep_test!(
-    gf625_quartic_matches_the_reference_exhaustively,
-    Gf625,
-    4,
-    ext(prime(5), 4, &[&[3], &[1], &[1], &[1]])
-);
-// `1 + a` in GF(9) has flattened coordinates `[1, 1]`, so its negation is
-// `[2, 2]`.
-sweep_test!(
-    gf81_odd_depth_two_tower_matches_the_reference_exhaustively,
-    Gf81Row,
-    2,
-    ext(ext(prime(3), 2, &[&[1], &[0]]), 2, &[&[2, 2], &[0, 0]])
-);
-
-// ---------------------------------------------------------------------------
-// Full-width prime samples
-// ---------------------------------------------------------------------------
+        &[&[1, 0, 0], &[0, 1, 0]],
+    ));
+    sweep::<BinaryComponents, 2>(&ext(
+        ext(prime(2), 2, &[&[1], &[1]]),
+        2,
+        &[&[0, 1], &[1, 0]],
+    ));
+}
 
 /// One sampled element's flattened coordinates: coordinate `i` derives
 /// from `raw` with the salted multiplier, reduced modulo the
@@ -691,32 +632,6 @@ where
     }
     relation_at_indeterminate::<F, D>(reference, name);
 }
-
-#[test]
-fn goldilocks_square_matches_the_reference_on_samples() {
-    let p = 0xFFFF_FFFF_0000_0001;
-    sample::<GoldilocksSquare, 2>(&ext(prime(p), 2, &[&[p - 7], &[0]]), 0x0B00);
-}
-
-#[test]
-fn wide_prime_square_matches_the_reference_on_samples() {
-    let p = 0xFFFF_FFFF_FFFF_FFC5;
-    sample::<WidePrimeSquare, 2>(&ext(prime(p), 2, &[&[p - 2], &[0]]), 0x0D00);
-}
-
-#[test]
-fn mersenne_custom_tower_matches_the_reference_on_samples() {
-    let base = ext(prime(0x7FFF_FFFF), 2, &[&[1], &[0]]);
-    sample::<CustomComplex, 2>(&base, 0x1100);
-    sample::<OverCustom, 2>(
-        &ext(base, 2, &[&[0x7FFF_FFFD, 0x7FFF_FFFE], &[0, 0]]),
-        0x1300,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Degree-2 routing against the pow-based reference
-// ---------------------------------------------------------------------------
 
 /// The explicit pow-based reference of one base-into-row embedding: the
 /// scalar oracle the routing must match. The Frobenius is `x^|Base|`.
@@ -898,17 +813,26 @@ where
 }
 
 #[test]
-fn goldilocks_square_routing_matches_the_pow_reference_on_samples() {
-    sample_pair::<GoldilocksSquare>(0x0B00, Goldilocks::ORDER as u64);
+fn wide_prime_squares_match_the_reference_on_samples() {
+    let p = 0xFFFF_FFFF_0000_0001;
+    let reference = ext(prime(p), 2, &[&[p - 7], &[0]]);
+    sample::<GoldilocksSquare, 2>(&reference, 0x0B00);
+    sample_pair::<GoldilocksSquare>(0x0B00, p);
+
+    let p = 0xFFFF_FFFF_FFFF_FFC5;
+    let reference = ext(prime(p), 2, &[&[p - 2], &[0]]);
+    sample::<WidePrimeSquare, 2>(&reference, 0x0D00);
+    sample_pair::<WidePrimeSquare>(0x0D00, p);
 }
 
 #[test]
-fn wide_prime_square_routing_matches_the_pow_reference_on_samples() {
-    sample_pair::<WidePrimeSquare>(0x0D00, 0xFFFF_FFFF_FFFF_FFC5);
-}
-
-#[test]
-fn mersenne_custom_quadratic_routing_matches_the_pow_reference_on_samples() {
+fn mersenne_custom_tower_matches_the_reference_on_samples() {
+    let base = || ext(prime(0x7FFF_FFFF), 2, &[&[1], &[0]]);
+    sample::<CustomComplex, 2>(&base(), 0x1100);
+    sample::<OverCustom, 2>(
+        &ext(base(), 2, &[&[0x7FFF_FFFD, 0x7FFF_FFFE], &[0, 0]]),
+        0x1300,
+    );
     sample_pair::<CustomComplex>(0x1100, Mersenne31::ORDER as u64);
 }
 

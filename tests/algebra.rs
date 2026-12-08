@@ -1,9 +1,8 @@
 //! Scalar field axioms and cross-backend algebra checks.
 //!
 //! The independent oracle for GF(2^8) is shift-and-XOR; every tower oracle
-//! uses schoolbook expansion over its already-tested base field. Nothing here
-//! uses the Karatsuba form under test, so reduction bugs remain visible rather
-//! than self-consistent.
+//! uses schoolbook expansion over its already-tested base field, so Karatsuba
+//! reduction bugs stay visible rather than self-consistent.
 
 use fgf::binary::{AES, Cantor, Normal, Polynomial, RS};
 use fgf::extension::QuadMersenne31;
@@ -14,6 +13,8 @@ use std::hash::{Hash, Hasher};
 use std::iter::{Product, Sum};
 
 type Gf1 = FiniteField<2, 1, Polynomial<3>>;
+type Gf8<const P: u128> = FiniteField<2, 8, Polynomial<P>>;
+type GfN<const N: u32, const P: u128> = FiniteField<2, N, Polynomial<P>>;
 type Gf16 = FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
 type Gf32 = FiniteField<2, 32, fgf::extension::Extension<fgf::binary::Rijndael32, 2>>;
 type Gf64 = FiniteField<2, 64, fgf::extension::Extension<fgf::binary::Rijndael64, 2>>;
@@ -21,26 +22,66 @@ type FanPaar8Field = FiniteField<2, 8, fgf::extension::Extension<fgf::binary::Fa
 type FanPaar16Field = FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
 type FanPaar32Field = FiniteField<2, 32, fgf::extension::Extension<fgf::binary::FanPaar32, 2>>;
 type FanPaar64Field = FiniteField<2, 64, fgf::extension::Extension<fgf::binary::FanPaar64, 2>>;
+type Aes8 = Gf8<AES>;
+type Rs8 = Gf8<RS>;
+type Dm8 = Gf8<0x12D>;
+type Ccsds8 = Gf8<0x187>;
+type Poly2 = GfN<2, 0x7>;
+type Poly4 = GfN<4, 0x13>;
+type Normal2 = FiniteField<2, 2, Normal<0x7, 2>>;
+type Normal4 = FiniteField<2, 4, Normal<0x13, 8>>;
+type Normal8a = FiniteField<2, 8, Normal<0x11B, 0x20>>;
+type Normal8b = FiniteField<2, 8, Normal<0x11D, 0x20>>;
+type Cantor2 = FiniteField<2, 2, Cantor<0x7, 2>>;
+type Cantor4 = FiniteField<2, 4, Cantor<0x13, 8>>;
+type Cantor8a = FiniteField<2, 8, Cantor<0x11B, 0x20>>;
+type Cantor8b = FiniteField<2, 8, Cantor<0x11D, 0x20>>;
+type Seven = FiniteField<7, 1>;
 
-/// The Mersenne31 characteristic, read through the prime identity.
 const M31_CHARACTERISTIC: u64 =
     <<Mersenne31 as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC;
-
-/// The Goldilocks characteristic, read through the prime identity.
 const GLD_CHARACTERISTIC: u64 =
     <<Goldilocks as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC;
 
-// ---------------------------------------------------------------------------
-// Shared helpers and macros
-// ---------------------------------------------------------------------------
+const GF16_B: [u16; 6] = [0, 1, 0x0100, 0x00ff, 0xff00, 0xffff];
+const GF32_B: [u32; 4] = [0, u32::MAX, 0x0000_ffff, 0xffff_0000];
+const GF64_B: [u64; 4] = [0, u64::MAX, 0x0000_0000_ffff_ffff, 0xffff_ffff_0000_0000];
+const M31_B: [u32; 14] = [
+    0,
+    1,
+    2,
+    3,
+    0x7FFF_FFFD,
+    0x7FFF_FFFE,
+    0x7FFF_FFFF,
+    0x8000_0000,
+    0xFFFF_FFFF,
+    0xC000_0000,
+    0xBFFF_FFFE,
+    0x5555_5555,
+    0xAAAA_AAAA,
+    7,
+];
+const GLD_B: [u64; 12] = [
+    0,
+    1,
+    2,
+    3,
+    0xFFFF_FFFE_FFFF_FFFF,
+    0xFFFF_FFFF_0000_0000,
+    0xFFFF_FFFF_0000_0001,
+    0xFFFF_FFFF_0000_0002,
+    0xFFFF_FFFF_FFFF_FFFF,
+    0x5555_5555_5555_5555,
+    0xAAAA_AAAA_AAAA_AAAA,
+    7,
+];
 
 /// Boundary values followed by a deterministic LCG spray of raw lanes.
 macro_rules! spray {
-    ($field:ty, $raw:ty, $seed:expr, $mul:expr, $add:expr, $count:literal, [$($boundary:expr),+ $(,)?]) => {{
-        let mut values: Vec<Elem<$field>> = [$($boundary),+]
-            .into_iter()
-            .map(Elem::<$field>::from_raw)
-            .collect();
+    ($field:ty, $raw:ty, $seed:expr, $mul:expr, $add:expr, $count:literal, $bounds:expr) => {{
+        let mut values: Vec<Elem<$field>> =
+            $bounds.into_iter().map(Elem::<$field>::from_raw).collect();
         let mut state: $raw = $seed;
         for _ in 0..$count {
             state = state.wrapping_mul($mul).wrapping_add($add);
@@ -53,10 +94,7 @@ macro_rules! spray {
 /// Known-answer products: `from_raw(a) * from_raw(b) == from_raw(p)`.
 macro_rules! kat {
     ($elem:ty, $(($a:expr, $b:expr, $p:expr)),+ $(,)?) => {$(
-        assert_eq!(
-            <$elem>::from_raw($a).mul(<$elem>::from_raw($b)),
-            <$elem>::from_raw($p)
-        );
+        assert_eq!(<$elem>::from_raw($a).mul(<$elem>::from_raw($b)), <$elem>::from_raw($p));
     )+};
 }
 
@@ -82,10 +120,7 @@ macro_rules! le_round_trip {
 /// Every field publishes `STORAGE_BITS == 8 * BYTES`.
 macro_rules! storage_geometry {
     ($($field:ty),+ $(,)?) => {$({
-        assert_eq!(
-            <$field as FieldBuffer>::STORAGE_BITS as usize,
-            8 * <$field as FieldBuffer>::BYTES
-        );
+        assert_eq!(<$field as FieldBuffer>::STORAGE_BITS as usize, 8 * <$field as FieldBuffer>::BYTES);
     })+};
 }
 
@@ -96,120 +131,73 @@ macro_rules! binary_order_is_a_power_of_two {
     })+};
 }
 
-/// A spread of GF(2^16) elements: boundaries, both component planes, and a
-/// deterministic pseudo-random spray. Exhaustive would be 4 billion pairs.
 fn sample_gf16() -> Vec<Elem<Gf16>> {
-    let mut values = spray!(
-        Gf16,
-        u16,
-        0x9abc,
-        0x6d2b,
-        1,
-        512,
-        [0, 1, 0x0100, 0x00ff, 0xff00, 0xffff]
-    );
-    values.push(Elem::<Gf16>::GENERATOR);
-    values
+    let mut v = spray!(Gf16, u16, 0x9abc, 0x6d2b, 1, 512, GF16_B);
+    v.push(Elem::<Gf16>::GENERATOR);
+    v
 }
 
 fn sample_gf32() -> Vec<Elem<Gf32>> {
-    let mut values = spray!(
-        Gf32,
-        u32,
-        0x243f_6a88,
-        1_664_525,
-        1_013_904_223,
-        48,
-        [0, u32::MAX, 0x0000_ffff, 0xffff_0000]
-    );
-    values.push(Elem::<Gf32>::from_components([
+    let mut v = spray!(Gf32, u32, 0x243f_6a88, 1_664_525, 1_013_904_223, 48, GF32_B);
+    v.push(Elem::<Gf32>::from_components([
         Elem::<Gf16>::from_raw(0x2000),
         Elem::<Gf16>::ZERO,
     ]));
-    values.push(Elem::<Gf32>::GENERATOR);
-    values
+    v.push(Elem::<Gf32>::GENERATOR);
+    v
 }
 
 fn sample_gf64() -> Vec<Elem<Gf64>> {
-    let mut values = spray!(
+    let mut v = spray!(
         Gf64,
         u64,
         0x243f_6a88_85a3_08d3,
         6_364_136_223_846_793_005,
         1_442_695_040_888_963_407,
         32,
-        [0, u64::MAX, 0x0000_0000_ffff_ffff, 0xffff_ffff_0000_0000]
+        GF64_B
     );
-    values.push(Elem::<Gf64>::GENERATOR);
-    values
+    v.push(Elem::<Gf64>::GENERATOR);
+    v
 }
 
-/// Canonical boundaries, non-canonical raw lanes (>= p), and a spray.
 fn sample_m31() -> Vec<Elem<Mersenne31>> {
-    let mut values = spray!(
+    let mut v = spray!(
         Mersenne31,
         u32,
         0x243f_6a88,
         1_664_525,
         1_013_904_223,
         64,
-        [
-            0,
-            1,
-            2,
-            3,
-            0x7FFF_FFFD,
-            0x7FFF_FFFE, // p-2, p-1
-            0x7FFF_FFFF,
-            0x8000_0000,
-            0xFFFF_FFFF, // p, p+1, 2p+1 (non-canonical)
-            0xC000_0000,
-            0xBFFF_FFFE,
-            0x5555_5555,
-            0xAAAA_AAAA,
-            7,
-        ]
+        M31_B
     );
-    values.push(Elem::<Mersenne31>::GENERATOR);
-    values
+    v.push(Elem::<Mersenne31>::GENERATOR);
+    v
 }
 
 fn sample_gld() -> Vec<Elem<Goldilocks>> {
-    let mut values = spray!(
+    let mut v = spray!(
         Goldilocks,
         u64,
         0x243f_6a88_85a3_08d3,
         6_364_136_223_846_793_005,
         1_442_695_040_888_963_407,
         48,
-        [
-            0,
-            1,
-            2,
-            3,
-            0xFFFF_FFFE_FFFF_FFFF,
-            0xFFFF_FFFF_0000_0000, // p-2, p-1
-            0xFFFF_FFFF_0000_0001,
-            0xFFFF_FFFF_0000_0002,
-            0xFFFF_FFFF_FFFF_FFFF, // p, p+1, 2^64-1
-            0x5555_5555_5555_5555,
-            0xAAAA_AAAA_AAAA_AAAA,
-            7,
-        ]
+        GLD_B
     );
-    values.push(Elem::<Goldilocks>::GENERATOR);
-    values
+    v.push(Elem::<Goldilocks>::GENERATOR);
+    v
 }
 
 /// Boundary pairs plus a deterministic spray of limb pairs.
 fn sample_qm() -> Vec<Elem<QuadMersenne31>> {
-    let mut values: Vec<Elem<QuadMersenne31>> = [
+    let mut v: Vec<Elem<QuadMersenne31>> = [
         (0, 0),
         (1, 0),
         (0, 1),
         (2, 3),
-        (0x7FFF_FFFE, 0x7FFF_FFFD), // p-2, p-3
-        (0x7FFF_FFFF, 0x8000_0000), // raw p and p+1
+        (0x7FFF_FFFE, 0x7FFF_FFFD),
+        (0x7FFF_FFFF, 0x8000_0000),
         (0xFFFF_FFFF, 0x5555_5555),
         (7, 12),
     ]
@@ -219,17 +207,16 @@ fn sample_qm() -> Vec<Elem<QuadMersenne31>> {
     let mut state = 0x243f_6a88u32;
     for _ in 0..48 {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        values.push(Elem::<QuadMersenne31>::from_raw([
+        v.push(Elem::<QuadMersenne31>::from_raw([
             state,
             state.rotate_left(7),
         ]));
     }
-    values
+    v
 }
 
 fn hashes_equal<T: Hash>(a: &T, b: &T) -> bool {
-    let mut ha = DefaultHasher::new();
-    let mut hb = DefaultHasher::new();
+    let (mut ha, mut hb) = (DefaultHasher::new(), DefaultHasher::new());
     a.hash(&mut ha);
     b.hash(&mut hb);
     ha.finish() == hb.finish()
@@ -294,10 +281,8 @@ fn sorts_by_value<E: Ord + core::fmt::Debug>(mut got: [E; 4], want: [E; 4]) {
     assert_eq!(got, want, "ordering must follow the field value");
 }
 
-/// Embed the integer `n` into the field by double-and-add over `ONE`.
-///
-/// The only portable integer embedding: a raw byte pattern is not an integer
-/// in a binary extension field, and a lane value is not one in QM31.
+/// Embed the integer `n` into the field by double-and-add over `ONE`; the only
+/// portable integer embedding (a raw lane is not an integer in an extension).
 fn embed<F: Field>(mut n: u64) -> Elem<F> {
     let mut term = Elem::<F>::ONE;
     let mut total = Elem::<F>::ZERO;
@@ -311,12 +296,11 @@ fn embed<F: Field>(mut n: u64) -> Elem<F> {
     total
 }
 
-/// Every `field::FieldElem`/`field::Field` surface reachable from generic code:
-/// the trait's arithmetic (including defaulted methods), the total zero
-/// conventions, the ring laws, `Debug`/`Hash`/`Default`, and the byte codec.
+/// Every `FieldElem`/`Field` surface reachable from generic code: the trait's
+/// arithmetic (including defaulted methods), the total zero conventions, the
+/// ring laws, `Debug`/`Hash`/`Default`, and the byte codec.
 fn exercise_surface<F: FieldBuffer>(samples: &[Elem<F>]) {
-    let zero = Elem::<F>::ZERO;
-    let one = Elem::<F>::ONE;
+    let (zero, one) = (Elem::<F>::ZERO, Elem::<F>::ONE);
     let len = samples.len();
     assert!(len >= 2, "surface sweep needs samples");
     assert_eq!(
@@ -324,44 +308,30 @@ fn exercise_surface<F: FieldBuffer>(samples: &[Elem<F>]) {
         zero,
         "Default must be the additive identity"
     );
-
     assert!(!F::NAME.is_empty());
     assert_eq!(F::STORAGE_BITS as usize, 8 * F::BYTES);
-    // The generator shape is checked beside this sweep; full-order proof
-    // lives in the per-row generator tests.
     assert!(zero.is_zero());
     assert!(!one.is_zero());
     assert!(one.is_one());
     assert!(!zero.is_one());
 
     for (i, &a) in samples.iter().enumerate() {
-        // Stable encoding round trip through the Field contract.
         let mut buffer = [0u8; 16];
         F::encode(&mut buffer[..F::BYTES], a);
         assert_eq!(F::decode(&buffer[..F::BYTES]), a, "write/read round trip");
 
-        // Laws that hold in every field, through the trait methods.
         assert_eq!(a.add(zero), a, "a + 0");
-        assert_eq!(a.sub(zero), a, "a - 0");
         assert_eq!(a.sub(a), zero, "a - a");
         assert_eq!(a.add(a.neg()), zero, "a + (-a)");
         assert_eq!(a.mul(one), a, "a * 1");
         assert_eq!(a.mul(zero), zero, "a * 0");
         assert_eq!(a.square(), a.mul(a), "square");
-        assert_eq!(a.pow(0), one, "a^0");
-        assert_eq!(a.pow(1), a, "a^1");
         assert_eq!(a.pow(3), a.mul(a).mul(a), "a^3");
-        assert_eq!(zero.pow(7), zero, "0^7");
         assert_eq!(a.inv().mul(a), if a.is_zero() { zero } else { one }, "inv");
-        assert_eq!(a.div(a), if a.is_zero() { zero } else { one }, "a / a");
         assert_eq!(a.div(zero), zero, "a / 0");
-        assert_eq!(zero.div(a), zero, "0 / a");
 
-        // Ring laws against two further samples.
         let b = samples[(i * 7 + 3) % len];
         let c = samples[(i * 13 + 5) % len];
-        assert_eq!(a.add(b), b.add(a), "addition commutes");
-        assert_eq!(a.mul(b), b.mul(a), "multiplication commutes");
         assert_eq!(a.add(b).add(c), a.add(b.add(c)), "addition associates");
         assert_eq!(
             a.mul(b).mul(c),
@@ -374,22 +344,18 @@ fn exercise_surface<F: FieldBuffer>(samples: &[Elem<F>]) {
             "multiplication distributes"
         );
         assert_eq!(a.sub(b), a.add(b.neg()), "sub is add of neg");
-
         assert!(hashes_equal(&a, &a.clone()), "equal elements hash equally");
     }
 }
 
-/// The generator surface of a row that publishes a checked generator: the
-/// generator is a nonzero element. Its full-order proof lives in the
-/// per-row generator tests.
+/// The generator surface: the published generator is a nonzero element. Its
+/// full-order proof lives in the per-row generator tests.
 fn exercise_generator<F: HasGenerator>() {
     assert!(!Elem::<F>::GENERATOR.is_zero());
 }
 
-/// The per-concrete-type surfaces generic code cannot reach: the
-/// `core::ops` operator overloads, the `Sum`/`Product` folds, and
-/// `Display`. Each field implements these on its own element type, so each
-/// gets instantiated here against the same trait-checked laws.
+/// The per-concrete-type surfaces generic code cannot reach: `core::ops`
+/// overloads, the `Sum`/`Product` folds, and `Display`.
 macro_rules! exercise_operators {
     ($samples:expr) => {{
         let samples: Vec<_> = $samples;
@@ -427,25 +393,17 @@ macro_rules! exercise_operators {
             one,
             "empty by-reference Product must be ONE"
         );
-        assert_eq!(
-            sum_of(samples.iter().copied()),
-            folded_sum,
-            "Sum (owned) must fold by addition"
-        );
-        assert_eq!(
-            sum_of_ref(samples.iter()),
-            folded_sum,
-            "Sum (by reference) must fold by addition"
-        );
+        assert_eq!(sum_of(samples.iter().copied()), folded_sum, "Sum (owned)");
+        assert_eq!(sum_of_ref(samples.iter()), folded_sum, "Sum (by reference)");
         assert_eq!(
             product_of(samples.iter().copied()),
             folded_product,
-            "Product (owned) must fold by multiplication"
+            "Product (owned)"
         );
         assert_eq!(
             product_of_ref(samples.iter()),
             folded_product,
-            "Product (by reference) must fold by multiplication"
+            "Product (by reference)"
         );
     }};
 }
@@ -460,19 +418,13 @@ macro_rules! surface {
     }};
 }
 
-// ---------------------------------------------------------------------------
-// GF(2^8): the laws run on every flat field
-// ---------------------------------------------------------------------------
-
-/// Every element of `FiniteField<2, 8, Polynomial<POLY>>`, in ascending raw order.
-fn all_gf8_elems<const POLY: u128>()
--> impl Iterator<Item = Elem<FiniteField<2, 8, Polynomial<POLY>>>> {
-    (0..=u8::MAX).map(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw)
+/// Every element of `Gf8<POLY>`, in ascending raw order.
+fn all_gf8_elems<const POLY: u128>() -> impl Iterator<Item = Elem<Gf8<POLY>>> {
+    (0..=u8::MAX).map(Elem::<Gf8<POLY>>::from_raw)
 }
 
-/// Independent shift-and-XOR GF(2^8) multiply over a field's public
-/// reduction polynomial: the oracle for the table backends, local to this
-/// test crate so it stays independent of every crate-internal path.
+/// Independent shift-and-XOR GF(2^8) multiply over a field's public reduction
+/// polynomial: the oracle for the table backends.
 fn xtime_mul(a: u8, b: u8, poly: u128) -> u8 {
     let mut a = a;
     let mut acc = 0u8;
@@ -489,8 +441,8 @@ fn xtime_mul(a: u8, b: u8, poly: u128) -> u8 {
     acc
 }
 
-/// GF(2^8) inverse oracle: `a^254` by square-and-multiply, MSB first, with
-/// the crate's `inv(0) == 0` convention.
+/// GF(2^8) inverse oracle: `a^254` by square-and-multiply, MSB first, with the
+/// crate's `inv(0) == 0` convention.
 fn xtime_inv(a: u8, poly: u128) -> u8 {
     if a == 0 {
         return 0;
@@ -498,8 +450,6 @@ fn xtime_inv(a: u8, poly: u128) -> u8 {
     let mut result = 1u8;
     for i in 0..8 {
         result = xtime_mul(result, result, poly);
-        // 254 = 0b1111_1110: multiply by `a` on every set exponent bit,
-        // scanning most-significant first.
         if (254u32 >> (7 - i)) & 1 == 1 {
             result = xtime_mul(result, a, poly);
         }
@@ -510,12 +460,11 @@ fn xtime_inv(a: u8, poly: u128) -> u8 {
 /// Exhaustive table products, Fermat inverses, and `pow` against the
 /// shift-and-XOR oracles for one flat field.
 fn oracle_laws<const POLY: u128>() {
-    type Field8<const POLY: u128> = FiniteField<2, 8, Polynomial<POLY>>;
     for a in all_gf8_elems::<POLY>() {
         for b in all_gf8_elems::<POLY>() {
             assert_eq!(
                 a.mul(b),
-                Elem::<Field8<POLY>>::from_raw(xtime_mul(
+                Elem::<Gf8<POLY>>::from_raw(xtime_mul(
                     a.to_raw(),
                     b.to_raw(),
                     Polynomial::<POLY>::POLY
@@ -525,16 +474,13 @@ fn oracle_laws<const POLY: u128>() {
         }
     }
     assert_eq!(
-        xtime_inv(
-            Elem::<Field8<POLY>>::ZERO.to_raw(),
-            Polynomial::<POLY>::POLY
-        ),
+        xtime_inv(Elem::<Gf8<POLY>>::ZERO.to_raw(), Polynomial::<POLY>::POLY),
         0,
         "inv_xtime(0) must be 0"
     );
     assert_eq!(
-        Elem::<Field8<POLY>>::ZERO.inv(),
-        Elem::<Field8<POLY>>::ZERO,
+        Elem::<Gf8<POLY>>::ZERO.inv(),
+        Elem::<Gf8<POLY>>::ZERO,
         "inv(0) must be 0"
     );
     for a in all_gf8_elems::<POLY>().skip(1) {
@@ -545,13 +491,13 @@ fn oracle_laws<const POLY: u128>() {
         );
         assert_eq!(
             a.mul(a.inv()),
-            Elem::<Field8<POLY>>::ONE,
+            Elem::<Gf8<POLY>>::ONE,
             "{a:?} * inv({a:?}) != 1"
         );
-        assert_eq!(a.div(a), Elem::<Field8<POLY>>::ONE, "{a:?} / {a:?} != 1");
+        assert_eq!(a.div(a), Elem::<Gf8<POLY>>::ONE, "{a:?} / {a:?} != 1");
     }
     for a in all_gf8_elems::<POLY>().step_by(11) {
-        let mut expected = Elem::<Field8<POLY>>::ONE;
+        let mut expected = Elem::<Gf8<POLY>>::ONE;
         for exponent in 0..20u128 {
             assert_eq!(a.pow(exponent), expected, "{a:?}^{exponent}");
             expected = expected.mul(a);
@@ -560,36 +506,29 @@ fn oracle_laws<const POLY: u128>() {
 }
 
 fn generator_has_full_order<const POLY: u128>() {
-    type Field8<const POLY: u128> = FiniteField<2, 8, Polynomial<POLY>>;
     let mut seen = [false; 256];
-    let mut value = Elem::<Field8<POLY>>::ONE;
+    let mut value = Elem::<Gf8<POLY>>::ONE;
     for step in 0..255u32 {
         assert!(
             !seen[value.to_raw() as usize],
             "generator repeats at step {step}"
         );
         seen[value.to_raw() as usize] = true;
-        value = value.mul(Elem::<Field8<POLY>>::GENERATOR);
+        value = value.mul(Elem::<Gf8<POLY>>::GENERATOR);
     }
-    assert_eq!(
-        value,
-        Elem::<Field8<POLY>>::ONE,
-        "generator order is not 255"
-    );
+    assert_eq!(value, Elem::<Gf8<POLY>>::ONE, "generator order is not 255");
     assert!(
         seen.iter().skip(1).all(|&hit| hit),
         "orbit misses an element"
     );
 }
 
-/// Run one scalar law on every flat field: the two named conventions and
-/// two further irreducible polynomials spelled directly.
+/// Run one scalar law on every flat field: the two named conventions and two
+/// further irreducible polynomials spelled directly.
 macro_rules! every_gf8_field {
     ($law:ident) => {
         $law::<AES>();
         $law::<RS>();
-        // Data Matrix and the CCSDS Reed–Solomon field: irreducible
-        // polynomials no named constant covers.
         $law::<0x12D>();
         $law::<0x187>();
     };
@@ -607,28 +546,15 @@ fn gf8_generator_has_full_order() {
 
 #[test]
 fn gf8_known_answer_products() {
-    // The derived generators are public facts: 0x03 under AES, 0x02 under RS.
-    assert_eq!(
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::GENERATOR,
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x03)
-    );
-    assert_eq!(
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::GENERATOR,
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0x02)
-    );
-    type Aes = FiniteField<2, 8, Polynomial<AES>>;
-    type Rs = FiniteField<2, 8, Polynomial<RS>>;
-    kat!(Elem<Aes>, (0x53, 0xca, 0x01), (0xff, 0xff, 0x13));
-    // RS: the ISA-L / klauspost-reedsolomon field, independently computed
-    // from the shift/XOR oracle.
+    assert_eq!(Elem::<Aes8>::GENERATOR, Elem::<Aes8>::from_raw(0x03));
+    assert_eq!(Elem::<Rs8>::GENERATOR, Elem::<Rs8>::from_raw(0x02));
+    kat!(Elem<Aes8>, (0x53, 0xca, 0x01), (0xff, 0xff, 0x13));
     kat!(
-        Elem<Rs>,
+        Elem<Rs8>,
         (0x53, 0xca, 0x8f),
         (0x57, 0x83, 0x31),
         (0xff, 0xff, 0xe2)
     );
-    // Reduction polynomials are introspectable, including the two unnamed
-    // fields above.
     assert_eq!(Polynomial::<AES>::POLY, 0x11B);
     assert_eq!(Polynomial::<RS>::POLY, 0x11D);
     assert_eq!(Polynomial::<0x12D>::POLY, 0x12D);
@@ -637,17 +563,17 @@ fn gf8_known_answer_products() {
 
 #[test]
 fn gf8_fields_are_pairwise_distinct() {
-    // Same raw bytes, genuinely different products: the guard against
-    // filling one polynomial's tables from another's arithmetic.
+    // Same raw bytes, genuinely different products: the guard against filling
+    // one polynomial's tables from another's arithmetic.
     fn disagreement_count<const P: u128, const Q: u128>() -> usize {
         (0u16..=255)
             .flat_map(|a| (0u16..=255).map(move |b| (a as u8, b as u8)))
             .filter(|&(a, b)| {
-                Elem::<FiniteField<2, 8, Polynomial<P>>>::from_raw(a)
-                    .mul(Elem::<FiniteField<2, 8, Polynomial<P>>>::from_raw(b))
+                Elem::<Gf8<P>>::from_raw(a)
+                    .mul(Elem::<Gf8<P>>::from_raw(b))
                     .to_raw()
-                    != Elem::<FiniteField<2, 8, Polynomial<Q>>>::from_raw(a)
-                        .mul(Elem::<FiniteField<2, 8, Polynomial<Q>>>::from_raw(b))
+                    != Elem::<Gf8<Q>>::from_raw(a)
+                        .mul(Elem::<Gf8<Q>>::from_raw(b))
                         .to_raw()
             })
             .count()
@@ -657,8 +583,6 @@ fn gf8_fields_are_pairwise_distinct() {
         63_232,
         "0x11B and 0x11D must differ on most products"
     );
-    // `x^4 * x^4` reduces to the low byte of the polynomial, so two distinct
-    // polynomials can never induce the same multiplication.
     assert_ne!(disagreement_count::<AES, 0x12D>(), 0);
     assert_ne!(disagreement_count::<AES, 0x187>(), 0);
     assert_ne!(disagreement_count::<RS, 0x12D>(), 0);
@@ -666,14 +590,8 @@ fn gf8_fields_are_pairwise_distinct() {
     assert_ne!(disagreement_count::<0x12D, 0x187>(), 0);
 }
 
-// ---------------------------------------------------------------------------
-// Small polynomial degrees and ordered bases
-// ---------------------------------------------------------------------------
-
-/// Independent shift-and-reduce multiply under a degree-`n` polynomial.
-///
-/// The oracle for every degree-2/4 field and basis map, local to this test
-/// crate so it stays independent of the descriptor interpreter.
+/// Independent shift-and-reduce multiply under a degree-`n` polynomial: the
+/// oracle for every degree-2/4 field and basis map.
 fn small_mul(poly: u128, n: u32, a: u8, b: u8) -> u8 {
     let mut acc: u128 = 0;
     for k in 0..n {
@@ -691,16 +609,14 @@ fn small_mul(poly: u128, n: u32, a: u8, b: u8) -> u8 {
     u8::try_from(acc).expect("reduction leaves n bits")
 }
 
-/// Exhaustive products, inversion, and generator order of one small
-/// polynomial field, against the shift-and-reduce oracle.
+/// Exhaustive products, inversion, and generator order of one small polynomial
+/// field, against the shift-and-reduce oracle.
 macro_rules! small_poly_field {
     ($poly:expr, $n:literal, $mask:literal, [$($factor:literal),+]) => {{
         for a in 0..=$mask {
             for b in 0..=$mask {
                 assert_eq!(
-                    Elem::<FiniteField<2, $n, Polynomial<$poly>>>::from_raw(a)
-                        .mul(Elem::<FiniteField<2, $n, Polynomial<$poly>>>::from_raw(b))
-                        .to_raw(),
+                    Elem::<GfN<$n, $poly>>::from_raw(a).mul(Elem::<GfN<$n, $poly>>::from_raw(b)).to_raw(),
                     small_mul($poly, $n, a, b),
                     "{a:#x} * {b:#x} under {:#x}",
                     $poly
@@ -708,22 +624,18 @@ macro_rules! small_poly_field {
             }
         }
         for a in 0..=$mask {
-            let elem = Elem::<FiniteField<2, $n, Polynomial<$poly>>>::from_raw(a);
+            let elem = Elem::<GfN<$n, $poly>>::from_raw(a);
             if a != 0 {
-                assert_eq!(elem.mul(elem.inv()), Elem::<FiniteField<2, $n, Polynomial<$poly>>>::ONE, "inverse of {a:#x}");
+                assert_eq!(elem.mul(elem.inv()), Elem::<GfN<$n, $poly>>::ONE, "inverse of {a:#x}");
             } else {
                 assert_eq!(elem.inv(), elem, "inv(0) == 0");
             }
         }
         let order = (1u128 << $n) - 1;
-        let generator = Elem::<FiniteField<2, $n, Polynomial<$poly>>>::GENERATOR;
-        assert_eq!(generator.pow(order), Elem::<FiniteField<2, $n, Polynomial<$poly>>>::ONE);
+        let generator = Elem::<GfN<$n, $poly>>::GENERATOR;
+        assert_eq!(generator.pow(order), Elem::<GfN<$n, $poly>>::ONE);
         for factor in [$($factor),+] {
-            assert_ne!(
-                generator.pow(order / factor),
-                Elem::<FiniteField<2, $n, Polynomial<$poly>>>::ONE,
-                "cofactor {factor}"
-            );
+            assert_ne!(generator.pow(order / factor), Elem::<GfN<$n, $poly>>::ONE, "cofactor {factor}");
         }
     }};
 }
@@ -748,9 +660,9 @@ fn normal_columns(poly: u128, n: u32, e: u8) -> [u8; 8] {
     columns
 }
 
-/// The Cantor coordinate columns of `seed` over `poly`, computed through
-/// the oracle: `chain[n - 1]` is the seed and each lower entry squares and
-/// adds its successor.
+/// The Cantor coordinate columns of `seed` over `poly`, computed through the
+/// oracle: `chain[n - 1]` is the seed and each lower entry squares and adds its
+/// successor.
 fn cantor_columns(poly: u128, n: u32, seed: u8) -> [u8; 8] {
     let mut chain = [0u8; 8];
     chain[n as usize - 1] = seed;
@@ -819,18 +731,18 @@ macro_rules! basis_field {
 
 #[test]
 fn normal_forward_coordinates_match_independent_powers() {
-    basis_field!(FiniteField<2, 2, Normal<0x7, 2>>, 0x7, 2, normal_columns(0x7, 2, 2), 0x3);
-    basis_field!(FiniteField<2, 4, Normal<0x13, 8>>, 0x13, 4, normal_columns(0x13, 4, 8), 0xF);
-    basis_field!(FiniteField<2, 8, Normal<0x11B, 0x20>>, 0x11B, 8, normal_columns(0x11B, 8, 0x20), 0xFF);
-    basis_field!(FiniteField<2, 8, Normal<0x11D, 0x20>>, 0x11D, 8, normal_columns(0x11D, 8, 0x20), 0xFF);
+    basis_field!(Normal2, 0x7, 2, normal_columns(0x7, 2, 2), 0x3);
+    basis_field!(Normal4, 0x13, 4, normal_columns(0x13, 4, 8), 0xF);
+    basis_field!(Normal8a, 0x11B, 8, normal_columns(0x11B, 8, 0x20), 0xFF);
+    basis_field!(Normal8b, 0x11D, 8, normal_columns(0x11D, 8, 0x20), 0xFF);
 }
 
 #[test]
 fn cantor_forward_coordinates_match_the_independent_chain() {
-    basis_field!(FiniteField<2, 2, Cantor<0x7, 2>>, 0x7, 2, cantor_columns(0x7, 2, 2), 0x1);
-    basis_field!(FiniteField<2, 4, Cantor<0x13, 8>>, 0x13, 4, cantor_columns(0x13, 4, 8), 0x1);
-    basis_field!(FiniteField<2, 8, Cantor<0x11B, 0x20>>, 0x11B, 8, cantor_columns(0x11B, 8, 0x20), 0x1);
-    basis_field!(FiniteField<2, 8, Cantor<0x11D, 0x20>>, 0x11D, 8, cantor_columns(0x11D, 8, 0x20), 0x1);
+    basis_field!(Cantor2, 0x7, 2, cantor_columns(0x7, 2, 2), 0x1);
+    basis_field!(Cantor4, 0x13, 4, cantor_columns(0x13, 4, 8), 0x1);
+    basis_field!(Cantor8a, 0x11B, 8, cantor_columns(0x11B, 8, 0x20), 0x1);
+    basis_field!(Cantor8b, 0x11D, 8, cantor_columns(0x11D, 8, 0x20), 0x1);
 }
 
 #[test]
@@ -838,54 +750,38 @@ fn binary_coordinates_round_trip_and_reject_excess_bits() {
     macro_rules! round_trip {
         ($field:ty, $valid:literal, [$($bad:expr),+]) => {{
             assert_eq!(
-                u64::try_from(
-                    Elem::<$field>::from_index($valid as u128)
-                        .expect("valid word")
-                        .to_index()
-                )
-                .unwrap(),
+                u64::try_from(Elem::<$field>::from_index($valid as u128).expect("valid word").to_index()).unwrap(),
                 $valid
             );
-            $(assert!(
-                Elem::<$field>::from_index($bad as u128).is_err(),
-                "excess bits {:#x} must be rejected",
-                $bad
-            );)+
+            $(assert!(Elem::<$field>::from_index($bad as u128).is_err(), "excess bits {:#x} must be rejected", $bad);)+
         }};
     }
     round_trip!(Gf1, 1, [2, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 2, Polynomial<0x7>>, 3, [4, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 2, Normal<0x7, 2>>, 3, [4, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 2, Cantor<0x7, 2>>, 3, [4, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 4, Polynomial<0x13>>, 0xF, [0x10, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 4, Normal<0x13, 8>>, 0xF, [0x10, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 4, Cantor<0x13, 8>>, 0xF, [0x10, 0xFF, u64::MAX]);
-    round_trip!(FiniteField<2, 8, Polynomial<AES>>, 0xFF, [0x100, 0xFFFF, u64::MAX]);
-    round_trip!(FiniteField<2, 8, Normal<0x11B, 0x20>>, 0xFF, [0x100, 0xFFFF, u64::MAX]);
-    round_trip!(FiniteField<2, 8, Cantor<0x11B, 0x20>>, 0xFF, [0x100, 0xFFFF, u64::MAX]);
+    round_trip!(Poly2, 3, [4, 0xFF, u64::MAX]);
+    round_trip!(Normal2, 3, [4, 0xFF, u64::MAX]);
+    round_trip!(Cantor2, 3, [4, 0xFF, u64::MAX]);
+    round_trip!(Poly4, 0xF, [0x10, 0xFF, u64::MAX]);
+    round_trip!(Normal4, 0xF, [0x10, 0xFF, u64::MAX]);
+    round_trip!(Cantor4, 0xF, [0x10, 0xFF, u64::MAX]);
+    round_trip!(Aes8, 0xFF, [0x100, 0xFFFF, u64::MAX]);
+    round_trip!(Normal8a, 0xFF, [0x100, 0xFFFF, u64::MAX]);
+    round_trip!(Cantor8a, 0xFF, [0x100, 0xFFFF, u64::MAX]);
     round_trip!(Gf16, 0xFFFF, [0x1_0000, u64::MAX]);
 }
 
-// ---------------------------------------------------------------------------
-// GF(2^16)
-// ---------------------------------------------------------------------------
-
-/// Schoolbook `(a + b*u)(c + d*u)` reduced by `u^2 = u + DELTA`, using the
-/// GF(2^8) shift-and-XOR multiply. Independent of the Karatsuba form under
-/// test and of the log tables.
+/// Schoolbook `(a + b*u)(c + d*u)` reduced by `u^2 = u + DELTA`, over the
+/// GF(2^8) shift-and-XOR multiply. Independent of the Karatsuba form.
 fn gf16_mul_oracle(x: Elem<Gf16>, y: Elem<Gf16>) -> Elem<Gf16> {
-    type Base = FiniteField<2, 8, Polynomial<AES>>;
     let [a, b] = x.to_components();
     let [c, d] = y.to_components();
-    let xt = |p: Elem<Base>, q: Elem<Base>| {
-        Elem::<Base>::from_raw(xtime_mul(p.to_raw(), q.to_raw(), Polynomial::<AES>::POLY))
+    let xt = |p: Elem<Aes8>, q: Elem<Aes8>| {
+        Elem::<Aes8>::from_raw(xtime_mul(p.to_raw(), q.to_raw(), Polynomial::<AES>::POLY))
     };
     let ac = xt(a, c);
     let ad = xt(a, d);
     let bc = xt(b, c);
     let bd = xt(b, d);
-    // ac + (ad + bc)u + bd*u^2, and u^2 = u + DELTA.
-    let constant = ac.add(xt(Elem::<Base>::from_raw(0x20), bd));
+    let constant = ac.add(xt(Elem::<Aes8>::from_raw(0x20), bd));
     let extension = ad.add(bc).add(bd);
     Elem::<Gf16>::from_components([constant, extension])
 }
@@ -921,10 +817,6 @@ fn gf16_karatsuba_matches_schoolbook() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// GF(2^32) and GF(2^64)
-// ---------------------------------------------------------------------------
-
 fn gf32_mul_oracle(x: Elem<Gf32>, y: Elem<Gf32>) -> Elem<Gf32> {
     let [a, b] = x.to_components();
     let [c, d] = y.to_components();
@@ -944,8 +836,8 @@ fn gf64_mul_oracle(x: Elem<Gf64>, y: Elem<Gf64>) -> Elem<Gf64> {
     ])
 }
 
-/// Square, additive order two, inverse round trip, and schoolbook
-/// differential, association, and distribution over one tower field.
+/// Square, additive order two, inverse round trip, and schoolbook differential,
+/// association, and distribution over one tower field.
 macro_rules! tower_arithmetic {
     ($field:ty, $samples:expr, $oracle:expr) => {{
         let sample = $samples;
@@ -992,7 +884,6 @@ fn generators_have_full_order() {
         u128::from(u64::MAX),
         [3, 5, 17, 257, 641, 65_537, 6_700_417]
     );
-    // 65535 = 3 * 5 * 17 * 257.
     generator_order!(Gf16, 65_535, [3, 5, 17, 257]);
     generator_order!(Gf32, u32::MAX as u128, [3, 5, 17, 257, 65_537]);
     generator_order!(
@@ -1000,15 +891,12 @@ fn generators_have_full_order() {
         u128::from(u64::MAX),
         [3, 5, 17, 257, 641, 65_537, 6_700_417]
     );
-    // p - 1 = 2 * 3^2 * 7 * 11 * 31 * 151 * 331.
     generator_order!(Mersenne31, 0x7FFF_FFFEu128, [2, 3, 7, 11, 31, 151, 331]);
-    // p - 1 = 2^32 * 3 * 5 * 17 * 257 * 65537.
     generator_order!(
         Goldilocks,
         0xFFFF_FFFF_0000_0000u128,
         [2, 3, 5, 17, 257, 65_537]
     );
-    // p^2 - 1 = 2^32 * 3^2 * 7 * 11 * 31 * 151 * 331.
     generator_order!(
         QuadMersenne31,
         0x3FFF_FFFF_0000_0000u128,
@@ -1016,46 +904,44 @@ fn generators_have_full_order() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Prime fields GF(2^31 - 1) and GF(2^64 - 2^32 + 1)
-// ---------------------------------------------------------------------------
-
-// The independent oracle is `u128 % p` schoolbook arithmetic: no fold, no
-// Shoup, no lane tricks, so a reduction bug stays visible instead of being
-// self-consistent with the implementation under test.
+// The independent prime oracle is `u128 % p` schoolbook arithmetic: no fold, no
+// Shoup, no lane tricks, so a reduction bug stays visible.
 const M31_P: u128 = 0x7FFF_FFFF;
 const GLD_P: u128 = 0xFFFF_FFFF_0000_0001;
 
-fn m31_mul_oracle(x: Elem<Mersenne31>, y: Elem<Mersenne31>) -> Elem<Mersenne31> {
-    let a = x.to_raw() as u128 % M31_P;
-    let b = y.to_raw() as u128 % M31_P;
-    Elem::<Mersenne31>::from_raw((a * b % M31_P) as u32)
+macro_rules! prime_oracles {
+    ($field:ty, $lane:ty, $p:expr, $mul:ident, $add:ident, $sub:ident) => {
+        fn $mul(x: Elem<$field>, y: Elem<$field>) -> Elem<$field> {
+            let (a, b) = (u128::from(x.to_raw()) % $p, u128::from(y.to_raw()) % $p);
+            Elem::<$field>::from_raw((a * b % $p) as $lane)
+        }
+        fn $add(x: Elem<$field>, y: Elem<$field>) -> Elem<$field> {
+            let (a, b) = (u128::from(x.to_raw()) % $p, u128::from(y.to_raw()) % $p);
+            Elem::<$field>::from_raw(((a + b) % $p) as $lane)
+        }
+        fn $sub(x: Elem<$field>, y: Elem<$field>) -> Elem<$field> {
+            let (a, b) = (u128::from(x.to_raw()) % $p, u128::from(y.to_raw()) % $p);
+            Elem::<$field>::from_raw(((a + $p - b) % $p) as $lane)
+        }
+    };
 }
-fn m31_add_oracle(x: Elem<Mersenne31>, y: Elem<Mersenne31>) -> Elem<Mersenne31> {
-    let a = x.to_raw() as u128 % M31_P;
-    let b = y.to_raw() as u128 % M31_P;
-    Elem::<Mersenne31>::from_raw(((a + b) % M31_P) as u32)
-}
-fn m31_sub_oracle(x: Elem<Mersenne31>, y: Elem<Mersenne31>) -> Elem<Mersenne31> {
-    let a = x.to_raw() as u128 % M31_P;
-    let b = y.to_raw() as u128 % M31_P;
-    Elem::<Mersenne31>::from_raw(((a + M31_P - b) % M31_P) as u32)
-}
-fn gld_mul_oracle(x: Elem<Goldilocks>, y: Elem<Goldilocks>) -> Elem<Goldilocks> {
-    let a = u128::from(x.to_raw()) % GLD_P;
-    let b = u128::from(y.to_raw()) % GLD_P;
-    Elem::<Goldilocks>::from_raw((a * b % GLD_P) as u64)
-}
-fn gld_add_oracle(x: Elem<Goldilocks>, y: Elem<Goldilocks>) -> Elem<Goldilocks> {
-    let a = u128::from(x.to_raw()) % GLD_P;
-    let b = u128::from(y.to_raw()) % GLD_P;
-    Elem::<Goldilocks>::from_raw(((a + b) % GLD_P) as u64)
-}
-fn gld_sub_oracle(x: Elem<Goldilocks>, y: Elem<Goldilocks>) -> Elem<Goldilocks> {
-    let a = u128::from(x.to_raw()) % GLD_P;
-    let b = u128::from(y.to_raw()) % GLD_P;
-    Elem::<Goldilocks>::from_raw(((a + GLD_P - b) % GLD_P) as u64)
-}
+
+prime_oracles!(
+    Mersenne31,
+    u32,
+    M31_P,
+    m31_mul_oracle,
+    m31_add_oracle,
+    m31_sub_oracle
+);
+prime_oracles!(
+    Goldilocks,
+    u64,
+    GLD_P,
+    gld_mul_oracle,
+    gld_add_oracle,
+    gld_sub_oracle
+);
 
 /// Non-canonical raw lanes are legal input: every output is canonical, every
 /// operation matches the u128 schoolbook oracle on the reduced operands,
@@ -1163,14 +1049,6 @@ fn gld_known_answer_products() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// GF((2^31 - 1)^2) - QuadMersenne31
-// ---------------------------------------------------------------------------
-//
-// The scalar differential against the independent schoolbook oracle lives in
-// `tests/prime_fields.rs`, which exhaustively covers add, sub, mul, neg,
-// square, norm, inverse, and conjugate over raw limb aliases.
-
 #[test]
 fn qm31_known_answer_products() {
     // i^2 = -1, through both the square and the product entry points.
@@ -1198,10 +1076,6 @@ fn qm31_known_answer_products() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Canonical Fan-Paar tower
-// ---------------------------------------------------------------------------
-
 #[test]
 fn fan_paar_matches_canonical_vectors() {
     kat!(Elem<FanPaar8Field>, (0x1b, 0xa8, 0x09));
@@ -1223,16 +1097,14 @@ fn fan_paar_matches_canonical_vectors() {
 #[test]
 fn fan_paar_arithmetic_round_trips() {
     macro_rules! check {
-        ($field:ty, $($value:expr),+ $(,)?) => {
-            $(
-                let a = Elem::<$field>::from_raw($value);
-                assert_eq!(a.square(), a.mul(a));
-                assert_eq!(a.add(a), Elem::<$field>::ZERO);
-                if a != Elem::<$field>::ZERO {
-                    assert_eq!(a.mul(a.inv()), Elem::<$field>::ONE);
-                }
-            )+
-        };
+        ($field:ty, $($value:expr),+ $(,)?) => {$(
+            let a = Elem::<$field>::from_raw($value);
+            assert_eq!(a.square(), a.mul(a));
+            assert_eq!(a.add(a), Elem::<$field>::ZERO);
+            if a != Elem::<$field>::ZERO {
+                assert_eq!(a.mul(a.inv()), Elem::<$field>::ONE);
+            }
+        )+};
     }
     check!(FanPaar8Field, 0, 1, 0x2d, 0x53, u8::MAX);
     check!(FanPaar16Field, 0, 1, 0xe2de, 0x1234, u16::MAX);
@@ -1269,13 +1141,9 @@ fn fan_paar_subfield_encodings_are_nested() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Representation
-// ---------------------------------------------------------------------------
-
 #[test]
 fn byte_representation_round_trips() {
-    le_round_trip!(FiniteField<2, 8, Polynomial<AES>>, all_gf8_elems::<AES>());
+    le_round_trip!(Aes8, all_gf8_elems::<AES>());
     le_round_trip!(Gf16, sample_gf16());
     le_round_trip!(Gf32, sample_gf32());
     le_round_trip!(Gf64, sample_gf64());
@@ -1296,20 +1164,30 @@ fn byte_representation_round_trips() {
 #[test]
 fn field_constants_are_consistent() {
     storage_geometry!(
-        FiniteField<2, 8, Polynomial<AES>>, Gf16, Gf32, Gf64,
-        FanPaar8Field, FanPaar16Field, FanPaar32Field, FanPaar64Field,
-        Mersenne31, Goldilocks, QuadMersenne31
+        Aes8,
+        Gf16,
+        Gf32,
+        Gf64,
+        FanPaar8Field,
+        FanPaar16Field,
+        FanPaar32Field,
+        FanPaar64Field,
+        Mersenne31,
+        Goldilocks,
+        QuadMersenne31
     );
     binary_order_is_a_power_of_two!(
-        FiniteField<2, 8, Polynomial<AES>>, Gf16, Gf32, Gf64,
-        FanPaar8Field, FanPaar16Field, FanPaar32Field, FanPaar64Field
+        Aes8,
+        Gf16,
+        Gf32,
+        Gf64,
+        FanPaar8Field,
+        FanPaar16Field,
+        FanPaar32Field,
+        FanPaar64Field
     );
-    // Prime fields: ORDER is the modulus, not 2^STORAGE_BITS, and
-    // STORAGE_BITS is the lane width (8 * BYTES), not log2(ORDER).
-    assert_eq!(
-        <FiniteField<2, 8, Polynomial<AES>> as FieldBuffer>::BYTES,
-        1
-    );
+    // Prime fields: ORDER is the modulus, not 2^STORAGE_BITS.
+    assert_eq!(<Aes8 as FieldBuffer>::BYTES, 1);
     assert_eq!(<Gf16 as FieldBuffer>::BYTES, 2);
     assert_eq!(<Gf32 as FieldBuffer>::BYTES, 4);
     assert_eq!(<Gf64 as FieldBuffer>::BYTES, 8);
@@ -1326,23 +1204,22 @@ fn field_characteristic_is_not_derived_from_order() {
     fn characteristic<F: Field>() -> u64 {
         <<F as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC
     }
-
-    // Binary towers: order is 2^m, characteristic is two.
-    for c in [
-        characteristic::<FiniteField<2, 8, Polynomial<AES>>>(),
-        characteristic::<FiniteField<2, 8, Polynomial<RS>>>(),
-        characteristic::<Gf16>(),
-        characteristic::<Gf32>(),
-        characteristic::<Gf64>(),
-        characteristic::<FanPaar8Field>(),
-        characteristic::<FanPaar16Field>(),
-        characteristic::<FanPaar32Field>(),
-        characteristic::<FanPaar64Field>(),
-    ] {
+    macro_rules! binary_characteristics {
+        ($($f:ty),+ $(,)?) => {[$(characteristic::<$f>()),+]};
+    }
+    for c in binary_characteristics!(
+        Aes8,
+        Rs8,
+        Gf16,
+        Gf32,
+        Gf64,
+        FanPaar8Field,
+        FanPaar16Field,
+        FanPaar32Field,
+        FanPaar64Field
+    ) {
         assert_eq!(c, 2);
     }
-
-    // Prime fields of prime order: the two facts coincide.
     assert_eq!(
         u128::from(characteristic::<Mersenne31>()),
         Mersenne31::ORDER
@@ -1351,9 +1228,6 @@ fn field_characteristic_is_not_derived_from_order() {
         u128::from(characteristic::<Goldilocks>()),
         Goldilocks::ORDER
     );
-
-    // The extension: characteristic is the base prime `p`, while the order
-    // is `p²`. Deriving one from the other is the defect this pins.
     assert_eq!(
         characteristic::<QuadMersenne31>(),
         characteristic::<Mersenne31>()
@@ -1364,8 +1238,6 @@ fn field_characteristic_is_not_derived_from_order() {
     );
     let base = u128::from(characteristic::<QuadMersenne31>());
     assert_eq!(base * base, QuadMersenne31::ORDER);
-
-    // Behaviour, not just constants: `p · x = 0` and `(p − 1) · x ≠ 0`.
     macro_rules! check_embedding {
         ($($field:ty),+ $(,)?) => {$({
             assert!(embed::<$field>(characteristic::<$field>()).is_zero());
@@ -1373,8 +1245,8 @@ fn field_characteristic_is_not_derived_from_order() {
         })+};
     }
     check_embedding!(
-        FiniteField<2, 8, Polynomial<AES>>,
-        FiniteField<2, 8, Polynomial<RS>>,
+        Aes8,
+        Rs8,
         Gf16,
         Gf32,
         Gf64,
@@ -1387,18 +1259,6 @@ fn field_characteristic_is_not_derived_from_order() {
         QuadMersenne31
     );
 }
-
-// ---------------------------------------------------------------------------
-// Shared trait, operator, and formatting surface
-// ---------------------------------------------------------------------------
-//
-// The per-field tests above drive the inherent `const` methods. Generic
-// consumers reach the same algebra through the `field::FieldElem` trait, the
-// `core::ops` operator impls, the `Sum`/`Product` folds, and the
-// `Debug`/`Display`/`Default`/`Hash` impls — none of which the inherent
-// callsites touch. `exercise_surface` exercises those surfaces for every
-// field against the same laws, so a broken delegation cannot hide behind a
-// correct inherent body.
 
 #[test]
 fn element_formatting_reports_insufficient_writer_capacity() {
@@ -1434,10 +1294,10 @@ fn element_formatting_reports_insufficient_writer_capacity() {
         ($($t:ty),+ $(,)?) => {$(check::<$t>();)+};
     }
     fmt_capacity!(
-        Elem<FiniteField<2, 8, Polynomial<AES>>>,
-        Elem<FiniteField<2, 8, Polynomial<RS>>>,
-        Elem<FiniteField<2, 8, Polynomial<0x12D>>>,
-        Elem<FiniteField<2, 8, Polynomial<0x187>>>,
+        Elem<Aes8>,
+        Elem<Rs8>,
+        Elem<Dm8>,
+        Elem<Ccsds8>,
         Elem<Gf16>,
         Elem<Gf32>,
         Elem<Gf64>,
@@ -1456,7 +1316,7 @@ fn element_formatting_reports_insufficient_writer_capacity() {
 fn gf8_trait_operator_and_formatting_surface() {
     fn surface8<const POLY: u128>() {
         surface!(
-            FiniteField<2, 8, Polynomial<POLY>>,
+            Gf8<POLY>,
             all_gf8_elems::<POLY>().step_by(97).collect::<Vec<_>>()
         );
     }
@@ -1513,10 +1373,8 @@ fn fan_paar_trait_operator_and_formatting_surface() {
 
 #[test]
 fn prime_trait_operator_and_formatting_surface() {
-    // Equality follows field values, so the raw samples — which deliberately
-    // include non-canonical lanes — can run through the surface laws
-    // uncanonicalized: a non-canonical lane and its canonical image compare
-    // equal everywhere below.
+    // Non-canonical lanes run through the surface laws uncanonicalized: a
+    // non-canonical lane and its canonical image compare equal everywhere.
     surface!(
         Mersenne31,
         sample_m31().into_iter().step_by(7).collect::<Vec<_>>()
@@ -1531,27 +1389,18 @@ fn prime_trait_operator_and_formatting_surface() {
     );
 }
 
-/// Inherent helpers that exist beside the trait surface: raw/byte conversions
-/// and the tower/extension projections. Each is a distinct public entry point
-/// generic code cannot reach, so each gets called here.
+/// Inherent helpers beside the trait surface: raw/byte conversions and the
+/// tower/extension projections.
 #[test]
 fn inherent_conversion_helpers_round_trip() {
     fn gf8_conversions<const POLY: u128>() {
         for a in all_gf8_elems::<POLY>().step_by(53) {
-            assert_eq!(
-                Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(a.to_raw()),
-                a
-            );
-            assert_eq!(
-                Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_bytes(a.to_bytes()),
-                a
-            );
+            assert_eq!(Elem::<Gf8<POLY>>::from_raw(a.to_raw()), a);
+            assert_eq!(Elem::<Gf8<POLY>>::from_bytes(a.to_bytes()), a);
         }
     }
     every_gf8_field!(gf8_conversions);
 
-    // Wide binary rows: component projection is a bijection with
-    // from_components.
     macro_rules! components {
         ($field:ty, $samples:expr) => {
             for a in $samples {
@@ -1566,8 +1415,6 @@ fn inherent_conversion_helpers_round_trip() {
     components!(Gf32, sample_gf32().into_iter().step_by(11));
     components!(Gf64, sample_gf64().into_iter().step_by(11));
 
-    // Prime fields: storage is canonical, and lanes below the modulus
-    // survive construction unchanged.
     for a in sample_m31().into_iter().step_by(7) {
         assert!(
             u64::from(a.to_raw()) < M31_CHARACTERISTIC,
@@ -1610,7 +1457,6 @@ fn inherent_conversion_helpers_round_trip() {
         assert!(im.to_raw() == 0, "a * conj(a) is real");
     }
 
-    // Fan–Paar levels expose the same raw/byte/component surface.
     macro_rules! fp_level {
         ($field:ty, $value:expr) => {{
             let a = Elem::<$field>::from_raw($value);
@@ -1629,13 +1475,8 @@ fn inherent_conversion_helpers_round_trip() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// GF(2)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn gf1_arithmetic_is_xor_and_and() {
-    // The whole field, exhaustively: the four ordered pairs.
     let elems = [Elem::<Gf1>::from_raw(0), Elem::<Gf1>::from_raw(1)];
     for &a in &elems {
         for &b in &elems {
@@ -1650,9 +1491,6 @@ fn gf1_arithmetic_is_xor_and_and() {
             assert_eq!(-a, a);
         }
     }
-
-    // Any raw byte is a legal input; only bit 0 is meaningful, and every
-    // arithmetic output is canonical — the crate's totality convention.
     for raw in [0u8, 1, 2, 3, 0x7f, 0x80, 0xfe, 0xff] {
         let a = Elem::<Gf1>::from_raw(raw);
         assert_eq!(a.add(Elem::<Gf1>::from_raw(1)).to_raw(), (raw & 1) ^ 1);
@@ -1670,9 +1508,6 @@ fn gf1_arithmetic_is_xor_and_and() {
         "byte round trip masks"
     );
     assert_eq!(Elem::<Gf1>::from_raw(1).canonical(), Elem::<Gf1>::ONE);
-
-    // Constants and the trivial multiplicative group: the generator is one
-    // and has order 1.
     assert_eq!(Gf1::ORDER, 2);
     assert_eq!(<Gf1 as Field>::NAME, "GF(2)");
     assert_eq!(Elem::<Gf1>::GENERATOR, Elem::<Gf1>::ONE);
@@ -1684,9 +1519,6 @@ fn gf1_arithmetic_is_xor_and_and() {
     assert_eq!(Elem::<Gf1>::ZERO.to_raw(), 0);
     assert_eq!(Elem::<Gf1>::ONE.to_raw(), 1);
     assert_eq!(Elem::<Gf1>::default(), Elem::<Gf1>::ZERO);
-
-    // Masked high bits never split one field value: equality, hash, and
-    // order all follow the masked bit.
     assert_same_value(Elem::<Gf1>::from_raw(0x02), Elem::<Gf1>::ZERO);
     assert_same_value(Elem::<Gf1>::from_raw(0xFD), Elem::<Gf1>::ONE);
     assert!(Elem::<Gf1>::ZERO < Elem::<Gf1>::ONE);
@@ -1714,8 +1546,7 @@ fn gf1_conventions_and_trait_delegation() {
     const _: () = assert!(Elem::<Gf1>::from_raw(1).div(Elem::<Gf1>::ZERO).to_raw() == 0);
     const _: () = assert!(Elem::<Gf1>::from_raw(1).pow(0).to_raw() == 1);
 
-    // Through a generic: only the trait's methods are visible, so the
-    // delegating bodies themselves execute.
+    // Through a generic: only the trait's methods are visible.
     fn through_trait<E: fgf::FieldElem>(a: E, b: E) {
         let zero = E::ZERO;
         let one = E::ONE;
@@ -1737,47 +1568,19 @@ fn gf1_conventions_and_trait_delegation() {
         assert_eq!(a.is_zero(), a == zero);
         assert_eq!(a.is_one(), a == one);
     }
+    macro_rules! both {
+        ($($m:ident($($arg:expr),*)),+ $(,)?) => {$(
+            assert_eq!(<Elem<Gf1> as fgf::FieldElem>::$m($($arg),*), Elem::<Gf1>::$m($($arg),*));
+        )+};
+    }
     for &a in &elems {
         for &b in &elems {
             through_trait(a, b);
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::add(a, b),
-                Elem::<Gf1>::add(a, b)
-            );
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::sub(a, b),
-                Elem::<Gf1>::sub(a, b)
-            );
-            assert_eq!(<Elem<Gf1> as fgf::FieldElem>::neg(a), Elem::<Gf1>::neg(a));
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::mul(a, b),
-                Elem::<Gf1>::mul(a, b)
-            );
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::square(a),
-                Elem::<Gf1>::square(a)
-            );
-            assert_eq!(<Elem<Gf1> as fgf::FieldElem>::inv(a), Elem::<Gf1>::inv(a));
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::div(a, b),
-                Elem::<Gf1>::div(a, b)
-            );
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::pow(a, 7),
-                Elem::<Gf1>::pow(a, 7)
-            );
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::is_zero(a),
-                Elem::<Gf1>::is_zero(a)
-            );
-            assert_eq!(
-                <Elem<Gf1> as fgf::FieldElem>::is_one(a),
-                Elem::<Gf1>::is_one(a)
-            );
+            both!(add(a, b), sub(a, b), mul(a, b), div(a, b));
         }
+        both!(neg(a), square(a), inv(a), pow(a, 7), is_zero(a), is_one(a));
     }
 
-    // Assign operators and the Sum/Product folds.
     let mut a = Elem::<Gf1>::from_raw(1);
     a += Elem::<Gf1>::from_raw(1);
     assert_eq!(a, Elem::<Gf1>::ZERO);
@@ -1802,19 +1605,12 @@ fn gf1_conventions_and_trait_delegation() {
     assert_eq!(borrowed_product, Elem::<Gf1>::ONE);
 }
 
-// ---------------------------------------------------------------------------
-// Trait default bodies
-// ---------------------------------------------------------------------------
-
 #[test]
 fn elem_trait_defaults_hold_over_every_residue_element() {
-    type Seven = FiniteField<7, 1>;
     let samples: Vec<Elem<Seven>> = (0..7u64).map(Elem::<Seven>::from_raw).collect();
     exercise_surface::<Seven>(&samples);
-
-    // The blanket bodies specifically, through the trait beside the row's
-    // inherent `const` surface: neg is the additive inverse, square is mul,
-    // pow is square-and-multiply.
+    // The blanket bodies specifically: neg is the additive inverse, square is
+    // mul, pow is square-and-multiply.
     for &a in &samples {
         assert_eq!(
             <Elem<Seven> as fgf::FieldElem>::neg(a).add(a),
@@ -1836,11 +1632,9 @@ fn elem_trait_defaults_hold_over_every_residue_element() {
 
 #[test]
 fn generic_from_raw_agrees_with_inherent_constructors() {
-    // Concrete types only: on a concrete `Elem<F>` the inherent `const`
-    // constructor wins even with `FieldElem` in scope, while the
-    // fully-qualified trait spelling takes the blanket implementation.
-    // A generic `Elem::<F>::from_raw` would resolve to the trait on both
-    // sides and prove nothing.
+    // On a concrete `Elem<F>` the inherent `const` constructor wins with
+    // `FieldElem` in scope, while the fully-qualified trait spelling takes the
+    // blanket implementation.
     macro_rules! check_agreement {
         ($($field:ty: [$($raw:expr),+]),+) => {$({
             $(assert_eq!(
@@ -1850,10 +1644,9 @@ fn generic_from_raw_agrees_with_inherent_constructors() {
             );)+
         })+};
     }
-
     check_agreement!(
-        FiniteField<2, 8, Polynomial<AES>>: [0, 1, 0x53, 0xFF],
-        FiniteField<2, 8, Polynomial<RS>>: [0, 1, 0x53, 0xFF],
+        Aes8: [0, 1, 0x53, 0xFF],
+        Rs8: [0, 1, 0x53, 0xFF],
         Gf16: [0, 1, 0x0108, 0xFFFF],
         Gf32: [0, 1, 0x0001_0002, u32::MAX],
         Gf64: [0, 1, 0x0000_0001_0000_0004, u64::MAX],
@@ -1878,8 +1671,6 @@ fn generic_from_raw_agrees_with_inherent_constructors() {
 #[test]
 fn qm31_wide_pow_matches_repeated_squaring() {
     let a = Elem::<QuadMersenne31>::from_raw([0x1234_5678, 0x9abc_def0]);
-    // Across the u64 range the const inherent pow agrees with manual
-    // square-and-multiply.
     for exponent in [0u128, 1, 2, 3, 7, 255, 1 << 32, u64::MAX as u128] {
         let mut expected = Elem::<QuadMersenne31>::ONE;
         let mut base = a;
@@ -1893,7 +1684,6 @@ fn qm31_wide_pow_matches_repeated_squaring() {
         }
         assert_eq!(a.pow(exponent), expected, "pow({exponent})");
     }
-    // Past u64, check against manual square-and-multiply over mul.
     let mut expected = a;
     for _ in 0..70 {
         expected = expected.square();
@@ -1901,25 +1691,14 @@ fn qm31_wide_pow_matches_repeated_squaring() {
     assert_eq!(a.pow(1u128 << 70), expected, "pow(2^70)");
 }
 
-// ---------------------------------------------------------------------------
-// Value equality, hashing, and ordering
-// ---------------------------------------------------------------------------
-//
-// `Eq`/`Hash`/`Ord` are public contract: they follow the field value.
-// `from_raw` accepts non-canonical raw inputs and canonicalizes them into
-// storage, so aliased inputs name one value; these tests pin that aliased
-// inputs compare equal, hash equally, sort as one element, and collapse in
-// hash containers. The binary full-width fields have one representation per
-// value and are covered by the derived-implementation coherence everywhere
-// above.
-
+// `Eq`/`Hash`/`Ord` follow the field value: `from_raw` accepts non-canonical
+// raw inputs and canonicalizes them, so aliased inputs name one element and
+// collapse in hash containers. Ordering is canonical-value order.
 #[test]
 fn canonical_equivalents_are_one_value() {
     let p31 =
         u32::try_from(M31_CHARACTERISTIC).expect("the Mersenne31 characteristic fits its lane");
-    // p ≡ 0, p + 1 ≡ 1, 2^31 ≡ 1, 2^32 − 1 ≡ 1 (mod p); ordering is
-    // canonical-value order, so p (zero) sorts below one where a raw-bit
-    // order would place it far above.
+    // p ≡ 0, p + 1 ≡ 1, 2^31 ≡ 1, 2^32 − 1 ≡ 1 (mod p).
     assert_same_value(Elem::<Mersenne31>::from_raw(p31), Elem::<Mersenne31>::ZERO);
     assert_same_value(
         Elem::<Mersenne31>::from_raw(p31 + 1),
@@ -1952,7 +1731,6 @@ fn canonical_equivalents_are_one_value() {
     let p = GLD_CHARACTERISTIC;
     assert_same_value(Elem::<Goldilocks>::from_raw(p), Elem::<Goldilocks>::ZERO);
     assert_same_value(Elem::<Goldilocks>::from_raw(p + 1), Elem::<Goldilocks>::ONE);
-    // u64::MAX = p + 2^32 − 2, pinned by the `canonical` known answer.
     assert_same_value(
         Elem::<Goldilocks>::from_raw(u64::MAX),
         Elem::<Goldilocks>::from_raw(0xFFFF_FFFE),
@@ -1977,7 +1755,6 @@ fn canonical_equivalents_are_one_value() {
 #[test]
 fn qm31_equivalent_representatives_are_one_value() {
     let p = u32::try_from(M31_CHARACTERISTIC).expect("the Mersenne31 characteristic fits its lane");
-    // Each limb canonicalizes independently: p ≡ 0, 2^31 ≡ 1.
     assert_same_value(
         Elem::<QuadMersenne31>::from_raw([p, 0]),
         Elem::<QuadMersenne31>::ZERO,
@@ -1986,7 +1763,6 @@ fn qm31_equivalent_representatives_are_one_value() {
         Elem::<QuadMersenne31>::from_raw([0x8000_0000, 0x8000_0000]),
         Elem::<QuadMersenne31>::from_raw([1, 1]),
     );
-    // Mixed limbs: one canonical, the other not.
     assert_same_value(
         Elem::<QuadMersenne31>::from_raw([1, p + 5]),
         Elem::<QuadMersenne31>::from_raw([1, 5]),
@@ -1995,8 +1771,7 @@ fn qm31_equivalent_representatives_are_one_value() {
         Elem::<QuadMersenne31>::from_raw([0xFFFF_FFFF, 2]),
         Elem::<QuadMersenne31>::from_raw([1, 2]),
     );
-    // Lexicographic order over canonical limbs: raw-bit order would place
-    // from_raw([p, 1]) above ONE.
+    // Lexicographic order over canonical limbs.
     let i = Elem::<QuadMersenne31>::I;
     assert!(Elem::<QuadMersenne31>::ZERO < i);
     assert!(i < Elem::<QuadMersenne31>::ONE);

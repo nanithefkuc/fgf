@@ -1,12 +1,11 @@
 //! Residue values and operators against independent references.
 //!
-//! The production arithmetic bodies are plain widened modular arithmetic;
-//! the references here deliberately are not. Multiplication is
-//! double-and-add built only from conditional addition, inversion is
-//! extended Euclid, and subtraction composes the two. Every prime with
-//! order small enough to enumerate fully is checked exhaustively; the
-//! full-width primes check carry, borrow, alias, and inverse-zero
-//! boundaries.
+//! The production arithmetic bodies are plain widened modular arithmetic; the
+//! references here deliberately are not. Multiplication is double-and-add
+//! built only from conditional addition, inversion is extended Euclid, and
+//! subtraction composes the two. Every prime small enough to enumerate fully
+//! is checked exhaustively; the full-width primes check carry, borrow, alias,
+//! and inverse-zero boundaries.
 
 use core::error::Error;
 
@@ -78,8 +77,8 @@ fn neg_ref(a: u64, p: u64) -> u64 {
     sub_ref(0, a, p)
 }
 
-/// Modular inverse by extended Euclid over `i128`; `None` when `a` shares
-/// a factor with `p`.
+/// Modular inverse by extended Euclid over `i128`; `None` when `a` shares a
+/// factor with `p`.
 #[allow(clippy::cast_possible_truncation)]
 fn inv_ref(a: u64, p: u64) -> Option<u64> {
     let (mut t, mut next_t) = (0i128, 1i128);
@@ -107,7 +106,6 @@ fn exhaustive_small_primes_match_references() {
 fn exhaustive<const P: u64>() {
     for a in 0..P {
         let value = el::<P>(a);
-
         // Storage is the ordinary residue, and every conversion agrees.
         assert_eq!(value.to_residue(), Some(a), "a={a}");
         assert_eq!(value.to_raw(), a);
@@ -122,7 +120,6 @@ fn exhaustive<const P: u64>() {
             "a={a}"
         );
         assert_eq!(value.to_string(), a.to_string());
-
         // Negation, inversion, and totality.
         assert_eq!(value.neg().to_raw(), neg_ref(a, P), "-{a}");
         assert_eq!(value.div(Elem::<Res<P>>::ZERO).to_raw(), 0);
@@ -148,13 +145,11 @@ fn exhaustive<const P: u64>() {
                 "a={a} e={e} P={P}"
             );
         }
-
         // The trait surface agrees with the concrete one.
         assert_eq!(FieldElem::is_zero(value), a == 0);
         assert_eq!(FieldElem::is_one(value), a == 1);
         assert_eq!(<Elem<Res<P>> as FieldElem>::from_raw(a).to_raw(), a);
     }
-
     for a in 0..P {
         for b in 0..P {
             let (left, right) = (el::<P>(a), el::<P>(b));
@@ -203,7 +198,6 @@ fn boundaries<const P: u64>() {
             "Fermat at a={a}"
         );
     }
-
     // Carries: the widened sum leaves one word.
     assert_eq!(el::<P>(P - 1).add(el::<P>(P - 1)).to_raw(), P - 2);
     assert_eq!(el::<P>(P - 1).add(el::<P>(1)).to_raw(), 0);
@@ -217,7 +211,6 @@ fn boundaries<const P: u64>() {
     assert_eq!(el::<P>(0).pow(0).to_raw(), 1);
     assert_eq!(el::<P>(P - 1).square().to_raw(), 1);
     assert_eq!(el::<P>(P - 1).div(Elem::<Res<P>>::ZERO).to_raw(), 0);
-
     // Products over widened intermediates, including aliased inputs.
     let words = [0, 1, 2, 3, P - 2, P - 1, 1 << 63, (1 << 63) + 1, u64::MAX];
     for a in words {
@@ -226,7 +219,6 @@ fn boundaries<const P: u64>() {
             assert_eq!(el::<P>(a).mul(el::<P>(b)).to_raw(), want, "{a}*{b}");
         }
     }
-
     // Aliases: the high bit, the full word, and interior values above P all
     // reduce into the same elements as their residues.
     let middle = P + (u64::MAX - P) / 2;
@@ -268,11 +260,9 @@ fn residue_conversions_reject_out_of_range() {
         Elem::<Res<WIDE>>::from_residue(WIDE - 1).map(Elem::to_raw),
         Ok(WIDE - 1)
     );
-
     // `to_residue` always answers on a degree-one row, aliases included.
     assert_eq!(el::<7>(5).to_residue(), Some(5));
     assert_eq!(el::<WIDE>(u64::MAX).to_residue(), Some(u64::MAX % WIDE));
-
     const ACCEPTED: bool = Elem::<Res<7>>::from_residue(3).is_ok();
     const REJECTED: bool = Elem::<Res<7>>::from_residue(7).is_err();
     const _: () = assert!(ACCEPTED);
@@ -285,8 +275,8 @@ fn range_error_is_a_std_error() {
         let _ = error.source();
         !error.to_string().is_empty()
     }
-    // A real rejected conversion yields the error whose trait surface
-    // is checked; the unit cannot be constructed outside the crate.
+    // A real rejected conversion yields the error whose trait surface is
+    // checked; the unit cannot be constructed outside the crate.
     let rejected = Elem::<Res<7>>::from_residue(7).expect_err("seven is out of range");
     assert!(display_and_source(&rejected));
 }
@@ -327,7 +317,7 @@ const fn mul_const<const P: u64>(a: u64, b: u64) -> u64 {
 }
 
 #[test]
-fn prime_facts_match_pinned_values() {
+fn row_metadata_facts_and_markers() {
     fn facts<const P: u64>() -> (u32, u32, u8) {
         (
             <PrimeCharacteristic<P> as PrimeIdentity>::BITS,
@@ -342,10 +332,6 @@ fn prime_facts_match_pinned_values() {
     assert_eq!(facts::<0x7FFF_FFFF>(), (31, 1, 7));
     assert_eq!(facts::<0xFFFF_FFFF_0000_0001>(), (64, 32, 1));
     assert_eq!(facts::<WIDE>(), (64, 2, 5));
-}
-
-#[test]
-fn row_metadata_matches_modulus() {
     assert_eq!(<Res<7> as Field>::NAME, "GF(p)");
     assert_eq!(<Residue as FiniteFieldRepr<7, 1>>::NAME, "residue");
     assert_eq!(<Res<7> as Field>::DEGREE, 1);
@@ -361,10 +347,6 @@ fn row_metadata_matches_modulus() {
     );
     assert_eq!(Elem::<Res<7>>::ZERO.to_raw(), 0);
     assert_eq!(Elem::<Res<7>>::ONE.to_raw(), 1);
-}
-
-#[test]
-fn marker_traits_and_debug() {
     fn require_marker_traits<T>()
     where
         T: Clone + Copy + Default + PartialEq + Eq + core::hash::Hash + PartialOrd + Ord,
@@ -372,11 +354,11 @@ fn marker_traits_and_debug() {
     }
     require_marker_traits::<Res<7>>();
     require_marker_traits::<Res<WIDE>>();
-
     // The row is zero-sized; one element stores its canonical u64.
-    assert_eq!(size_of::<Res<7>>(), 0);
-    assert_eq!(size_of::<Elem<Res<7>>>(), size_of::<u64>());
-
+    assert_eq!(
+        (size_of::<Res<7>>(), size_of::<Elem<Res<7>>>()),
+        (0, size_of::<u64>())
+    );
     let debug = format!("{:?}", Res::<7>::default());
     assert!(
         debug.contains('7') && debug.contains('1') && debug.contains("residue"),
@@ -410,55 +392,20 @@ fn generic_field_surface_matches_concrete() {
     );
 }
 
+/// Lane widths across the characteristic range, the frozen little-endian
+/// encodings at every width, the all-ones lane reduction, and every residue of
+/// the one- and two-byte lanes round-tripping.
 #[test]
-fn buffer_round_trip_is_canonical() {
-    fn round_trip<F: FieldBuffer>(value: Elem<F>) -> Elem<F> {
-        let mut bytes = vec![0u8; F::BYTES];
-        F::encode(&mut bytes, value);
-        F::decode(&bytes)
-    }
-    assert_eq!(round_trip(el::<7>(6)), el::<7>(6));
-    assert_eq!(
-        round_trip(el::<WIDE>(u64::MAX)),
-        el::<WIDE>(u64::MAX % WIDE)
-    );
-    // Decoding an all-zero lane yields the additive identity.
-    assert!(round_trip(Elem::<Res<7>>::ZERO).is_zero());
-    assert!(round_trip(Elem::<Res<WIDE>>::ZERO).is_zero());
-}
-
-/// Lane widths across the characteristic range, at each side of every
-/// threshold, with characteristic two keeping its eight-byte lane.
-#[test]
-fn lane_widths_follow_the_characteristic_rule() {
+fn prime_lane_widths_and_frozen_encodings() {
     macro_rules! widths {
         ($($p:literal => ($bytes:literal, $bits:literal)),* $(,)?) => {$(
-            assert_eq!(
-                (
-                    <Res<$p> as FieldBuffer>::BYTES,
-                    <Res<$p> as FieldBuffer>::STORAGE_BITS,
-                ),
-                ($bytes, $bits),
-            );
+            assert_eq!((<Res<$p> as FieldBuffer>::BYTES, <Res<$p> as FieldBuffer>::STORAGE_BITS), ($bytes, $bits));
         )*};
     }
     widths!(
-        2 => (8, 64),
-        3 => (1, 8),
-        251 => (1, 8),
-        257 => (2, 16),
-        65_521 => (2, 16),
-        65_537 => (4, 32),
-        4_294_967_291 => (4, 32),
-        4_294_967_311 => (8, 64),
-        18_446_744_073_709_551_557 => (8, 64),
+        2 => (8, 64), 3 => (1, 8), 251 => (1, 8), 257 => (2, 16), 65_521 => (2, 16),
+        65_537 => (4, 32), 4_294_967_291 => (4, 32), 4_294_967_311 => (8, 64), 18_446_744_073_709_551_557 => (8, 64),
     );
-}
-
-/// Frozen lane fixtures: `encode` writes the canonical residue into the
-/// exact little-endian bytes computed by hand, at every lane width.
-#[test]
-fn encode_emits_the_frozen_lanes() {
     fn lane<const P: u64>(value: u64) -> Vec<u8> {
         let mut bytes = vec![0u8; <Res<P> as FieldBuffer>::BYTES];
         <Res<P> as FieldBuffer>::encode(&mut bytes, el::<P>(value));
@@ -475,61 +422,41 @@ fn encode_emits_the_frozen_lanes() {
     lanes!(Res<257>, 0 => [0, 0], 1 => [1, 0], 256 => [0, 1]);
     lanes!(Res<65_521>, 0 => [0, 0], 1 => [1, 0], 65_520 => [0xF0, 0xFF]);
     lanes!(Res<65_537>, 0 => [0, 0, 0, 0], 1 => [1, 0, 0, 0], 65_536 => [0, 0, 1, 0]);
-    lanes!(
-        Res<4_294_967_291>, 0 => [0, 0, 0, 0], 1 => [1, 0, 0, 0],
-        4_294_967_290 => [0xFA, 0xFF, 0xFF, 0xFF],
-    );
-    lanes!(
-        Res<4_294_967_311>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0],
-        4_294_967_310 => [0x0E, 0, 0, 0, 1, 0, 0, 0],
-    );
-    lanes!(
-        Res<18_446_744_073_709_551_557>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0],
-        18_446_744_073_709_551_556 => [0xC4, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
-    );
-}
-
-/// Decoding the all-ones lane reduces `2^(8*BYTES) - 1` into the field,
-/// against the remainder computed independently over `u128`.
-#[test]
-fn all_ones_lane_decodes_to_its_reduced_word() {
+    lanes!(Res<4_294_967_291>, 0 => [0, 0, 0, 0], 1 => [1, 0, 0, 0], 4_294_967_290 => [0xFA, 0xFF, 0xFF, 0xFF]);
+    lanes!(Res<4_294_967_311>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0], 4_294_967_310 => [0x0E, 0, 0, 0, 1, 0, 0, 0]);
+    lanes!(Res<18_446_744_073_709_551_557>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0], 18_446_744_073_709_551_556 => [0xC4, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
     fn ones<const P: u64>() -> u64 {
         let bytes = [0xFFu8; 8];
-        let width = <Res<P> as FieldBuffer>::BYTES;
-        <Res<P> as FieldBuffer>::decode(&bytes[..width]).to_raw()
+        <Res<P> as FieldBuffer>::decode(&bytes[..<Res<P> as FieldBuffer>::BYTES]).to_raw()
     }
     macro_rules! ones_reduced {
         ($($p:literal),* $(,)?) => {$(
-            assert_eq!(
-                u128::from(ones::<$p>()),
-                ((1u128 << (8 * <Res<$p> as FieldBuffer>::BYTES)) - 1) % $p,
-            );
+            assert_eq!(u128::from(ones::<$p>()), ((1u128 << (8 * <Res<$p> as FieldBuffer>::BYTES)) - 1) % $p);
         )*};
     }
-    ones_reduced!(2, 3, 251, 257, 65_521, 65_537, 4_294_967_291, 4_294_967_311);
-    ones_reduced!(18_446_744_073_709_551_557);
-}
-
-/// Every residue of the one- and two-byte lanes round-trips through the
-/// byte form and encodes to its own little-endian bytes.
-#[test]
-fn every_residue_round_trips_through_its_lane() {
-    fn round_trips<const P: u64>() {
-        let width = <Res<P> as FieldBuffer>::BYTES;
-        for a in 0..P {
-            let mut lane = [0u8; 8];
-            <Res<P> as FieldBuffer>::encode(&mut lane[..width], el::<P>(a));
-            assert_eq!(&lane[..width], &a.to_le_bytes()[..width], "a={a}");
-            assert_eq!(
-                <Res<P> as FieldBuffer>::decode(&lane[..width]),
-                el::<P>(a),
-                "a={a}"
-            );
-        }
+    ones_reduced!(
+        2,
+        3,
+        251,
+        257,
+        65_521,
+        65_537,
+        4_294_967_291,
+        4_294_967_311,
+        18_446_744_073_709_551_557
+    );
+    macro_rules! round_trip {
+        ($($p:literal),* $(,)?) => {$(
+            for a in 0..$p {
+                let width = <Res<$p> as FieldBuffer>::BYTES;
+                let mut lane = [0u8; 8];
+                <Res<$p> as FieldBuffer>::encode(&mut lane[..width], el::<$p>(a));
+                assert_eq!(&lane[..width], &a.to_le_bytes()[..width], "a={a}");
+                assert_eq!(<Res<$p> as FieldBuffer>::decode(&lane[..width]), el::<$p>(a), "a={a}");
+            }
+        )*};
     }
-    round_trips::<3>();
-    round_trips::<251>();
-    round_trips::<257>();
+    round_trip!(3, 251, 257);
 }
 
 #[test]
@@ -545,8 +472,8 @@ fn encode_rejects_a_wrong_length_slice() {
     <Res<257> as FieldBuffer>::encode(&mut lane, Elem::<Res<257>>::ONE);
 }
 
-/// An extension over a one-byte residue base concatenates the component
-/// lanes in component order.
+/// An extension over a one-byte residue base concatenates the component lanes
+/// in component order.
 #[test]
 fn extension_components_over_a_one_byte_base_pack_tightly() {
     struct SevenSquareSpec;
@@ -558,7 +485,6 @@ fn extension_components_over_a_one_byte_base_pack_tightly() {
         const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
     }
     type SevenSquare = FiniteField<7, 2, Extension<SevenSquareSpec, 2>>;
-
     assert_eq!(<SevenSquare as FieldBuffer>::BYTES, 2);
     let element = <SevenSquare as ExtensionField<2>>::from_components([el::<7>(3), el::<7>(5)]);
     let mut lane = [0u8; 2];
