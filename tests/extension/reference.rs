@@ -16,157 +16,149 @@ use fgf::extension::{
     Extension, ExtensionField, ExtensionSpec, PackedPadded, QuadMersenne31, Relation,
 };
 use fgf::maps::Embedding;
-use fgf::prime::Mersenne31;
-use fgf::prime::{Goldilocks, PrimeIdentity};
+use fgf::prime::{Goldilocks, Mersenne31, PrimeIdentity};
 use fgf::{Elem, Field, FieldElem, FiniteField};
 
-// ---------------------------------------------------------------------------
-// Rows under test
-// ---------------------------------------------------------------------------
-
-/// GF(4) as `t^2 + t + 1` over the residue row at two, which is not a
-/// binary presentation.
-struct Gf4Spec;
-impl ExtensionSpec<2> for Gf4Spec {
-    type Base = FiniteField<2, 1>;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(4) over residues";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
+/// Declares one extension spec and its row alias. The relation is monic,
+/// with the constant coefficient first in base coordinates or words.
+macro_rules! spec {
+    ($spec:ident, $row:ident, $p:literal, $n:literal, $base:ty, $degree:literal,
+     $storage:ty, $name:literal, $relation:expr) => {
+        struct $spec;
+        impl ExtensionSpec<$degree> for $spec {
+            type Base = $base;
+            type Storage = $storage;
+            const NAME: &'static str = $name;
+            const RELATION: Relation = $relation;
+        }
+        type $row = FiniteField<$p, $n, Extension<$spec, $degree>>;
+    };
 }
-type Gf4Row = FiniteField<2, 2, Extension<Gf4Spec, 2>>;
 
-/// GF(8) as `x^3 + x + 1` over GF(2).
-struct Gf8Spec;
-impl ExtensionSpec<3> for Gf8Spec {
-    type Base = FiniteField<2, 1, Polynomial<3>>;
-    type Storage = PackedPadded<u8>;
-    const NAME: &'static str = "GF(8)";
-    const RELATION: Relation =
-        Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1, 0]);
-}
-type Gf8Row = FiniteField<2, 3, Extension<Gf8Spec, 3>>;
-
-/// GF(64) as `t^2 + alpha*t + 1` over GF(8): a depth-two tower whose base
-/// is a non-quadratic extension.
-struct Gf64Spec;
-impl ExtensionSpec<2> for Gf64Spec {
-    type Base = Gf8Row;
-    type Storage = PackedPadded<u8>;
-    const NAME: &'static str = "GF(64)";
-    const RELATION: Relation = Relation::from_binary_words::<Gf8Row>(&[1, 2]);
-}
-type Gf64Row = FiniteField<2, 6, Extension<Gf64Spec, 2>>;
-
-/// GF(2^4) as `t^2 + t + omega` over the flat GF(4): component storage
-/// over a binary base.
+/// The flat GF(4): one coordinate per bit of its byte word.
 type FlatGf4 = FiniteField<2, 2, Polynomial<7>>;
-struct BinaryComponentsSpec;
-impl ExtensionSpec<2> for BinaryComponentsSpec {
-    type Base = FlatGf4;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(2^4) in components";
-    const RELATION: Relation = Relation::from_binary_words::<FlatGf4>(&[2, 1]);
-}
-type BinaryComponents = FiniteField<2, 4, Extension<BinaryComponentsSpec, 2>>;
+/// The normal-basis GF(4), whose raw word one is not the field one.
+type Normal4 = FiniteField<2, 2, Normal<7, 2>>;
 
-/// Goldilocks squared as `t^2 - 7`.
-struct GoldilocksSquareSpec;
-impl ExtensionSpec<2> for GoldilocksSquareSpec {
-    type Base = Goldilocks;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(g^2)";
-    const RELATION: Relation = Relation::from_coordinates(&[0xFFFF_FFFF_0000_0001 - 7, 0]);
-}
-type GoldilocksSquare = FiniteField<0xFFFF_FFFF_0000_0001, 2, Extension<GoldilocksSquareSpec, 2>>;
+// GF(4) as `t^2 + t + 1` over the residue row at two, which is not a
+// binary presentation.
+spec!(Gf4Spec, Gf4Row, 2, 2, FiniteField<2, 1>, 2, fgf::extension::Components,
+    "GF(4) over residues", Relation::from_coordinates(&[1, 1]));
+// GF(8) as `x^3 + x + 1` over GF(2).
+spec!(Gf8Spec, Gf8Row, 2, 3, FiniteField<2, 1, Polynomial<3>>, 3, PackedPadded<u8>,
+    "GF(8)", Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1, 0]));
+// GF(64) as `t^2 + alpha*t + 1` over GF(8): a depth-two tower whose base
+// is a non-quadratic extension.
+spec!(
+    Gf64Spec,
+    Gf64Row,
+    2,
+    6,
+    Gf8Row,
+    2,
+    PackedPadded<u8>,
+    "GF(64)",
+    Relation::from_binary_words::<Gf8Row>(&[1, 2])
+);
+// GF(2^4) as `t^2 + t + omega` over the flat GF(4): component storage
+// over a binary base.
+spec!(
+    BinaryComponentsSpec,
+    BinaryComponents,
+    2,
+    4,
+    FlatGf4,
+    2,
+    fgf::extension::Components,
+    "GF(2^4) in components",
+    Relation::from_binary_words::<FlatGf4>(&[2, 1])
+);
+// Goldilocks squared as `t^2 - 7`.
+spec!(
+    GoldilocksSquareSpec,
+    GoldilocksSquare,
+    0xFFFF_FFFF_0000_0001,
+    2,
+    Goldilocks,
+    2,
+    fgf::extension::Components,
+    "GF(g^2)",
+    Relation::from_coordinates(&[0xFFFF_FFFF_0000_0001 - 7, 0])
+);
+// A custom GF(p^2) as `t^2 + 1` over Mersenne31, and `t^2 - (2 + i)`
+// above it: an extension over a custom extension base.
+spec!(
+    CustomComplexSpec,
+    CustomComplex,
+    0x7FFF_FFFF,
+    2,
+    Mersenne31,
+    2,
+    fgf::extension::Components,
+    "custom GF(p^2)",
+    Relation::from_coordinates(&[1, 0])
+);
+spec!(
+    OverCustomSpec,
+    OverCustom,
+    0x7FFF_FFFF,
+    4,
+    CustomComplex,
+    2,
+    fgf::extension::Components,
+    "GF(p^4) over custom",
+    Relation::from_coordinates(&[0x7FFF_FFFD, 0x7FFF_FFFE, 0, 0])
+);
+// The largest `u64` prime squared as `t^2 - 2`, two its smallest
+// quadratic nonresidue.
+spec!(WidePrimeSquareSpec, WidePrimeSquare, 0xFFFF_FFFF_FFFF_FFC5, 2,
+    FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1>, 2, fgf::extension::Components,
+    "wide GF(p^2)", Relation::from_coordinates(&[0xFFFF_FFFF_FFFF_FFC5 - 2, 0]));
+// GF(49) as `t^2 + t + 3` over the residue row at seven: a non-binomial
+// odd relation.
+spec!(Gf49FullSpec, Gf49Full, 7, 2, FiniteField<7, 1>, 2, fgf::extension::Components,
+    "GF(49) full relation", Relation::from_coordinates(&[3, 1]));
+// GF(125) as `x^3 + x + 1` over the residue row at five.
+spec!(Gf125Spec, Gf125, 5, 3, FiniteField<5, 1>, 3, fgf::extension::Components,
+    "GF(125)", Relation::from_coordinates(&[1, 1, 0]));
+// GF(625) as `t^4 + t^3 + t^2 + t + 3` over the residue row at five: a
+// quartic with every middle coefficient nonzero.
+spec!(Gf625Spec, Gf625, 5, 4, FiniteField<5, 1>, 4, fgf::extension::Components,
+    "GF(625)", Relation::from_coordinates(&[3, 1, 1, 1]));
+// GF(9) as `a^2 + 1` over the residue row at three, and `t^2 - (1 + a)`
+// above it: an odd depth-two tower. `-(1 + a)` in base components is
+// `(2, 2)`, then the zero linear coefficient.
+spec!(Gf9Spec, Gf9Row, 3, 2, FiniteField<3, 1>, 2, fgf::extension::Components,
+    "GF(9)", Relation::from_coordinates(&[1, 0]));
+spec!(
+    Gf81Spec,
+    Gf81Row,
+    3,
+    4,
+    Gf9Row,
+    2,
+    fgf::extension::Components,
+    "GF(81)",
+    Relation::from_coordinates(&[2, 2, 0, 0])
+);
+// A quadratic extension of the normal-basis GF(4): the base word one is
+// raw 3, so raw 1 is not field one anywhere on this tower. `t^2 + u*t +
+// b` with `u` the base one (raw 3) and `b` the base element of raw 2 is
+// irreducible by the Artin-Schreier criterion.
+spec!(
+    OverNormal4Spec,
+    OverNormal16,
+    2,
+    4,
+    Normal4,
+    2,
+    fgf::extension::Components,
+    "GF(16) over normal-basis GF(4)",
+    Relation::from_binary_words::<Normal4>(&[2, 3])
+);
 
-/// A custom GF(p^2) as `t^2 + 1` over Mersenne31, and `t^2 - (2 + i)`
-/// above it: an extension over a custom extension base.
-struct CustomComplexSpec;
-impl ExtensionSpec<2> for CustomComplexSpec {
-    type Base = Mersenne31;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "custom GF(p^2)";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 0]);
-}
-type CustomComplex = FiniteField<0x7FFF_FFFF, 2, Extension<CustomComplexSpec, 2>>;
-
-struct OverCustomSpec;
-impl ExtensionSpec<2> for OverCustomSpec {
-    type Base = CustomComplex;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(p^4) over custom";
-    const RELATION: Relation = Relation::from_coordinates(&[0x7FFF_FFFD, 0x7FFF_FFFE, 0, 0]);
-}
-type OverCustom = FiniteField<0x7FFF_FFFF, 4, Extension<OverCustomSpec, 2>>;
-
-/// The largest `u64` prime squared as `t^2 - 2`, two its smallest
-/// quadratic nonresidue.
-struct WidePrimeSquareSpec;
-impl ExtensionSpec<2> for WidePrimeSquareSpec {
-    type Base = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1>;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "wide GF(p^2)";
-    const RELATION: Relation = Relation::from_coordinates(&[0xFFFF_FFFF_FFFF_FFC5 - 2, 0]);
-}
-type WidePrimeSquare = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 2, Extension<WidePrimeSquareSpec, 2>>;
-
-/// GF(49) as `t^2 + t + 3` over the residue row at seven: a non-binomial
-/// odd relation.
-struct Gf49FullSpec;
-impl ExtensionSpec<2> for Gf49FullSpec {
-    type Base = FiniteField<7, 1>;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(49) full relation";
-    const RELATION: Relation = Relation::from_coordinates(&[3, 1]);
-}
-type Gf49Full = FiniteField<7, 2, Extension<Gf49FullSpec, 2>>;
-
-/// GF(125) as `x^3 + x + 1` over the residue row at five.
-struct Gf125Spec;
-impl ExtensionSpec<3> for Gf125Spec {
-    type Base = FiniteField<5, 1>;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(125)";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 1, 0]);
-}
-type Gf125 = FiniteField<5, 3, Extension<Gf125Spec, 3>>;
-
-/// GF(625) as `t^4 + t^3 + t^2 + t + 3` over the residue row at five: a
-/// quartic with every middle coefficient nonzero.
-struct Gf625Spec;
-impl ExtensionSpec<4> for Gf625Spec {
-    type Base = FiniteField<5, 1>;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(625)";
-    const RELATION: Relation = Relation::from_coordinates(&[3, 1, 1, 1]);
-}
-type Gf625 = FiniteField<5, 4, Extension<Gf625Spec, 4>>;
-
-/// GF(9) as `a^2 + 1` over the residue row at three, and `t^2 - (1 + a)`
-/// above it: an odd depth-two tower.
-struct Gf9Spec;
-impl ExtensionSpec<2> for Gf9Spec {
-    type Base = FiniteField<3, 1>;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(9)";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 0]);
-}
-type Gf9Row = FiniteField<3, 2, Extension<Gf9Spec, 2>>;
-
-struct Gf81Spec;
-impl ExtensionSpec<2> for Gf81Spec {
-    type Base = Gf9Row;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(81)";
-    // `-(1 + a)` in base components: `(-1, -1)`, then the zero linear
-    // coefficient.
-    const RELATION: Relation = Relation::from_coordinates(&[2, 2, 0, 0]);
-}
-type Gf81Row = FiniteField<3, 4, Extension<Gf81Spec, 2>>;
-
-// ---------------------------------------------------------------------------
-// The independent reference
-// ---------------------------------------------------------------------------
+type Gf16Tower = FiniteField<2, 16, Extension<fgf::binary::Rijndael16, 2>>;
+type FanPaar16Tower = FiniteField<2, 16, Extension<fgf::binary::FanPaar16, 2>>;
 
 /// One reference field: a prime field, or an extension by a monic
 /// relation whose non-leading coefficients are flattened base coordinates,
@@ -180,6 +172,24 @@ enum Reference {
         degree: usize,
         relation: Vec<Vec<u64>>,
     },
+}
+
+/// The prime field of `p`.
+fn prime(p: u64) -> Reference {
+    Reference::Prime(p)
+}
+
+/// The degree-`degree` extension of `base` by `relation`, constant term
+/// first.
+fn ext(base: Reference, degree: usize, relation: &[&[u64]]) -> Reference {
+    Reference::Extension {
+        base: Box::new(base),
+        degree,
+        relation: relation
+            .iter()
+            .map(|coefficient| coefficient.to_vec())
+            .collect(),
+    }
 }
 
 impl Reference {
@@ -214,22 +224,22 @@ impl Reference {
             Reference::Prime(_) => vec![1],
             Reference::Extension { base, .. } => {
                 let mut one = vec![0u64; self.words()];
-                let base_one = base.one();
-                one[..base_one.len()].copy_from_slice(&base_one);
+                one[..base.words()].copy_from_slice(&base.one());
                 one
             }
         }
     }
 
-    /// Coordinatewise sum and negation over the prime field.
+    /// Coordinatewise sum over the prime field.
     fn add(&self, a: &[u64], b: &[u64]) -> Vec<u64> {
-        let p = self.characteristic();
+        let p = u128::from(self.characteristic());
         a.iter()
             .zip(b)
-            .map(|(&x, &y)| ((u128::from(x) + u128::from(y)) % u128::from(p)) as u64)
+            .map(|(&x, &y)| ((u128::from(x) + u128::from(y)) % p) as u64)
             .collect()
     }
 
+    /// Coordinatewise negation over the prime field.
     fn neg(&self, a: &[u64]) -> Vec<u64> {
         let p = self.characteristic();
         a.iter().map(|&x| if x == 0 { 0 } else { p - x }).collect()
@@ -259,15 +269,14 @@ impl Reference {
                         *slot = base.add(slot, &product);
                     }
                 }
-                // `t^degree = -(relation[degree-1] t^(degree-1) + ... )`.
+                // `t^degree = -(relation[degree-1] t^(degree-1) + ...)`.
                 for k in (*degree..2 * degree - 1).rev() {
                     let top = wide[k].clone();
                     if top.iter().all(|&x| x == 0) {
                         continue;
                     }
                     for (j, coefficient) in relation.iter().enumerate() {
-                        let product = base.mul(&top, coefficient);
-                        let negated = base.neg(&product);
+                        let negated = base.neg(&base.mul(&top, coefficient));
                         let slot = &mut wide[k - degree + j];
                         *slot = base.add(slot, &negated);
                     }
@@ -368,7 +377,6 @@ leaf_coordinates!(FiniteField<2, 1, Polynomial<3>>);
 leaf_coordinates!(FiniteField<3, 1>);
 leaf_coordinates!(FiniteField<5, 1>);
 
-/// The flat GF(4): one coordinate per bit of its byte word.
 impl Coordinates for Elem<FlatGf4> {
     const WORDS: usize = 2;
     fn coordinates(self) -> Vec<u64> {
@@ -415,10 +423,6 @@ impl Coordinates for Elem<Normal4> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Exhaustive sweeps
-// ---------------------------------------------------------------------------
-
 /// Every element of a swept row, in flattened coordinate order.
 fn every_element<F: Field>() -> Vec<Elem<F>>
 where
@@ -440,6 +444,30 @@ where
         .collect()
 }
 
+/// The relation at the indeterminate, against the reference reduction:
+/// `f(t) = 0`, the top product reducing through the defining relation,
+/// exactly the reduction the reference applies.
+fn relation_at_indeterminate<F: ExtensionField<D>, const D: usize>(
+    reference: &Reference,
+    label: &str,
+) where
+    Elem<F>: Coordinates,
+{
+    let mut components = <F as ExtensionField<D>>::to_components(Elem::<F>::ZERO);
+    components[1] = Elem::<<F as ExtensionField<D>>::Base>::ONE;
+    let t = <F as ExtensionField<D>>::from_components(components);
+    let mut powers = vec![Elem::<F>::ONE, t];
+    while powers.len() < D {
+        powers.push(powers[powers.len() - 1].mul(t));
+    }
+    assert_eq!(
+        powers[D - 1].mul(t).coordinates(),
+        reference.mul(&powers[D - 1].coordinates(), &t.coordinates()),
+        "{}: f(t) = 0",
+        label
+    );
+}
+
 /// Sweep one row exhaustively against `reference`: every product pair,
 /// every inverse by brute force, the defining relation at the
 /// indeterminate, distributivity, the zero and one laws, and component
@@ -448,275 +476,141 @@ fn sweep<F: ExtensionField<D>, const D: usize>(reference: &Reference)
 where
     Elem<F>: Coordinates,
 {
+    let name = <F as Field>::NAME;
     let elements = every_element::<F>();
-    let zero = Elem::<F>::ZERO;
-    let one = Elem::<F>::ONE;
-    assert_eq!(
-        one.coordinates(),
-        reference.one(),
-        "{}: one",
-        <F as Field>::NAME
-    );
-    let mut indeterminate_components = <F as ExtensionField<D>>::to_components(Elem::<F>::ZERO);
-    indeterminate_components[1] = Elem::<<F as ExtensionField<D>>::Base>::ONE;
-    let t = <F as ExtensionField<D>>::from_components(indeterminate_components);
+    let (zero, one) = (Elem::<F>::ZERO, Elem::<F>::ONE);
+    assert_eq!(one.coordinates(), reference.one(), "{}: one", name);
+    let mut top_components = <F as ExtensionField<D>>::to_components(zero);
+    top_components[1] = Elem::<<F as ExtensionField<D>>::Base>::ONE;
+    let t = <F as ExtensionField<D>>::from_components(top_components);
     for (index, &a) in elements.iter().enumerate() {
         let a_coordinates = a.coordinates();
-        // Inverse: identity and brute force.
+        // Inverse: identity and brute force; zero maps to zero.
         if a == zero {
             assert_eq!(a.inv(), zero);
         } else {
-            assert_eq!(a.mul(a.inv()), one, "{}: a * a^-1", <F as Field>::NAME);
+            assert_eq!(a.mul(a.inv()), one, "{}: a * a^-1", name);
             assert_eq!(
                 a.inv().coordinates(),
                 reference.inv(&a_coordinates),
                 "{}: brute-force inverse",
-                <F as Field>::NAME
+                name
             );
         }
-        // Component round trip.
+        // Component round trip, and the zero and one laws.
+        let components = <F as ExtensionField<D>>::to_components(a);
         assert_eq!(
-            <F as ExtensionField<D>>::from_components(<F as ExtensionField<D>>::to_components(a)),
+            <F as ExtensionField<D>>::from_components(components),
             a,
-            "{}: components",
-            <F as Field>::NAME
+            "{}: comp",
+            name
         );
-        // Zero and one laws.
         assert_eq!(a.add(zero), a);
         assert_eq!(a.sub(a), zero);
         assert_eq!(a.add(a.neg()), zero);
         assert_eq!(a.mul(one), a);
         for &b in &elements {
-            // Product against the reference.
-            let product = a.mul(b);
+            let b_coordinates = b.coordinates();
             assert_eq!(
-                product.coordinates(),
-                reference.mul(&a_coordinates, &b.coordinates()),
+                a.mul(b).coordinates(),
+                reference.mul(&a_coordinates, &b_coordinates),
                 "{}: product of {index}",
-                <F as Field>::NAME
+                name
             );
-            assert_eq!(a.mul(b), b.mul(a), "{}: commutativity", <F as Field>::NAME);
+            assert_eq!(a.mul(b), b.mul(a), "{}: commutativity", name);
         }
-        // Distributivity on the element itself.
+        // Distributivity, addition, and negation against the reference.
         assert_eq!(
             a.mul(a.add(one)),
             a.mul(a).add(a),
             "{}: distributivity",
-            <F as Field>::NAME
+            name
         );
-        // Addition and negation against the reference.
         assert_eq!(
             a.add(t).coordinates(),
             reference.add(&a_coordinates, &t.coordinates()),
             "{}: addition",
-            <F as Field>::NAME
+            name
         );
         assert_eq!(
             a.neg().coordinates(),
             reference.neg(&a_coordinates),
             "{}: negation",
-            <F as Field>::NAME
+            name
         );
     }
-    // `f(t) = 0`: the top product reduces through the defining relation,
-    // exactly the reduction the reference applies.
-    let mut powers = vec![one, t];
-    while powers.len() < D {
-        powers.push(powers[powers.len() - 1].mul(t));
-    }
-    let top = powers[D - 1].mul(t);
-    assert_eq!(
-        top.coordinates(),
-        reference.mul(&powers[D - 1].coordinates(), &t.coordinates()),
-        "{}: f(t) = 0",
-        <F as Field>::NAME
-    );
+    relation_at_indeterminate::<F, D>(reference, name);
 }
 
-/// The reference of GF(49) as `t^2 - 3` over GF(7).
-fn gf49_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(7)),
-        degree: 2,
-        relation: vec![vec![4], vec![0]],
-    }
-}
-
-/// The reference of GF(4) over the residue row at two.
-fn gf4_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(2)),
-        degree: 2,
-        relation: vec![vec![1], vec![1]],
-    }
-}
-
-/// The reference of GF(8) as `x^3 + x + 1` over GF(2).
-fn gf8_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(2)),
-        degree: 3,
-        relation: vec![vec![1], vec![1], vec![0]],
-    }
-}
-
-/// The reference of GF(64) as `t^2 + alpha*t + 1` over GF(8), `alpha` the
-/// base indeterminate in flattened coordinates `[0, 1, 0]`.
-fn gf64_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(gf8_reference()),
-        degree: 2,
-        relation: vec![vec![1, 0, 0], vec![0, 1, 0]],
-    }
-}
-
-/// The reference of GF(2^4) as `t^2 + t + omega` over the flat GF(4),
-/// `omega` the base indeterminate with coordinates `[0, 1]`.
-fn binary_components_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Extension {
-            base: Box::new(Reference::Prime(2)),
-            degree: 2,
-            relation: vec![vec![1], vec![1]],
-        }),
-        degree: 2,
-        relation: vec![vec![0, 1], vec![1, 0]],
-    }
-}
-
-/// The reference of GF(49) as `t^2 + t + 3` over GF(7).
-fn gf49_full_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(7)),
-        degree: 2,
-        relation: vec![vec![3], vec![1]],
-    }
-}
-
-/// The reference of GF(125) as `x^3 + x + 1` over GF(5).
-fn gf125_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(5)),
-        degree: 3,
-        relation: vec![vec![1], vec![1], vec![0]],
-    }
-}
-
-/// The reference of GF(343) as `t^3 - 2` over GF(7).
-fn gf343_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(7)),
-        degree: 3,
-        relation: vec![vec![5], vec![0], vec![0]],
-    }
-}
-
-/// The reference of GF(625) as `t^4 + t^3 + t^2 + t + 3` over GF(5).
-fn gf625_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(5)),
-        degree: 4,
-        relation: vec![vec![3], vec![1], vec![1], vec![1]],
-    }
-}
-
-/// The reference of GF(81) as `t^2 - (1 + a)` over GF(9), itself
-/// `a^2 + 1` over GF(3); `1 + a` has flattened coordinates `[1, 1]`, so
-/// its negation is `[2, 2]`.
-fn gf81_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Extension {
-            base: Box::new(Reference::Prime(3)),
-            degree: 2,
-            relation: vec![vec![1], vec![0]],
-        }),
-        degree: 2,
-        relation: vec![vec![2, 2], vec![0, 0]],
-    }
-}
-
+/// Exhaustive reference sweeps over the odd-characteristic rows: the
+/// binomial and full-relation GF(49) quadratics, the odd cubic GF(125)
+/// and quartic GF(625), and the odd depth-two GF(81) tower.
 #[test]
-fn gf49_matches_the_reference_exhaustively() {
-    sweep::<Gf49, 2>(&gf49_reference());
+fn odd_rows_match_the_reference_exhaustively() {
+    sweep::<Gf49, 2>(&ext(prime(7), 2, &[&[4], &[0]]));
+    sweep::<Gf49Full, 2>(&ext(prime(7), 2, &[&[3], &[1]]));
+    sweep::<Gf125, 3>(&ext(prime(5), 3, &[&[1], &[1], &[0]]));
+    sweep::<Gf343, 3>(&ext(prime(7), 3, &[&[5], &[0], &[0]]));
+    sweep::<Gf625, 4>(&ext(prime(5), 4, &[&[3], &[1], &[1], &[1]]));
+    // `1 + a` in GF(9) has flattened coordinates `[1, 1]`, so its negation
+    // is `[2, 2]`.
+    sweep::<Gf81Row, 2>(&ext(
+        ext(prime(3), 2, &[&[1], &[0]]),
+        2,
+        &[&[2, 2], &[0, 0]],
+    ));
 }
 
+/// Exhaustive reference sweeps over the binary rows: the GF(4) row over
+/// residues, the GF(8) cubic, the depth-two GF(64) tower, and component
+/// storage over the flat GF(4).
 #[test]
-fn gf4_over_residues_matches_the_reference_exhaustively() {
-    sweep::<Gf4Row, 2>(&gf4_reference());
+fn binary_rows_match_the_reference_exhaustively() {
+    sweep::<Gf4Row, 2>(&ext(prime(2), 2, &[&[1], &[1]]));
+    sweep::<Gf8Row, 3>(&ext(prime(2), 3, &[&[1], &[1], &[0]]));
+    // `alpha`, the GF(8) indeterminate, has flattened coordinates
+    // `[0, 1, 0]`; `omega`, the flat GF(4) indeterminate, `[0, 1]`.
+    sweep::<Gf64Row, 2>(&ext(
+        ext(prime(2), 3, &[&[1], &[1], &[0]]),
+        2,
+        &[&[1, 0, 0], &[0, 1, 0]],
+    ));
+    sweep::<BinaryComponents, 2>(&ext(
+        ext(prime(2), 2, &[&[1], &[1]]),
+        2,
+        &[&[0, 1], &[1, 0]],
+    ));
 }
 
-#[test]
-fn gf8_matches_the_reference_exhaustively() {
-    sweep::<Gf8Row, 3>(&gf8_reference());
+/// One sampled element's flattened coordinates: coordinate `i` derives
+/// from `raw` with the salted multiplier, reduced modulo the
+/// characteristic.
+fn sampled(reference: &Reference, raw: u64, salt: u64) -> Vec<u64> {
+    (0..reference.words())
+        .map(|i| (raw.wrapping_mul(salt + i as u64)) % reference.characteristic())
+        .collect()
 }
-
-#[test]
-fn gf64_depth_two_tower_matches_the_reference_exhaustively() {
-    sweep::<Gf64Row, 2>(&gf64_reference());
-}
-
-#[test]
-fn binary_components_row_matches_the_reference_exhaustively() {
-    sweep::<BinaryComponents, 2>(&binary_components_reference());
-}
-
-#[test]
-fn gf49_full_relation_matches_the_reference_exhaustively() {
-    sweep::<Gf49Full, 2>(&gf49_full_reference());
-}
-
-#[test]
-fn gf125_matches_the_reference_exhaustively() {
-    sweep::<Gf125, 3>(&gf125_reference());
-}
-
-#[test]
-fn gf343_matches_the_reference_exhaustively() {
-    sweep::<Gf343, 3>(&gf343_reference());
-}
-
-#[test]
-fn gf625_quartic_matches_the_reference_exhaustively() {
-    sweep::<Gf625, 4>(&gf625_reference());
-}
-
-#[test]
-fn gf81_odd_depth_two_tower_matches_the_reference_exhaustively() {
-    sweep::<Gf81Row, 2>(&gf81_reference());
-}
-
-// ---------------------------------------------------------------------------
-// Full-width prime samples
-// ---------------------------------------------------------------------------
 
 /// Sample one extension row against `reference`: products, inverses,
-/// distributivity, the relation, and component round trips.
+/// distributivity, component round trips, and the relation.
 fn sample<F: ExtensionField<D>, const D: usize>(reference: &Reference, seed: u64)
 where
     Elem<F::Base>: Coordinates,
     Elem<F>: Coordinates,
 {
-    let mut rng = Sample { state: seed };
+    let name = <F as Field>::NAME;
     let one = Elem::<F>::ONE;
-    let mut indeterminate_components = <F as ExtensionField<D>>::to_components(Elem::<F>::ZERO);
-    indeterminate_components[1] = Elem::<F::Base>::ONE;
-    let t = <F as ExtensionField<D>>::from_components(indeterminate_components);
+    let mut rng = Sample { state: seed };
     for _ in 0..64 {
-        let raw_a = rng.next();
-        let raw_b = rng.next();
-        let a_coordinates: Vec<u64> = (0..<Elem<F> as Coordinates>::WORDS)
-            .map(|i| (raw_a.wrapping_mul(2_654_435_761 + i as u64)) % reference.characteristic())
-            .collect();
-        let b_coordinates: Vec<u64> = (0..<Elem<F> as Coordinates>::WORDS)
-            .map(|i| (raw_b.wrapping_mul(4_050_323_379 + i as u64)) % reference.characteristic())
-            .collect();
+        let a_coordinates = sampled(reference, rng.next(), 2_654_435_761);
+        let b_coordinates = sampled(reference, rng.next(), 4_050_323_379);
         let a = <Elem<F> as Coordinates>::element(&a_coordinates);
         let b = <Elem<F> as Coordinates>::element(&b_coordinates);
         assert_eq!(
             a.mul(b).coordinates(),
             reference.mul(&a_coordinates, &b_coordinates),
             "{}: sampled product",
-            <F as Field>::NAME
+            name
         );
         assert_eq!(a.mul(a.inv()), one);
         // The inverse is checked through the reference product: brute-force
@@ -725,88 +619,22 @@ where
             reference.mul(&a_coordinates, &a.inv().coordinates()),
             reference.one(),
             "{}: sampled inverse",
-            <F as Field>::NAME
+            name
         );
         assert_eq!(
             a.mul(b.add(one)),
             a.mul(b).add(a),
-            "{}: sampled distributivity",
-            <F as Field>::NAME
+            "{}: distributivity",
+            name
         );
-        assert_eq!(
-            <F as ExtensionField<D>>::from_components(<F as ExtensionField<D>>::to_components(a)),
-            a
-        );
+        let components = <F as ExtensionField<D>>::to_components(a);
+        assert_eq!(<F as ExtensionField<D>>::from_components(components), a);
     }
-    // The relation at the indeterminate, against the reference reduction.
-    let mut powers = vec![one, t];
-    while powers.len() < D {
-        powers.push(powers[powers.len() - 1].mul(t));
-    }
-    let top = powers[D - 1].mul(t);
-    assert_eq!(
-        top.coordinates(),
-        reference.mul(&powers[D - 1].coordinates(), &t.coordinates()),
-        "{}: sampled f(t) = 0",
-        <F as Field>::NAME
-    );
+    relation_at_indeterminate::<F, D>(reference, name);
 }
-
-/// The reference of the custom GF(p^2) as `t^2 + 1` over Mersenne31.
-fn custom_complex_reference() -> Reference {
-    Reference::Extension {
-        base: Box::new(Reference::Prime(0x7FFF_FFFF)),
-        degree: 2,
-        relation: vec![vec![1], vec![0]],
-    }
-}
-
-#[test]
-fn goldilocks_square_matches_the_reference_on_samples() {
-    sample::<GoldilocksSquare, 2>(
-        &Reference::Extension {
-            base: Box::new(Reference::Prime(0xFFFF_FFFF_0000_0001)),
-            degree: 2,
-            relation: vec![vec![0xFFFF_FFFF_0000_0001 - 7], vec![0]],
-        },
-        0x0B00,
-    );
-}
-
-#[test]
-fn wide_prime_square_matches_the_reference_on_samples() {
-    sample::<WidePrimeSquare, 2>(
-        &Reference::Extension {
-            base: Box::new(Reference::Prime(0xFFFF_FFFF_FFFF_FFC5)),
-            degree: 2,
-            relation: vec![vec![0xFFFF_FFFF_FFFF_FFC5 - 2], vec![0]],
-        },
-        0x0D00,
-    );
-}
-
-#[test]
-fn mersenne_custom_tower_matches_the_reference_on_samples() {
-    sample::<CustomComplex, 2>(&custom_complex_reference(), 0x1100);
-    sample::<OverCustom, 2>(
-        &Reference::Extension {
-            base: Box::new(custom_complex_reference()),
-            degree: 2,
-            relation: vec![vec![0x7FFF_FFFD, 0x7FFF_FFFE], vec![0, 0]],
-        },
-        0x1300,
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Degree-2 routing against the pow-based reference
-// ---------------------------------------------------------------------------
 
 /// The explicit pow-based reference of one base-into-row embedding: the
-/// scalar oracle the routing must match. The Frobenius is `x^|Base|`,
-/// the trace the sum of the two conjugates restricted to the source, and
-/// the norm the product restricted to the source; membership is the
-/// Frobenius fixed-point test.
+/// scalar oracle the routing must match. The Frobenius is `x^|Base|`.
 fn pow_frobenius<S: Field, T: Field<Characteristic = S::Characteristic>>(
     value: Elem<T>,
 ) -> Elem<T> {
@@ -820,7 +648,7 @@ fn pow_trace<S: Field, T: Field<Characteristic = S::Characteristic>>(
 ) -> Elem<S> {
     embedding
         .restrict(value + pow_frobenius::<S, T>(value))
-        .expect("a conjugate sum lies in the embedding image")
+        .expect("conjugate sum in the image")
 }
 
 /// The pow-based norm reference: `x * x^|S|` restricted to the source.
@@ -830,53 +658,49 @@ fn pow_norm<S: Field, T: Field<Characteristic = S::Characteristic>>(
 ) -> Elem<S> {
     embedding
         .restrict(value * pow_frobenius::<S, T>(value))
-        .expect("a conjugate product lies in the embedding image")
+        .expect("conjugate product in image")
 }
 
 /// Check one routed degree-2 pair element by element: the compact
 /// `frobenius`, `trace`, `norm`, `contains`, and `restrict` agree with
-/// the pow reference.
+/// the pow reference, and the routed Frobenius is an involution.
 fn check_routed<S: Field, T: Field<Characteristic = S::Characteristic>>(
     embedding: &Embedding<S, T>,
     value: Elem<T>,
 ) {
+    let name = <T as Field>::NAME;
     let expected_frobenius = pow_frobenius::<S, T>(value);
     assert_eq!(
         embedding.frobenius(value),
         expected_frobenius,
-        "{}: frobenius matches the pow reference",
-        <T as Field>::NAME
+        "{}: frobenius",
+        name
     );
     assert_eq!(
         embedding.trace(value),
         pow_trace::<S, T>(embedding, value),
-        "{}: trace matches the pow reference",
-        <T as Field>::NAME
+        "{}: trace",
+        name
     );
     assert_eq!(
         embedding.norm(value),
         pow_norm::<S, T>(embedding, value),
-        "{}: norm matches the pow reference",
-        <T as Field>::NAME
+        "{}: norm",
+        name
     );
-    let expected_contains = expected_frobenius == value;
-    assert_eq!(
-        embedding.contains(value),
-        expected_contains,
-        "{}: contains matches the fixed-point test",
-        <T as Field>::NAME
-    );
+    let member = expected_frobenius == value;
+    assert_eq!(embedding.contains(value), member, "{}: contains", name);
     assert_eq!(
         embedding.restrict(value).is_some(),
-        expected_contains,
-        "{}: restrict agrees with contains",
-        <T as Field>::NAME
+        member,
+        "{}: restrict",
+        name
     );
     assert_eq!(
         embedding.frobenius(embedding.frobenius(value)),
         value,
-        "{}: the routed Frobenius is an involution",
-        <T as Field>::NAME
+        "{}: involution",
+        name
     );
 }
 
@@ -910,23 +734,6 @@ where
     }
 }
 
-/// A quadratic extension of the normal-basis GF(4): the base word one is
-/// raw 3, so raw 1 is not field one anywhere on this tower. `t^2 + u*t +
-/// b` with `u` the base one (raw 3) and `b` the base element of raw 2 is
-/// irreducible by the Artin-Schreier criterion.
-type Normal4 = FiniteField<2, 2, Normal<7, 2>>;
-struct OverNormal4Spec;
-impl ExtensionSpec<2> for OverNormal4Spec {
-    type Base = Normal4;
-    type Storage = fgf::extension::Components;
-    const NAME: &'static str = "GF(16) over normal-basis GF(4)";
-    const RELATION: Relation = Relation::from_binary_words::<Normal4>(&[2, 3]);
-}
-type OverNormal16 = FiniteField<2, 4, Extension<OverNormal4Spec, 2>>;
-
-type Gf16Tower = FiniteField<2, 16, Extension<fgf::binary::Rijndael16, 2>>;
-type FanPaar16Tower = FiniteField<2, 16, Extension<fgf::binary::FanPaar16, 2>>;
-
 #[test]
 fn routed_degree2_matches_the_pow_reference_exhaustively() {
     // c1 = 0 (binomial), c1 = 1 in characteristic two, general c1 in odd
@@ -945,6 +752,27 @@ fn routed_degree2_matches_the_pow_reference_exhaustively() {
 fn routed_packed_towers_match_the_pow_reference_exhaustively() {
     sweep_indexed_pair::<FiniteField<2, 8, Polynomial<AES>>, Gf16Tower>();
     sweep_indexed_pair::<FiniteField<2, 8, Extension<fgf::binary::FanPaar8, 2>>, FanPaar16Tower>();
+}
+
+#[test]
+fn quad_mersenne31_routing_matches_the_pow_reference_on_samples() {
+    let embedding = Embedding::<Mersenne31, QuadMersenne31>::new();
+    let mut rng = Sample { state: 0xC01u64 };
+    for _ in 0..64 {
+        let re = Elem::<Mersenne31>::from_raw((rng.next() % Mersenne31::ORDER as u64) as u32);
+        let im = Elem::<Mersenne31>::from_raw((rng.next() % Mersenne31::ORDER as u64) as u32);
+        let value = Elem::<QuadMersenne31>::from_components([re, im]);
+        check_routed::<Mersenne31, QuadMersenne31>(&embedding, value);
+        // The inherent `const` conjugate/norm agree with the routed maps.
+        let conjugate = value.conjugate();
+        assert_eq!(conjugate.conjugate(), value, "conjugation is an involution");
+        assert_eq!(conjugate, embedding.frobenius(value));
+        assert_eq!(embedding.norm(value), value.norm());
+        assert_eq!(
+            value * conjugate,
+            Elem::<QuadMersenne31>::from_components([value.norm(), Elem::<Mersenne31>::ZERO])
+        );
+    }
 }
 
 /// Sample one relative-degree-2 row against the pow reference with the
@@ -985,38 +813,26 @@ where
 }
 
 #[test]
-fn quad_mersenne31_routing_matches_the_pow_reference_on_samples() {
-    let embedding = Embedding::<Mersenne31, QuadMersenne31>::new();
-    let mut rng = Sample { state: 0xC01u64 };
-    for _ in 0..64 {
-        let re = Elem::<Mersenne31>::from_raw((rng.next() % Mersenne31::ORDER as u64) as u32);
-        let im = Elem::<Mersenne31>::from_raw((rng.next() % Mersenne31::ORDER as u64) as u32);
-        let value = Elem::<QuadMersenne31>::from_components([re, im]);
-        check_routed::<Mersenne31, QuadMersenne31>(&embedding, value);
-        // The inherent `const` conjugate/norm agree with the routed maps.
-        let conjugate = value.conjugate();
-        assert_eq!(conjugate.conjugate(), value, "conjugation is an involution");
-        assert_eq!(conjugate, embedding.frobenius(value));
-        assert_eq!(embedding.norm(value), value.norm());
-        assert_eq!(
-            value * conjugate,
-            Elem::<QuadMersenne31>::from_components([value.norm(), Elem::<Mersenne31>::ZERO])
-        );
-    }
+fn wide_prime_squares_match_the_reference_on_samples() {
+    let p = 0xFFFF_FFFF_0000_0001;
+    let reference = ext(prime(p), 2, &[&[p - 7], &[0]]);
+    sample::<GoldilocksSquare, 2>(&reference, 0x0B00);
+    sample_pair::<GoldilocksSquare>(0x0B00, p);
+
+    let p = 0xFFFF_FFFF_FFFF_FFC5;
+    let reference = ext(prime(p), 2, &[&[p - 2], &[0]]);
+    sample::<WidePrimeSquare, 2>(&reference, 0x0D00);
+    sample_pair::<WidePrimeSquare>(0x0D00, p);
 }
 
 #[test]
-fn goldilocks_square_routing_matches_the_pow_reference_on_samples() {
-    sample_pair::<GoldilocksSquare>(0x0B00, Goldilocks::ORDER as u64);
-}
-
-#[test]
-fn wide_prime_square_routing_matches_the_pow_reference_on_samples() {
-    sample_pair::<WidePrimeSquare>(0x0D00, 0xFFFF_FFFF_FFFF_FFC5);
-}
-
-#[test]
-fn mersenne_custom_quadratic_routing_matches_the_pow_reference_on_samples() {
+fn mersenne_custom_tower_matches_the_reference_on_samples() {
+    let base = || ext(prime(0x7FFF_FFFF), 2, &[&[1], &[0]]);
+    sample::<CustomComplex, 2>(&base(), 0x1100);
+    sample::<OverCustom, 2>(
+        &ext(base(), 2, &[&[0x7FFF_FFFD, 0x7FFF_FFFE], &[0, 0]]),
+        0x1300,
+    );
     sample_pair::<CustomComplex>(0x1100, Mersenne31::ORDER as u64);
 }
 

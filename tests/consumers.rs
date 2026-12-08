@@ -1,12 +1,7 @@
-//! Downstream consumer matrix over the public API.
-//!
-//! Compiles and runs exactly what a downstream crate can see from outside:
-//! every shipped row through the generic [`Field`] surface, the degree-one
-//! rows through [`PrimeField`], every wire-format row through
-//! [`FieldBuffer`], every dispatchable row through the same bound, const
-//! constructors and arithmetic in real const contexts, and generic code
-//! whose raw word type is a primitive. Compile-fail counterparts live in
-//! `tests/compile_fail/` and run through `just compile-fail`.
+//! Downstream consumer matrix over the public API: every shipped row through
+//! the generic [`Field`], [`PrimeField`], and [`FieldBuffer`] surfaces, const
+//! constructors and arithmetic in real const contexts, and generic code over
+//! primitive raw words. Compile-fail counterparts live in `tests/compile_fail/`.
 
 // Toolchain-drift lint (not in the MSRV); see `src/lib.rs`.
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
@@ -37,38 +32,77 @@ type FanPaar16Row = FiniteField<2, 16, Extension<fgf::binary::FanPaar16, 2>>;
 type FanPaar32Row = FiniteField<2, 32, Extension<fgf::binary::FanPaar32, 2>>;
 type FanPaar64Row = FiniteField<2, 64, Extension<fgf::binary::FanPaar64, 2>>;
 
-/// A downstream extension specification over a shipped byte field with the
-/// Rijndael relation `t^2 + t + 0x20`, reaching the library-owned kernels.
-#[derive(Clone, Copy)]
-struct CustomSpec;
-
-impl ExtensionSpec<2> for CustomSpec {
-    type Base = FiniteField<2, 8, Polynomial<AES>>;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "custom GF(2^16)";
-    const RELATION: Relation =
-        Relation::from_binary_words::<FiniteField<2, 8, Polynomial<AES>>>(&[0x20, 1]);
+/// Declare downstream `Components`-storage extension markers from their coordinate relations, with each row alias.
+macro_rules! component_extensions {
+    ($($spec:ident => $row:ident: $p:literal, $n:literal, $deg:literal, $label:literal, $base:ty, [$($coord:expr),+ $(,)?];)+) => {$(
+        #[derive(Clone, Copy)]
+        struct $spec;
+        impl ExtensionSpec<$deg> for $spec {
+            type Base = $base;
+            type Storage = Components;
+            const NAME: &'static str = $label;
+            const RELATION: Relation = Relation::from_coordinates(&[$($coord),+]);
+        }
+        type $row = FiniteField<$p, $n, Extension<$spec, $deg>>;
+    )+};
 }
 
-type CustomGf16 = FiniteField<2, 16, Extension<CustomSpec, 2>>;
+/// Declare downstream packed-storage extension markers from their base-word relations, with each row alias.
+macro_rules! packed_extensions {
+    ($($spec:ident => $row:ident: $p:literal, $n:literal, $deg:literal, $label:literal, $base:ty, $storage:ty, [$($word:expr),+ $(,)?];)+) => {$(
+        #[derive(Clone, Copy)]
+        struct $spec;
+        impl ExtensionSpec<$deg> for $spec {
+            type Base = $base;
+            type Storage = $storage;
+            const NAME: &'static str = $label;
+            const RELATION: Relation = Relation::from_binary_words::<$base>(&[$($word),+]);
+        }
+        type $row = FiniteField<$p, $n, Extension<$spec, $deg>>;
+    )+};
+}
 
-/// Every byte-buffer row at degree eight and above, each driven through
-/// both the buffer and the packed-operation surface.
+// Odd-characteristic and nested custom rows: GF(49) as `t^2 - 3` and GF(7^4)
+// over it, Goldilocks squared, Mersenne31 cubed, BabyBear and KoalaBear to
+// the fourth, custom quadratics over Mersenne31 and QuadMersenne31, the widest
+// prime squared, and `t^2 + t + 1` over the residue row at two.
+#[rustfmt::skip]
+component_extensions!(
+    Gf49Spec => Gf49Row: 7, 2, 2, "GF(49)", Residue7, [4, 0];
+    NestedComponentSpec => NestedComponentRow: 7, 4, 2, "GF(7^4) over GF(7^2)", Gf49Row, [1, 1, 0, 0];
+    GoldilocksSquareSpec => GoldilocksSquare: 0xFFFF_FFFF_0000_0001, 2, 2, "GF(g^2)", Goldilocks, [0xFFFF_FFFF_0000_0001 - 7, 0];
+    MersenneCubeSpec => MersenneCube: 0x7FFF_FFFF, 3, 3, "GF((2^31 - 1)^3)", Mersenne31, [0x7FFF_FFFF - 5, 0, 0];
+    BabyBearFourthSpec => BabyBearFourth: 0x7800_0001, 4, 4, "BabyBear^4", FiniteField<0x7800_0001, 1>, [0x7800_0001 - 11, 0, 0, 0];
+    KoalaBearFourthSpec => KoalaBearFourth: 0x7F00_0001, 4, 4, "KoalaBear^4", FiniteField<0x7F00_0001, 1>, [0x7F00_0001 - 3, 0, 0, 0];
+    CustomComplexMersenneSpec => CustomComplexMersenne: 0x7FFF_FFFF, 2, 2, "custom GF(p^2)", Mersenne31, [1, 0];
+    OverCustomMersenneSpec => OverCustomMersenne: 0x7FFF_FFFF, 4, 2, "GF(p^4) over custom", CustomComplexMersenne, [0x7FFF_FFFF - 2, 0x7FFF_FFFF - 1, 0, 0];
+    OverQuadMersenneSpec => OverQuadMersenne: 0x7FFF_FFFF, 4, 2, "GF(((2^31 - 1)^2)^2)", QuadMersenne31, [0x7FFF_FFFF - 2, 0x7FFF_FFFF - 1, 0, 0];
+    WidePrimeSquareSpec => WidePrimeSquare: 0xFFFF_FFFF_FFFF_FFC5, 2, 2, "GF(p^2) at the widest prime", ResidueWide, [0xFFFF_FFFF_FFFF_FFC5 - 2, 0];
+    ResidueTwoSquareSpec => ResidueTwoSquare: 2, 2, 2, "GF(4) over residues", Residue2, [1, 1];
+);
+
+// A downstream extension over a shipped byte field with the Rijndael relation
+// `t^2 + t + 0x20`, then the cubic, degree-13, ordered-basis, and padded rows.
+#[rustfmt::skip]
+packed_extensions!(
+    CustomSpec => CustomGf16: 2, 16, 2, "custom GF(2^16)", FiniteField<2, 8, Polynomial<AES>>, Packed<u16>, [0x20, 1];
+    AesCubicSpec => AesCubic: 2, 24, 3, "GF(2^24)", FiniteField<2, 8, Polynomial<AES>>, PackedPadded<u32>, [1, 1, 0];
+    Degree13Spec => Degree13: 2, 13, 13, "GF(2^13)", FiniteField<2, 1, Polynomial<3>>, PackedPadded<u16>, [1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    Gf8CubicSpec => Gf8Cubic: 2, 3, 3, "GF(8)", FiniteField<2, 1, Polynomial<3>>, PackedPadded<u8>, [1, 1, 0];
+    Gf64OverGf8Spec => Gf64OverGf8: 2, 6, 2, "GF(64)", Gf8Cubic, PackedPadded<u8>, [1, 2];
+    OverNormalSpec => OverNormal: 2, 16, 2, "GF(2^16) over normal", FiniteField<2, 8, Normal<0x11B, 0x20>>, Packed<u16>, [1, 1];
+    OverCantorSpec => OverCantor: 2, 16, 2, "GF(2^16) over cantor", FiniteField<2, 8, Cantor<0x11B, 0x20>>, Packed<u16>, [3, 0xFF];
+);
+
+/// Every byte-buffer row at degree eight and above, each driven through both
+/// the buffer and the packed-operation surface.
 macro_rules! byte_rows {
     ($check:ident) => {
         byte_rows!(@each $check;
-            FiniteField<2, 8, Polynomial<AES>> => 0x53,
-            FiniteField<2, 8, Polynomial<RS>> => 0x53,
-            FiniteField<2, 8, Normal<0x11B, 0x20>> => 0x53,
-            FiniteField<2, 8, Cantor<0x11B, 0x20>> => 0x53,
-            FanPaar8Row => 0xAB,
-            FanPaar16Row => 0x0108,
-            FanPaar32Row => 0x5555_5555,
-            FanPaar64Row => 0x00C0_FFEE,
-            Gf16 => 0x1B70,
-            Gf32 => 0x0F0F_0F0F,
-            Gf64 => 0xFFFF_0000_0000_FFFF,
-            CustomGf16 => 0x0108,
+            FiniteField<2, 8, Polynomial<AES>> => 0x53, FiniteField<2, 8, Polynomial<RS>> => 0x53,
+            FiniteField<2, 8, Normal<0x11B, 0x20>> => 0x53, FiniteField<2, 8, Cantor<0x11B, 0x20>> => 0x53,
+            FanPaar8Row => 0xAB, FanPaar16Row => 0x0108, FanPaar32Row => 0x5555_5555, FanPaar64Row => 0x00C0_FFEE,
+            Gf16 => 0x1B70, Gf32 => 0x0F0F_0F0F, Gf64 => 0xFFFF_0000_0000_FFFF, CustomGf16 => 0x0108,
         );
     };
     (@each $check:ident; $($row:ty => $raw:expr,)*) => {
@@ -76,8 +110,8 @@ macro_rules! byte_rows {
     };
 }
 
-/// Drive the generic `Field` surface end to end: identities, arithmetic,
-/// inversion totality, and exponentiation, all through the trait.
+/// Drive the generic `Field` surface end to end through the trait: identities,
+/// arithmetic, inversion totality, and exponentiation.
 fn exercise_field<F: Field>(x: F::Raw, y: F::Raw) {
     let zero = Elem::<F>::ZERO;
     let one = Elem::<F>::ONE;
@@ -109,8 +143,8 @@ fn exercise_prime_field<F: PrimeField>() {
     exercise_field::<F>(one.to_raw(), one.to_raw());
 }
 
-/// Wire-format rows: encode and decode round-trip canonically, and an
-/// all-zero lane decodes to the additive identity.
+/// Wire-format rows: encode and decode round-trip canonically, and an all-zero
+/// lane decodes to the additive identity.
 fn exercise_buffer<F: FieldBuffer>(value: Elem<F>) {
     let mut bytes = vec![0u8; F::BYTES];
     F::encode(&mut bytes, value);
@@ -120,8 +154,7 @@ fn exercise_buffer<F: FieldBuffer>(value: Elem<F>) {
     assert_eq!(F::STORAGE_BITS, (8 * F::BYTES) as u32);
 }
 
-/// Dispatchable rows: one packed operation per row through `ops`, plus the
-/// backend report every consumer can query.
+/// Dispatchable rows: one packed operation per row through `ops`, plus the backend report every consumer can query.
 fn exercise_kernels<F: FieldBuffer>(coeff: Elem<F>) {
     let len = 8 * F::BYTES;
     let mut src = vec![0u8; len];
@@ -174,36 +207,13 @@ fn binary_oracle<F: FieldBuffer>(
     lane_bytes::<F>(&values)
 }
 
-/// `rows[j] += sum_t coeffs[t][j] * src[t]` over contiguous rows, with the
-/// destinations seeded from `base`.
-fn matrix_oracle<F: FieldBuffer>(
-    base: &[u8],
-    row_len: usize,
-    nrows: usize,
-    terms: &[(&[Elem<F>], &[u8])],
-    overwrite: bool,
-) -> Vec<u8> {
-    let lanes_per_row = row_len / F::BYTES;
-    let mut values = lane_values::<F>(base);
-    for (row, row_values) in values
-        .chunks_exact_mut(lanes_per_row)
-        .enumerate()
-        .take(nrows)
-    {
-        for (column, lane) in row_values.iter_mut().enumerate() {
-            let mut acc = if overwrite { Elem::<F>::ZERO } else { *lane };
-            for &(coeffs, src) in terms {
-                let source = lane_values::<F>(src);
-                acc = acc.add(coeffs[row].mul(source[column]));
-            }
-            *lane = acc;
-        }
-    }
-    lane_bytes::<F>(&values)
+/// Run one byte operation over a fresh buffer and return it.
+fn applied(mut dst: Vec<u8>, f: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    f(&mut dst);
+    dst
 }
 
-/// `dst[row_starts[j]..][..row_len] += sum_t coeffs[t][j] * src[t]`, with the
-/// whole destination seeded from `base`.
+/// `dst[start..][..row_len] += sum_t coeffs[t][j] * src[t]`, seeded from `base`; contiguous rows pass their starts.
 fn scattered_oracle<F: FieldBuffer>(
     base: &[u8],
     row_len: usize,
@@ -232,13 +242,10 @@ fn scattered_oracle<F: FieldBuffer>(
 }
 
 /// Every stable byte operation and prepared coefficient type reachable from
-/// `F: FieldBuffer` alone, each against an independently encoded lane oracle.
-///
-/// The helper adds no bound beyond the public one: `F: FieldBuffer` reaches
-/// the checked operations, the prepared forms, and the coefficient
-/// collections; it never names the private dispatch contract. Empty and
-/// zero-work shapes are exercised beside the live ones, and the alloc-only
-/// calls are gated on the library's `alloc` feature.
+/// `F: FieldBuffer` alone, each against an independent lane oracle: the helper
+/// adds no bound beyond the public one, never names the private dispatch
+/// contract, exercises the empty and zero-work shapes beside the live ones,
+/// and gates the alloc-only calls on the library's `alloc` feature.
 fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
     let zero = Elem::<F>::ZERO;
     let one = Elem::<F>::ONE;
@@ -251,173 +258,101 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
     let mul = |x: Elem<F>, y: Elem<F>| x.mul(y);
     let div = |x: Elem<F>, y: Elem<F>| x.div(y);
 
-    // Elementwise add and subtract, flat and row-addressed.
-    let mut dst = row.clone();
-    ops::add_assign::<F>(&mut dst, &other);
-    assert_eq!(dst, binary_oracle::<F>(&row, &other, add), "add_assign");
-    let mut dst = row.clone();
-    ops::add_assign_rows::<F>(&mut dst, width, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, add),
-        "add_assign_rows"
-    );
-    let mut dst = row.clone();
-    ops::sub_assign::<F>(&mut dst, &other);
-    assert_eq!(dst, binary_oracle::<F>(&row, &other, sub), "sub_assign");
-    let mut dst = row.clone();
-    ops::sub_assign_rows::<F>(&mut dst, width, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, sub),
-        "sub_assign_rows"
-    );
+    // The lane oracles the elementwise checks compare against.
+    let add_row = binary_oracle::<F>(&row, &other, add);
+    let sub_row = binary_oracle::<F>(&row, &other, sub);
+    let mul_row = binary_oracle::<F>(&row, &other, mul);
+    let div_row = binary_oracle::<F>(&row, &other, div);
+    let inv_row = unary_oracle::<F>(&row, |x| x.inv());
+    let scale_row = unary_oracle::<F>(&row, |x| x.mul(a));
+    let scale_other = unary_oracle::<F>(&other, |x| a.mul(x));
+    let scale_add = binary_oracle::<F>(&row, &scale_other, add);
+    let add_scalar = unary_oracle::<F>(&row, |x| x.add(b));
+    let sub_scalar = unary_oracle::<F>(&row, |x| x.sub(b));
+    let prepared = ops::Coeff::<F>::new(a);
 
-    // Scalar broadcast.
-    let mut dst = row.clone();
-    ops::add_assign_scalar::<F>(&mut dst, b);
-    assert_eq!(
-        dst,
-        unary_oracle::<F>(&row, |x| x.add(b)),
-        "add_assign_scalar"
-    );
-    let mut dst = row.clone();
-    ops::sub_assign_scalar::<F>(&mut dst, b);
-    assert_eq!(
-        dst,
-        unary_oracle::<F>(&row, |x| x.sub(b)),
-        "sub_assign_scalar"
-    );
+    // Every elementwise operation, flat and row-addressed, plus the scalar broadcast, invert, and divide forms and their prepared counterparts.
+    macro_rules! check {
+        ($init:expr; $call:expr; $want:expr; $name:literal) => {
+            assert_eq!(applied($init, $call), $want, $name);
+        };
+    }
+    check!(row.clone(); |d| ops::add_assign::<F>(d, &other); add_row; "add_assign");
+    check!(row.clone(); |d| ops::add_assign_rows::<F>(d, width, &other); add_row; "add_assign_rows");
+    check!(row.clone(); |d| ops::sub_assign::<F>(d, &other); sub_row; "sub_assign");
+    check!(row.clone(); |d| ops::sub_assign_rows::<F>(d, width, &other); sub_row; "sub_assign_rows");
+    check!(row.clone(); |d| ops::add_assign_scalar::<F>(d, b); add_scalar; "add_assign_scalar");
+    check!(row.clone(); |d| ops::sub_assign_scalar::<F>(d, b); sub_scalar; "sub_assign_scalar");
+    check!(row.clone(); |d| ops::mul_add::<F>(d, a, &other); scale_add; "mul_add");
+    check!(row.clone(); |d| ops::mul_add::<F>(d, zero, &other); row; "mul_add with a zero coefficient");
+    check!(row.clone(); |d| ops::mul_add::<F>(d, one, &other); add_row; "mul_add with the unit coefficient");
+    check!(row.clone(); |d| ops::mul_assign::<F>(d, a); scale_row; "mul_assign");
+    check!(row.clone(); |d| ops::mul_assign::<F>(d, one); row; "mul_assign with the unit coefficient");
+    check!(vec![0xFFu8; row.len()]; |d| ops::mul_into::<F>(d, a, &other); scale_other; "mul_into");
+    check!(vec![0xFFu8; row.len()]; |d| ops::mul_into::<F>(d, zero, &other); vec![0u8; row.len()]; "mul_into with a zero coefficient");
+    check!(row.clone(); |d| ops::mul_elementwise_into::<F>(d, &row, &other); mul_row; "mul_elementwise");
+    check!(row.clone(); |d| ops::mul_elementwise_assign::<F>(d, &other); mul_row; "mul_elementwise_assign");
+    check!(vec![0u8; row.len()]; |d| ops::inv_into::<F>(d, &row); inv_row; "inv_into");
+    check!(row.clone(); ops::inv_assign::<F>; inv_row; "inv_assign");
+    check!(vec![0u8; row.len()]; |d| ops::div_elementwise_into::<F>(d, &row, &other); div_row; "div_elementwise");
+    check!(row.clone(); |d| ops::div_elementwise_assign::<F>(d, &other); div_row; "div_elementwise_assign");
+    check!(row.clone(); |d| ops::mul_add_with::<F>(d, &prepared, &other); scale_add; "mul_add_with");
+    check!(row.clone(); |d| ops::mul_assign_with::<F>(d, &prepared); scale_row; "mul_assign_with");
+    check!(vec![0u8; row.len()]; |d| ops::mul_into_with::<F>(d, &prepared, &other); scale_other; "mul_into_with");
 
     // Offset gather over one backing region.
     let region = [row.clone(), other.clone()].concat();
-    let mut dst = row.clone();
-    ops::add_gather_offsets::<F>(&mut dst, &[0, row.len() as u32], &region);
-    let mut want = row.clone();
+    let mut gather_offsets = row.clone();
     for source in [&row, &other] {
-        want = binary_oracle::<F>(&want, source, add);
+        gather_offsets = binary_oracle::<F>(&gather_offsets, source, add);
     }
-    assert_eq!(dst, want, "add_gather_offsets");
+    check!(row.clone(); |d| ops::add_gather_offsets::<F>(d, &[0, row.len() as u32], &region); gather_offsets; "add_gather_offsets");
 
-    // Single-coefficient multiply shapes and their prepared forms.
-    let mut dst = row.clone();
-    ops::mul_add::<F>(&mut dst, a, &other);
-    let scaled_other = unary_oracle::<F>(&other, |x| a.mul(x));
-    assert_eq!(dst, binary_oracle::<F>(&row, &scaled_other, add), "mul_add");
-    let mut dst = row.clone();
-    ops::mul_add::<F>(&mut dst, zero, &other);
-    assert_eq!(dst, row, "mul_add with a zero coefficient");
-    let mut dst = row.clone();
-    ops::mul_add::<F>(&mut dst, one, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, add),
-        "mul_add with the unit coefficient"
-    );
-    let mut dst = row.clone();
-    ops::mul_assign::<F>(&mut dst, a);
-    assert_eq!(dst, unary_oracle::<F>(&row, |x| x.mul(a)), "mul_assign");
-    let mut dst = row.clone();
-    ops::mul_assign::<F>(&mut dst, one);
-    assert_eq!(dst, row, "mul_assign with the unit coefficient");
-    let mut dst = vec![0xFFu8; row.len()];
-    ops::mul_into::<F>(&mut dst, a, &other);
-    assert_eq!(dst, scaled_other, "mul_into");
-    let mut dst = vec![0xFFu8; row.len()];
-    ops::mul_into::<F>(&mut dst, zero, &other);
-    assert_eq!(
-        dst,
-        vec![0u8; row.len()],
-        "mul_into with a zero coefficient"
-    );
-
-    let mut dst = row.clone();
-    ops::mul_elementwise_into::<F>(&mut dst, &row, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, mul),
-        "mul_elementwise"
-    );
-    let mut dst = row.clone();
-    ops::mul_elementwise_assign::<F>(&mut dst, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, mul),
-        "mul_elementwise_assign"
-    );
-
-    // Scatter: one source into several contiguous rows.
+    // Scatter: one source into several contiguous rows. The add form layers
+    // the scaled rows over the seeded base; the overwrite form is those rows.
     let row_len = 2 * width;
     let scatter_coeffs = [a, b, one];
     let scatter_base = lane_bytes::<F>(&[a, b, a, b, a, b]);
     let scatter_src = lane_bytes::<F>(&[a, b]);
-    let mut rows = scatter_base.clone();
-    ops::mul_add_scatter::<F>(&mut rows, row_len, &scatter_coeffs, &scatter_src);
-    let mut want = scatter_base.clone();
+    let mut scaled_rows = scatter_base.clone();
     for (index, &coeff) in scatter_coeffs.iter().enumerate() {
         let start = index * row_len;
         let scaled = unary_oracle::<F>(&scatter_src, |x| coeff.mul(x));
-        let updated = binary_oracle::<F>(&want[start..start + row_len], &scaled, add);
-        want[start..start + row_len].copy_from_slice(&updated);
+        scaled_rows[start..start + row_len].copy_from_slice(&scaled);
     }
-    assert_eq!(rows, want, "mul_add_scatter");
-    let mut rows = scatter_base.clone();
-    ops::mul_into_scatter::<F>(&mut rows, row_len, &scatter_coeffs, &scatter_src);
-    let mut want = scatter_base.clone();
-    for (index, &coeff) in scatter_coeffs.iter().enumerate() {
-        let start = index * row_len;
-        want[start..start + row_len]
-            .copy_from_slice(&unary_oracle::<F>(&scatter_src, |x| coeff.mul(x)));
-    }
-    assert_eq!(rows, want, "mul_into_scatter");
+    let scatter_add = binary_oracle::<F>(&scatter_base, &scaled_rows, add);
+    check!(scatter_base.clone(); |d| ops::mul_add_scatter::<F>(d, row_len, &scatter_coeffs, &scatter_src); scatter_add; "mul_add_scatter");
+    check!(scatter_base.clone(); |d| ops::mul_into_scatter::<F>(d, row_len, &scatter_coeffs, &scatter_src); scaled_rows; "mul_into_scatter");
 
     // Gather: several sources into one destination.
     let gather_coeffs = [a, b];
     let gather_srcs: [&[u8]; 2] = [&row, &other];
-    let mut dst = row.clone();
-    ops::mul_add_gather::<F>(&mut dst, &gather_coeffs, &gather_srcs);
-    let mut want = row.clone();
+    let mut gather_sum = vec![0u8; row.len()];
     for (&coeff, source) in gather_coeffs.iter().zip(&gather_srcs) {
         let scaled = unary_oracle::<F>(source, |x| coeff.mul(x));
-        want = binary_oracle::<F>(&want, &scaled, add);
+        gather_sum = binary_oracle::<F>(&gather_sum, &scaled, add);
     }
-    assert_eq!(dst, want, "mul_add_gather");
-    let mut dst = vec![0xFFu8; row.len()];
-    ops::mul_into_gather::<F>(&mut dst, &gather_coeffs, &gather_srcs);
-    let mut want = vec![0u8; row.len()];
-    for (&coeff, source) in gather_coeffs.iter().zip(&gather_srcs) {
-        let scaled = unary_oracle::<F>(source, |x| coeff.mul(x));
-        want = binary_oracle::<F>(&want, &scaled, add);
-    }
-    assert_eq!(dst, want, "mul_into_gather");
+    let gather_add = binary_oracle::<F>(&row, &gather_sum, add);
+    check!(row.clone(); |d| ops::mul_add_gather::<F>(d, &gather_coeffs, &gather_srcs); gather_add; "mul_add_gather");
+    check!(vec![0xFFu8; row.len()]; |d| ops::mul_into_gather::<F>(d, &gather_coeffs, &gather_srcs); gather_sum; "mul_into_gather");
 
-    // Matrix: several terms into several contiguous rows.
+    // Matrix: several terms into several contiguous rows, then the same
+    // arithmetic into offset-addressed rows with the rest untouched.
     let nrows = 2;
     let matrix_row_len = 2 * width;
     let coeffs0 = [a, b];
     let coeffs1 = [one, a];
     let src0 = lane_bytes::<F>(&[a, b]);
     let src1 = lane_bytes::<F>(&[b, one]);
-    let terms: [(&[Elem<F>], &[u8]); 2] =
-        [(&coeffs0, src0.as_slice()), (&coeffs1, src1.as_slice())];
+    #[rustfmt::skip]
+    let terms: [(&[Elem<F>], &[u8]); 2] = [(&coeffs0, src0.as_slice()), (&coeffs1, src1.as_slice())];
     let matrix_base = lane_bytes::<F>(&[a, b, a, b]);
-    let mut rows = matrix_base.clone();
-    ops::mul_add_matrix::<F>(&mut rows, matrix_row_len, nrows, &terms);
-    assert_eq!(
-        rows,
-        matrix_oracle::<F>(&matrix_base, matrix_row_len, nrows, &terms, false),
-        "mul_add_matrix"
-    );
-    let mut rows = matrix_base.clone();
-    ops::mul_into_matrix::<F>(&mut rows, matrix_row_len, nrows, &terms);
-    assert_eq!(
-        rows,
-        matrix_oracle::<F>(&matrix_base, matrix_row_len, nrows, &terms, true),
-        "mul_into_matrix"
-    );
+    let contiguous = [0usize, matrix_row_len];
+    #[rustfmt::skip]
+    let matrix_add = scattered_oracle::<F>(&matrix_base, matrix_row_len, &contiguous, &terms, false);
+    #[rustfmt::skip]
+    let matrix_into = scattered_oracle::<F>(&matrix_base, matrix_row_len, &contiguous, &terms, true);
 
-    // Scattered matrix: the same arithmetic into offset-addressed rows,
-    // leaving the rest of the destination untouched.
     let row_starts = [0usize, 3 * width, 6 * width];
     let scattered_row_len = 2 * width;
     let scattered_coeffs: [&[Elem<F>]; 2] = [&[a, b, one], &[one, a, b]];
@@ -426,65 +361,21 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
         (scattered_coeffs[1], src1.as_slice()),
     ];
     let scattered_base = lane_bytes::<F>(&[a, b, one, a, b, one, a, b, one, a]);
-    let mut dst = scattered_base.clone();
-    ops::mul_add_matrix_at::<F>(&mut dst, scattered_row_len, &row_starts, &scattered_terms);
-    assert_eq!(
-        dst,
-        scattered_oracle::<F>(
-            &scattered_base,
-            scattered_row_len,
-            &row_starts,
-            &scattered_terms,
-            false
-        ),
-        "mul_add_matrix_at"
-    );
-    let mut dst = scattered_base.clone();
-    ops::mul_into_matrix_at::<F>(&mut dst, scattered_row_len, &row_starts, &scattered_terms);
-    assert_eq!(
-        dst,
-        scattered_oracle::<F>(
-            &scattered_base,
-            scattered_row_len,
-            &row_starts,
-            &scattered_terms,
-            true
-        ),
-        "mul_into_matrix_at"
-    );
-
-    // Reciprocals and elementwise division.
-    let mut dst = vec![0u8; row.len()];
-    ops::inv_into::<F>(&mut dst, &row);
-    assert_eq!(dst, unary_oracle::<F>(&row, |x| x.inv()), "inv_into");
-    let mut dst = row.clone();
-    ops::inv_assign::<F>(&mut dst);
-    assert_eq!(dst, unary_oracle::<F>(&row, |x| x.inv()), "inv_assign");
-    let mut dst = vec![0u8; row.len()];
-    ops::div_elementwise_into::<F>(&mut dst, &row, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, div),
-        "div_elementwise"
-    );
-    let mut dst = row.clone();
-    ops::div_elementwise_assign::<F>(&mut dst, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &other, div),
-        "div_elementwise_assign"
-    );
+    #[rustfmt::skip]
+    let scattered_add = scattered_oracle::<F>(&scattered_base, scattered_row_len, &row_starts, &scattered_terms, false);
+    #[rustfmt::skip]
+    let scattered_into = scattered_oracle::<F>(&scattered_base, scattered_row_len, &row_starts, &scattered_terms, true);
+    check!(matrix_base.clone(); |d| ops::mul_add_matrix::<F>(d, matrix_row_len, nrows, &terms); matrix_add; "mul_add_matrix");
+    check!(matrix_base.clone(); |d| ops::mul_into_matrix::<F>(d, matrix_row_len, nrows, &terms); matrix_into; "mul_into_matrix");
+    check!(scattered_base.clone(); |d| ops::mul_add_matrix_at::<F>(d, scattered_row_len, &row_starts, &scattered_terms); scattered_add; "mul_add_matrix_at");
+    check!(scattered_base.clone(); |d| ops::mul_into_matrix_at::<F>(d, scattered_row_len, &row_starts, &scattered_terms); scattered_into; "mul_into_matrix_at");
 
     // Dot product folds the same elementwise products.
-    let expected_dot = lane_values::<F>(&row)
+    let dot = lane_values::<F>(&row)
         .into_iter()
         .zip(lane_values::<F>(&other))
         .fold(zero, |acc, (x, y)| acc.add(x.mul(y)));
-    assert_eq!(
-        ops::dot_product::<F>(&row, &other),
-        expected_dot,
-        "dot_product"
-    );
+    assert_eq!(ops::dot_product::<F>(&row, &other), dot, "dot_product");
 
     // Packing round-trips the encoded lanes.
     let packed = lane_bytes::<F>(&base);
@@ -494,27 +385,6 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
     let mut back = vec![zero; base.len()];
     ops::unpack::<F>(&mut back, &packed);
     assert_eq!(back, base, "unpack");
-
-    // Prepared single-coefficient forms need no library allocation feature.
-    let prepared = ops::Coeff::<F>::new(a);
-    assert_eq!(prepared.value(), a);
-    let mut dst = row.clone();
-    ops::mul_add_with::<F>(&mut dst, &prepared, &other);
-    assert_eq!(
-        dst,
-        binary_oracle::<F>(&row, &scaled_other, add),
-        "mul_add_with"
-    );
-    let mut dst = row.clone();
-    ops::mul_assign_with::<F>(&mut dst, &prepared);
-    assert_eq!(
-        dst,
-        unary_oracle::<F>(&row, |x| a.mul(x)),
-        "mul_assign_with"
-    );
-    let mut dst = vec![0u8; row.len()];
-    ops::mul_into_with::<F>(&mut dst, &prepared, &other);
-    assert_eq!(dst, scaled_other, "mul_into_with");
 
     // Prepared collections require the library allocation feature.
     #[cfg(feature = "alloc")]
@@ -531,34 +401,11 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
         assert_eq!(view.len(), scatter_coeffs.len());
         assert!(!view.is_empty());
         assert_eq!(view.get(0).expect("in range").value(), a);
-        let mut rows = scatter_base.clone();
-        ops::mul_add_scatter_with::<F>(&mut rows, row_len, view, &scatter_src);
-        let mut want = scatter_base.clone();
-        for (index, &coeff) in scatter_coeffs.iter().enumerate() {
-            let start = index * row_len;
-            let scaled = unary_oracle::<F>(&scatter_src, |x| coeff.mul(x));
-            let updated = binary_oracle::<F>(&want[start..start + row_len], &scaled, add);
-            want[start..start + row_len].copy_from_slice(&updated);
-        }
-        assert_eq!(rows, want, "mul_add_scatter_with");
+        check!(scatter_base.clone(); |d| ops::mul_add_scatter_with::<F>(d, row_len, view, &scatter_src); scatter_add; "mul_add_scatter_with");
 
         let gather_view = ops::CoeffVec::<F>::new(&gather_coeffs);
-        let mut dst = row.clone();
-        ops::mul_add_gather_with::<F>(&mut dst, gather_view.as_ref(), &gather_srcs);
-        let mut want = row.clone();
-        for (&coeff, source) in gather_coeffs.iter().zip(&gather_srcs) {
-            let scaled = unary_oracle::<F>(source, |x| coeff.mul(x));
-            want = binary_oracle::<F>(&want, &scaled, add);
-        }
-        assert_eq!(dst, want, "mul_add_gather_with");
-        let mut dst = vec![0xFFu8; row.len()];
-        ops::mul_into_gather_with::<F>(&mut dst, gather_view.as_ref(), &gather_srcs);
-        let mut want = vec![0u8; row.len()];
-        for (&coeff, source) in gather_coeffs.iter().zip(&gather_srcs) {
-            let scaled = unary_oracle::<F>(source, |x| coeff.mul(x));
-            want = binary_oracle::<F>(&want, &scaled, add);
-        }
-        assert_eq!(dst, want, "mul_into_gather_with");
+        check!(row.clone(); |d| ops::mul_add_gather_with::<F>(d, gather_view.as_ref(), &gather_srcs); gather_add; "mul_add_gather_with");
+        check!(vec![0xFFu8; row.len()]; |d| ops::mul_into_gather_with::<F>(d, gather_view.as_ref(), &gather_srcs); gather_sum; "mul_into_gather_with");
 
         // Prepared matrix over the flat source-major coefficients.
         let terms_sources: [&[u8]; 2] = [src0.as_slice(), src1.as_slice()];
@@ -577,61 +424,13 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
             vec![one, a]
         );
         assert_eq!(matrix.to_source_major(), vec![a, b, one, a]);
-        let mut rows = matrix_base.clone();
-        ops::mul_add_matrix_with::<F>(&mut rows, matrix_row_len, &matrix, &terms_sources);
-        assert_eq!(
-            rows,
-            matrix_oracle::<F>(&matrix_base, matrix_row_len, nrows, &terms, false),
-            "mul_add_matrix_with"
-        );
-        let mut rows = matrix_base.clone();
-        ops::mul_into_matrix_with::<F>(&mut rows, matrix_row_len, &matrix, &terms_sources);
-        assert_eq!(
-            rows,
-            matrix_oracle::<F>(&matrix_base, matrix_row_len, nrows, &terms, true),
-            "mul_into_matrix_with"
-        );
+        check!(matrix_base.clone(); |d| ops::mul_add_matrix_with::<F>(d, matrix_row_len, &matrix, &terms_sources); matrix_add; "mul_add_matrix_with");
+        check!(matrix_base.clone(); |d| ops::mul_into_matrix_with::<F>(d, matrix_row_len, &matrix, &terms_sources); matrix_into; "mul_into_matrix_with");
 
         let scattered_matrix =
             ops::CoeffMatrix::<F>::from_source_major(2, 3, &[a, b, one, one, a, b]);
-        let mut dst = scattered_base.clone();
-        ops::mul_add_matrix_at_with::<F>(
-            &mut dst,
-            scattered_row_len,
-            &row_starts,
-            &scattered_matrix,
-            &terms_sources,
-        );
-        assert_eq!(
-            dst,
-            scattered_oracle::<F>(
-                &scattered_base,
-                scattered_row_len,
-                &row_starts,
-                &scattered_terms,
-                false
-            ),
-            "mul_add_matrix_at_with"
-        );
-        let mut dst = scattered_base.clone();
-        ops::mul_into_matrix_at_with::<F>(
-            &mut dst,
-            scattered_row_len,
-            &row_starts,
-            &scattered_matrix,
-            &terms_sources,
-        );
-        assert_eq!(
-            dst,
-            scattered_oracle::<F>(
-                &scattered_base,
-                scattered_row_len,
-                &row_starts,
-                &scattered_terms,
-                true
-            ),
-            "mul_into_matrix_at_with"
-        );
+        check!(scattered_base.clone(); |d| ops::mul_add_matrix_at_with::<F>(d, scattered_row_len, &row_starts, &scattered_matrix, &terms_sources); scattered_add; "mul_add_matrix_at_with");
+        check!(scattered_base.clone(); |d| ops::mul_into_matrix_at_with::<F>(d, scattered_row_len, &row_starts, &scattered_matrix, &terms_sources); scattered_into; "mul_into_matrix_at_with");
 
         // The allocating packing forms.
         assert_eq!(ops::pack_to_vec::<F>(&base), packed, "pack_to_vec");
@@ -639,33 +438,22 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
     }
 
     // Empty and zero-work shapes preserve their documented conventions.
-    ops::add_assign::<F>(&mut [], &[]);
-    ops::add_assign_rows::<F>(&mut [], width, &[]);
-    ops::sub_assign::<F>(&mut [], &[]);
-    ops::sub_assign_rows::<F>(&mut [], width, &[]);
-    ops::add_assign_scalar::<F>(&mut [], a);
-    ops::sub_assign_scalar::<F>(&mut [], a);
-    ops::add_gather_offsets::<F>(&mut [], &[], &[]);
-    ops::mul_add::<F>(&mut [], a, &[]);
-    ops::mul_assign::<F>(&mut [], a);
-    ops::mul_into::<F>(&mut [], a, &[]);
-    ops::mul_elementwise_into::<F>(&mut [], &[], &[]);
-    ops::mul_elementwise_assign::<F>(&mut [], &[]);
-    ops::mul_add_scatter::<F>(&mut [], 0, &[], &[]);
-    ops::mul_into_scatter::<F>(&mut [], 0, &[], &[]);
-    ops::mul_add_gather::<F>(&mut [], &[], &[]);
-    ops::mul_into_gather::<F>(&mut [], &[], &[]);
-    ops::mul_add_matrix::<F>(&mut [], width, 0, &[]);
-    ops::mul_into_matrix::<F>(&mut [], width, 0, &[]);
-    ops::mul_add_matrix_at::<F>(&mut [], width, &[], &[]);
-    ops::mul_into_matrix_at::<F>(&mut [], width, &[], &[]);
-    ops::inv_into::<F>(&mut [], &[]);
-    ops::inv_assign::<F>(&mut []);
-    ops::div_elementwise_into::<F>(&mut [], &[], &[]);
-    ops::div_elementwise_assign::<F>(&mut [], &[]);
+    macro_rules! noop {
+        ($($call:expr;)*) => { $($call;)* };
+    }
+    noop!(
+        ops::add_assign::<F>(&mut [], &[]); ops::add_assign_rows::<F>(&mut [], width, &[]); ops::sub_assign::<F>(&mut [], &[]);
+        ops::sub_assign_rows::<F>(&mut [], width, &[]); ops::add_assign_scalar::<F>(&mut [], a); ops::sub_assign_scalar::<F>(&mut [], a);
+        ops::add_gather_offsets::<F>(&mut [], &[], &[]); ops::mul_add::<F>(&mut [], a, &[]); ops::mul_assign::<F>(&mut [], a);
+        ops::mul_into::<F>(&mut [], a, &[]); ops::mul_elementwise_into::<F>(&mut [], &[], &[]); ops::mul_elementwise_assign::<F>(&mut [], &[]);
+        ops::mul_add_scatter::<F>(&mut [], 0, &[], &[]); ops::mul_into_scatter::<F>(&mut [], 0, &[], &[]);
+        ops::mul_add_gather::<F>(&mut [], &[], &[]); ops::mul_into_gather::<F>(&mut [], &[], &[]);
+        ops::mul_add_matrix::<F>(&mut [], width, 0, &[]); ops::mul_into_matrix::<F>(&mut [], width, 0, &[]);
+        ops::mul_add_matrix_at::<F>(&mut [], width, &[], &[]); ops::mul_into_matrix_at::<F>(&mut [], width, &[], &[]);
+        ops::inv_into::<F>(&mut [], &[]); ops::inv_assign::<F>(&mut []); ops::div_elementwise_into::<F>(&mut [], &[], &[]);
+        ops::div_elementwise_assign::<F>(&mut [], &[]); ops::pack::<F>(&mut [], &[]); ops::unpack::<F>(&mut [], &[]);
+    );
     assert_eq!(ops::dot_product::<F>(&[], &[]), zero, "empty dot product");
-    ops::pack::<F>(&mut [], &[]);
-    ops::unpack::<F>(&mut [], &[]);
     #[cfg(feature = "alloc")]
     {
         assert!(ops::pack_to_vec::<F>(&[]).is_empty());
@@ -682,103 +470,47 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
 
 #[test]
 fn field_buffer_alone_reaches_every_byte_operation() {
-    exercise_byte_operations::<FiniteField<2, 8, Polynomial<AES>>>(
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53),
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0xCA),
-    );
-    exercise_byte_operations::<FiniteField<2, 8, Polynomial<RS>>>(
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0x53),
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0xCA),
-    );
-    exercise_byte_operations::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(
-        Elem::<FiniteField<2, 8, Normal<0x11B, 0x20>>>::from_raw(0x53),
-        Elem::<FiniteField<2, 8, Normal<0x11B, 0x20>>>::from_raw(0xCA),
-    );
-    exercise_byte_operations::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>(
-        Elem::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>::from_raw(0x53),
-        Elem::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>::from_raw(0xCA),
-    );
-    exercise_byte_operations::<Mersenne31>(
-        Elem::<Mersenne31>::from_raw(7),
-        Elem::<Mersenne31>::from_raw(11),
-    );
-    exercise_byte_operations::<Goldilocks>(
-        Elem::<Goldilocks>::from_raw(7),
-        Elem::<Goldilocks>::from_raw(11),
-    );
-    exercise_byte_operations::<Residue7>(
-        Elem::<Residue7>::from_residue(3).expect("in range"),
-        Elem::<Residue7>::from_residue(5).expect("in range"),
-    );
-    exercise_byte_operations::<ResidueWide>(
-        Elem::<ResidueWide>::from_raw(u64::MAX),
-        Elem::<ResidueWide>::from_raw(1 << 63),
-    );
-    // Custom component storage over a custom component base.
-    exercise_byte_operations::<Gf49Row>(
-        Elem::<Gf49Row>::from_raw([3, 5]),
-        Elem::<Gf49Row>::from_raw([6, 2]),
-    );
-    exercise_byte_operations::<NestedComponentRow>(
-        Elem::<NestedComponentRow>::from_raw([[1, 2], [3, 4]]),
-        Elem::<NestedComponentRow>::from_raw([[5, 6], [7, 8]]),
-    );
-    // Every supported packed word width.
-    exercise_byte_operations::<FanPaar8Row>(
-        Elem::<FanPaar8Row>::from_raw(0xAB),
-        Elem::<FanPaar8Row>::from_raw(0xCD),
-    );
-    exercise_byte_operations::<CustomGf16>(
-        Elem::<CustomGf16>::from_raw(0x1B70),
-        Elem::<CustomGf16>::from_raw(0x0108),
-    );
-    exercise_byte_operations::<Gf32>(
-        Elem::<Gf32>::from_raw(0x5555_5555),
-        Elem::<Gf32>::from_raw(0x0F0F_0F0F),
-    );
-    exercise_byte_operations::<Gf64>(
-        Elem::<Gf64>::from_raw(0x0123_4567_89AB_CDEF),
-        Elem::<Gf64>::from_raw(0xFFFF_0000_0000_FFFF),
+    // Every observable byte row: shipped byte presentations, named primes,
+    // residue rows, custom component storage, and every packed word width.
+    macro_rules! rows {
+        ($($row:ty => ($a:expr, $b:expr),)*) => {$(
+            exercise_byte_operations::<$row>(Elem::<$row>::from_raw($a), Elem::<$row>::from_raw($b));
+        )*};
+    }
+    rows!(
+        FiniteField<2, 8, Polynomial<AES>> => (0x53, 0xCA), FiniteField<2, 8, Polynomial<RS>> => (0x53, 0xCA),
+        FiniteField<2, 8, Normal<0x11B, 0x20>> => (0x53, 0xCA), FiniteField<2, 8, Cantor<0x11B, 0x20>> => (0x53, 0xCA),
+        Mersenne31 => (7, 11), Goldilocks => (7, 11),
+        Residue7 => (3, 5), ResidueWide => (u64::MAX, 1 << 63),
+        Gf49Row => ([3, 5], [6, 2]), NestedComponentRow => ([[1, 2], [3, 4]], [[5, 6], [7, 8]]),
+        FanPaar8Row => (0xAB, 0xCD), CustomGf16 => (0x1B70, 0x0108),
+        Gf32 => (0x5555_5555, 0x0F0F_0F0F), Gf64 => (0x0123_4567_89AB_CDEF, 0xFFFF_0000_0000_FFFF),
     );
 }
 
 #[test]
 fn every_field_row_drives_the_generic_surface() {
-    // Binary polynomial presentations at degrees one, two, four, eight.
-    exercise_field::<FiniteField<2, 1, Polynomial<3>>>(0, 1);
-    exercise_field::<FiniteField<2, 1, Polynomial<3>>>(1, 1);
-    exercise_field::<FiniteField<2, 2, Polynomial<0x7>>>(0x2, 0x1);
-    exercise_field::<FiniteField<2, 4, Polynomial<0x13>>>(0x9, 0x5);
-    exercise_field::<FiniteField<2, 8, Polynomial<AES>>>(0x53, 0xCA);
-    exercise_field::<FiniteField<2, 8, Polynomial<RS>>>(0xFF, 0x01);
-    // Ordered bases at degrees two, four, and eight.
-    exercise_field::<FiniteField<2, 2, Normal<0x7, 0x2>>>(0x1, 0x2);
-    exercise_field::<FiniteField<2, 2, Cantor<0x7, 0x2>>>(0x1, 0x3);
-    exercise_field::<FiniteField<2, 4, Normal<0x13, 0x8>>>(0x7, 0x3);
-    exercise_field::<FiniteField<2, 4, Cantor<0x13, 0xE>>>(0x7, 0x3);
-    exercise_field::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(0x53, 0x01);
-    exercise_field::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>(0x53, 0xCA);
-    // Shipped Fan-Paar rows at every degree, and the Rijndael rows.
-    exercise_field::<FanPaar2Row>(0x2, 0x3);
-    exercise_field::<FanPaar4Row>(0x9, 0x5);
-    exercise_field::<FanPaar8Row>(0xAB, 0xCD);
-    exercise_field::<FanPaar16Row>(0x0108, 0x1B70);
-    exercise_field::<FanPaar32Row>(0x5555_5555, 0x0F0F_0F0F);
-    exercise_field::<FanPaar64Row>(0x0123_4567_89AB_CDEF, 7);
-    exercise_field::<Gf16>(0x0108, 0x1B70);
-    exercise_field::<Gf32>(0x5555_5555, 0x0F0F_0F0F);
-    exercise_field::<Gf64>(0x0123_4567_89AB_CDEF, 0xFFFF_0000_0000_FFFF);
-    // A downstream extension specification over a shipped byte field.
-    exercise_field::<CustomGf16>(0x0108, 0x1B70);
-    // Named prime rows and the quadratic extension.
-    exercise_field::<Mersenne31>(0x5555_5555, 0x71C7_1C71);
-    exercise_field::<Goldilocks>(0xFFFF_FFFF_0000_0000, 7);
-    exercise_field::<QuadMersenne31>([0x5555_5555, 0x1234_5678], [0x7FFF_FFFF, 0x7FFF_FFFF]);
-    // Residue rows across the characteristic range.
-    exercise_field::<Residue2>(1, 1);
-    exercise_field::<Residue7>(5, 6);
-    exercise_field::<ResiduePrime>(123_456_789, 987_654_321);
-    exercise_field::<ResidueWide>(u64::MAX, 1 << 63);
+    // Binary polynomial presentations, ordered bases, Fan-Paar and Rijndael
+    // rows, a downstream extension, the primes, and the residue rows.
+    macro_rules! rows {
+        ($($row:ty => ($x:expr, $y:expr),)*) => {$(
+            exercise_field::<$row>($x, $y);
+        )*};
+    }
+    rows!(
+        FiniteField<2, 1, Polynomial<3>> => (0, 1), FiniteField<2, 1, Polynomial<3>> => (1, 1),
+        FiniteField<2, 2, Polynomial<0x7>> => (0x2, 0x1), FiniteField<2, 4, Polynomial<0x13>> => (0x9, 0x5),
+        FiniteField<2, 8, Polynomial<AES>> => (0x53, 0xCA), FiniteField<2, 8, Polynomial<RS>> => (0xFF, 0x01),
+        FiniteField<2, 2, Normal<0x7, 0x2>> => (0x1, 0x2), FiniteField<2, 2, Cantor<0x7, 0x2>> => (0x1, 0x3),
+        FiniteField<2, 4, Normal<0x13, 0x8>> => (0x7, 0x3), FiniteField<2, 4, Cantor<0x13, 0xE>> => (0x7, 0x3),
+        FiniteField<2, 8, Normal<0x11B, 0x20>> => (0x53, 0x01), FiniteField<2, 8, Cantor<0x11B, 0x20>> => (0x53, 0xCA),
+        FanPaar2Row => (0x2, 0x3), FanPaar4Row => (0x9, 0x5), FanPaar8Row => (0xAB, 0xCD),
+        FanPaar16Row => (0x0108, 0x1B70), FanPaar32Row => (0x5555_5555, 0x0F0F_0F0F), FanPaar64Row => (0x0123_4567_89AB_CDEF, 7),
+        Gf16 => (0x0108, 0x1B70), Gf32 => (0x5555_5555, 0x0F0F_0F0F), Gf64 => (0x0123_4567_89AB_CDEF, 0xFFFF_0000_0000_FFFF),
+        CustomGf16 => (0x0108, 0x1B70), Mersenne31 => (0x5555_5555, 0x71C7_1C71), Goldilocks => (0xFFFF_FFFF_0000_0000, 7),
+        QuadMersenne31 => ([0x5555_5555, 0x1234_5678], [0x7FFF_FFFF, 0x7FFF_FFFF]), Residue2 => (1, 1), Residue7 => (5, 6),
+        ResiduePrime => (123_456_789, 987_654_321), ResidueWide => (u64::MAX, 1 << 63),
+    );
 }
 
 #[test]
@@ -854,9 +586,7 @@ fn dispatchable_rows_drive_packed_operations() {
     exercise_kernels::<ResidueWide>(Elem::<ResidueWide>::from_raw(u64::MAX));
 }
 
-// ---------------------------------------------------------------------------
-// Map constructors from generic and concrete consumers
-// ---------------------------------------------------------------------------
+// Map constructors from generic and concrete consumers.
 
 /// Generic construction through the public `Field` bound alone: both
 /// constructors return their map by value, and every method works
@@ -885,10 +615,8 @@ fn map_constructors_return_self_from_generic_and_concrete_code() {
     let iso: Isomorphism<Gf16, Gf16> = Isomorphism::new();
     assert_eq!(iso.inverse().inverse().to_images(), iso.to_images());
     // The image constructor's error type arrives from real data.
-    assert!(matches!(
-        Embedding::<Aes, Gf16>::from_images(&[]),
-        Err(ImageError { .. })
-    ));
+    #[rustfmt::skip]
+    assert!(matches!(Embedding::<Aes, Gf16>::from_images(&[]), Err(ImageError { .. })));
 }
 
 // Const evaluation of the constructors, arithmetic, and conversions: these
@@ -990,8 +718,7 @@ const _: () = {
     assert!(x32.mul_alpha().to_raw() == x32.mul(Elem::<FanPaar32Row>::from_raw(0x1_0000)).to_raw());
 };
 
-/// The wide component form: component zero is the constant term, component
-/// one the indeterminate, and the split round-trips.
+/// The wide component form: component zero is the constant term, component one the indeterminate, and the split round-trips.
 macro_rules! const_components {
     ($($row:ty, $half:literal;)*) => {$(
         const _: () = {
@@ -1012,12 +739,8 @@ macro_rules! const_components {
 }
 
 const_components!(
-    Gf16, 8;
-    Gf32, 16;
-    Gf64, 32;
-    FanPaar16Row, 8;
-    FanPaar32Row, 16;
-    FanPaar64Row, 32;
+    Gf16, 8; Gf32, 16; Gf64, 32;
+    FanPaar16Row, 8; FanPaar32Row, 16; FanPaar64Row, 32;
 );
 
 const QUAD_CONST: Elem<QuadMersenne31> = Elem::<QuadMersenne31>::from_raw([3, 5])
@@ -1052,8 +775,7 @@ const _: () = {
 
 #[test]
 fn shipped_instance_const_surface_matches_the_trait_surface() {
-    // The compile-time values above, recomputed through the generic trait
-    // surface at runtime.
+    // The compile-time values above, recomputed through the generic trait surface at runtime.
     macro_rules! check {
         ($name:ident, $row:ty, $x:expr, $y:expr) => {
             let x = <Elem<$row> as FieldElem>::from_raw($x);
@@ -1070,22 +792,20 @@ fn shipped_instance_const_surface_matches_the_trait_surface() {
     check!(QUAD_CONST, QuadMersenne31, [3, 5], [0x7FFF_FFFE, 12]);
 }
 
-/// A raw word is shared with and returned from a worker using only the
-/// public `Field` bound, proving both `Sync` and `Send`.
+/// A raw word is shared with and returned from a worker using only the public
+/// `Field` bound, proving both `Sync` and `Send`.
 fn raw_word_is_thread_safe<F: Field>(value: F::Raw) -> F::Raw {
     std::thread::scope(|scope| scope.spawn(|| value).join().expect("thread"))
 }
 
-/// A storage raw word is shared with and returned from a worker using only
-/// the public `ExtensionStorage` bound.
+/// A storage raw word is shared with and returned from a worker using only the public `ExtensionStorage` bound.
 fn storage_word_is_thread_safe<B: Field, const D: usize, St: ExtensionStorage<B, D>>(
     value: <St as ExtensionStorage<B, D>>::Raw,
 ) -> <St as ExtensionStorage<B, D>>::Raw {
     std::thread::scope(|scope| scope.spawn(|| value).join().expect("thread"))
 }
 
-/// Prepared values carry the same `Send + Sync` guarantee the dispatch
-/// contract states for the backend representation.
+/// Prepared values carry the same `Send + Sync` guarantee the dispatch contract states for the backend representation.
 fn prepared_is_thread_safe<F: FieldBuffer>(coeff: Elem<F>) {
     let prepared = ops::Coeff::<F>::new(coeff);
     let shared =
@@ -1099,29 +819,20 @@ fn prepared_is_thread_safe<F: FieldBuffer>(coeff: Elem<F>) {
 
 #[test]
 fn raw_and_prepared_words_are_thread_safe() {
-    assert_eq!(
-        raw_word_is_thread_safe::<FiniteField<2, 8, Polynomial<AES>>>(0x53),
-        0x53
-    );
+    #[rustfmt::skip]
+    assert_eq!(raw_word_is_thread_safe::<FiniteField<2, 8, Polynomial<AES>>>(0x53), 0x53);
     assert_eq!(raw_word_is_thread_safe::<Mersenne31>(7), 7);
-    assert_eq!(
-        raw_word_is_thread_safe::<Gf64>(0x0123_4567_89AB_CDEF),
-        0x0123_4567_89AB_CDEF
-    );
-    assert_eq!(
-        storage_word_is_thread_safe::<Mersenne31, 2, Components>([3, 5]),
-        [3, 5]
-    );
-    assert_eq!(
-        storage_word_is_thread_safe::<FiniteField<2, 8, Polynomial<AES>>, 2, Packed<u16>>(0x1B70),
-        0x1B70
-    );
+    #[rustfmt::skip]
+    assert_eq!(raw_word_is_thread_safe::<Gf64>(0x0123_4567_89AB_CDEF), 0x0123_4567_89AB_CDEF);
+    #[rustfmt::skip]
+    assert_eq!(storage_word_is_thread_safe::<Mersenne31, 2, Components>([3, 5]), [3, 5]);
+    #[rustfmt::skip]
+    assert_eq!(storage_word_is_thread_safe::<FiniteField<2, 8, Polynomial<AES>>, 2, Packed<u16>>(0x1B70), 0x1B70);
     prepared_is_thread_safe::<Mersenne31>(Elem::<Mersenne31>::from_raw(7));
     prepared_is_thread_safe::<Gf64>(Elem::<Gf64>::from_raw(0x0123_4567_89AB_CDEF));
 }
 
-/// A specification marker that is neither `Send` nor `Sync`: the extension
-/// contract never requires either of a marker, and the row keeps working.
+/// A specification marker that is neither `Send` nor `Sync`: the extension contract never requires either of a marker, and the row keeps working.
 #[derive(Clone, Copy)]
 struct ThreadBoundSpec {
     _marker: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -1144,10 +855,8 @@ fn a_non_send_marker_keeps_its_extension_row_usable() {
     FieldBuffer::encode(&mut bytes, value);
     assert_eq!(FieldBuffer::decode(&bytes), value);
     ops::mul_assign::<ThreadBoundRow>(&mut bytes, value);
-    assert_eq!(
-        lane_values::<ThreadBoundRow>(&bytes),
-        vec![value.mul(value)]
-    );
+    #[rustfmt::skip]
+    assert_eq!(lane_values::<ThreadBoundRow>(&bytes), vec![value.mul(value)]);
 }
 
 #[test]
@@ -1160,10 +869,8 @@ fn raw_words_are_primitives_of_fixed_width() {
     {
         a ^ b
     }
-    assert_eq!(
-        xor_raws::<FiniteField<2, 8, Polynomial<AES>>>(0xF0, 0x0F),
-        0xFF
-    );
+    #[rustfmt::skip]
+    assert_eq!(xor_raws::<FiniteField<2, 8, Polynomial<AES>>>(0xF0, 0x0F), 0xFF);
     assert_eq!(xor_raws::<Gf16>(0x00FF, 0x0F0F), 0x0FF0);
     assert_eq!(xor_raws::<Gf32>(1, 3), 2);
     assert_eq!(xor_raws::<Gf64>(1, 3), 2);
@@ -1207,10 +914,8 @@ fn family_generic_code_requires_the_capability() {
     assert_eq!(doubled(Elem::<Residue7>::from_raw(3)).to_raw(), 6);
     assert_eq!(doubled(Elem::<Residue2>::ONE).to_raw(), 0);
     // u64::MAX reduces to 58; doubling gives 116, still canonical.
-    assert_eq!(
-        doubled(Elem::<ResidueWide>::from_raw(u64::MAX)).to_raw(),
-        116
-    );
+    #[rustfmt::skip]
+    assert_eq!(doubled(Elem::<ResidueWide>::from_raw(u64::MAX)).to_raw(), 116);
 }
 
 #[test]
@@ -1230,38 +935,9 @@ fn residue_conversions_are_independent_of_presentation_spelling() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Generic extension rows over every base shape
-// ---------------------------------------------------------------------------
+// Generic extension rows over every base shape.
 
-/// GF(49) as `t^2 - 3` over the residue row at seven.
-#[derive(Clone, Copy)]
-struct Gf49Spec;
-impl ExtensionSpec<2> for Gf49Spec {
-    type Base = Residue7;
-    type Storage = Components;
-    const NAME: &'static str = "GF(49)";
-    // `4 = -3` constant first, then the zero linear coefficient.
-    const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-}
-type Gf49Row = FiniteField<7, 2, Extension<Gf49Spec, 2>>;
-
-/// GF(7^4) as `t^2 - (1 + t)` over the component row at 7^2: a custom
-/// component spec over a custom component base. `1 + t` is a nonsquare of
-/// GF(49), so the relation is irreducible.
-#[derive(Clone, Copy)]
-struct NestedComponentSpec;
-impl ExtensionSpec<2> for NestedComponentSpec {
-    type Base = Gf49Row;
-    type Storage = Components;
-    const NAME: &'static str = "GF(7^4) over GF(7^2)";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 1, 0, 0]);
-}
-type NestedComponentRow = FiniteField<7, 4, Extension<NestedComponentSpec, 2>>;
-
-/// A generic custom component-storage spec: the base's [`FieldBuffer`]
-/// bound alone reaches every byte operation and prepared coefficient type,
-/// with no row bound of its own.
+/// A generic custom component-storage spec: the base's [`FieldBuffer`] bound alone reaches every byte operation and prepared coefficient type, with no row bound of its own.
 fn exercise_generic_component_spec<const P: u64, const N: u32, S, const D: usize>(
     base: Elem<S::Base>,
 ) where
@@ -1275,187 +951,7 @@ fn exercise_generic_component_spec<const P: u64, const N: u32, S, const D: usize
     exercise_byte_operations::<FiniteField<P, N, Extension<S, D>>>(value, other);
 }
 
-/// Goldilocks squared as `t^2 - 7`.
-#[derive(Clone, Copy)]
-struct GoldilocksSquareSpec;
-impl ExtensionSpec<2> for GoldilocksSquareSpec {
-    type Base = Goldilocks;
-    type Storage = Components;
-    const NAME: &'static str = "GF(g^2)";
-    const RELATION: Relation = Relation::from_coordinates(&[0xFFFF_FFFF_0000_0001 - 7, 0]);
-}
-type GoldilocksSquare = FiniteField<0xFFFF_FFFF_0000_0001, 2, Extension<GoldilocksSquareSpec, 2>>;
-
-/// Mersenne31 cubed as `t^3 - 5`.
-#[derive(Clone, Copy)]
-struct MersenneCubeSpec;
-impl ExtensionSpec<3> for MersenneCubeSpec {
-    type Base = Mersenne31;
-    type Storage = Components;
-    const NAME: &'static str = "GF((2^31 - 1)^3)";
-    const RELATION: Relation = Relation::from_coordinates(&[0x7FFF_FFFF - 5, 0, 0]);
-}
-type MersenneCube = FiniteField<0x7FFF_FFFF, 3, Extension<MersenneCubeSpec, 3>>;
-
-/// BabyBear to the fourth as `t^4 - 11`.
-#[derive(Clone, Copy)]
-struct BabyBearFourthSpec;
-impl ExtensionSpec<4> for BabyBearFourthSpec {
-    type Base = FiniteField<0x7800_0001, 1>;
-    type Storage = Components;
-    const NAME: &'static str = "BabyBear^4";
-    const RELATION: Relation = Relation::from_coordinates(&[0x7800_0001 - 11, 0, 0, 0]);
-}
-type BabyBearFourth = FiniteField<0x7800_0001, 4, Extension<BabyBearFourthSpec, 4>>;
-
-/// KoalaBear to the fourth as `t^4 - 3`.
-#[derive(Clone, Copy)]
-struct KoalaBearFourthSpec;
-impl ExtensionSpec<4> for KoalaBearFourthSpec {
-    type Base = FiniteField<0x7F00_0001, 1>;
-    type Storage = Components;
-    const NAME: &'static str = "KoalaBear^4";
-    const RELATION: Relation = Relation::from_coordinates(&[0x7F00_0001 - 3, 0, 0, 0]);
-}
-type KoalaBearFourth = FiniteField<0x7F00_0001, 4, Extension<KoalaBearFourthSpec, 4>>;
-
-/// A custom GF(p^2) as `t^2 + 1` over Mersenne31, and `t^2 - (2 + i)`
-/// above it: an extension whose base is a custom extension row.
-#[derive(Clone, Copy)]
-struct CustomComplexMersenneSpec;
-impl ExtensionSpec<2> for CustomComplexMersenneSpec {
-    type Base = Mersenne31;
-    type Storage = Components;
-    const NAME: &'static str = "custom GF(p^2)";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 0]);
-}
-type CustomComplexMersenne = FiniteField<0x7FFF_FFFF, 2, Extension<CustomComplexMersenneSpec, 2>>;
-
-#[derive(Clone, Copy)]
-struct OverCustomMersenneSpec;
-impl ExtensionSpec<2> for OverCustomMersenneSpec {
-    type Base = CustomComplexMersenne;
-    type Storage = Components;
-    const NAME: &'static str = "GF(p^4) over custom";
-    // `-(2 + i)` in base components: `(-2, -1)`.
-    const RELATION: Relation =
-        Relation::from_coordinates(&[0x7FFF_FFFF - 2, 0x7FFF_FFFF - 1, 0, 0]);
-}
-type OverCustomMersenne = FiniteField<0x7FFF_FFFF, 4, Extension<OverCustomMersenneSpec, 2>>;
-
-/// `t^2 - (2 + i)` over the shipped QuadMersenne31 row.
-#[derive(Clone, Copy)]
-struct OverQuadMersenneSpec;
-impl ExtensionSpec<2> for OverQuadMersenneSpec {
-    type Base = QuadMersenne31;
-    type Storage = Components;
-    const NAME: &'static str = "GF(((2^31 - 1)^2)^2)";
-    // `-(2 + i)` in base components: `(-2, -1)`.
-    const RELATION: Relation =
-        Relation::from_coordinates(&[0x7FFF_FFFF - 2, 0x7FFF_FFFF - 1, 0, 0]);
-}
-type OverQuadMersenne = FiniteField<0x7FFF_FFFF, 4, Extension<OverQuadMersenneSpec, 2>>;
-
-/// The largest `u64` prime squared as `t^2 - 2`, two a nonresidue.
-#[derive(Clone, Copy)]
-struct WidePrimeSquareSpec;
-impl ExtensionSpec<2> for WidePrimeSquareSpec {
-    type Base = ResidueWide;
-    type Storage = Components;
-    const NAME: &'static str = "GF(p^2) at the widest prime";
-    const RELATION: Relation = Relation::from_coordinates(&[0xFFFF_FFFF_FFFF_FFC5 - 2, 0]);
-}
-type WidePrimeSquare = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 2, Extension<WidePrimeSquareSpec, 2>>;
-
-/// A cubic `t^3 + t + 1` over the AES byte field.
-#[derive(Clone, Copy)]
-struct AesCubicSpec;
-impl ExtensionSpec<3> for AesCubicSpec {
-    type Base = FiniteField<2, 8, Polynomial<AES>>;
-    type Storage = PackedPadded<u32>;
-    const NAME: &'static str = "GF(2^24)";
-    const RELATION: Relation =
-        Relation::from_binary_words::<FiniteField<2, 8, Polynomial<AES>>>(&[1, 1, 0]);
-}
-type AesCubic = FiniteField<2, 24, Extension<AesCubicSpec, 3>>;
-
-/// `x^13 + x^4 + x^3 + x + 1` over GF(2).
-#[derive(Clone, Copy)]
-struct Degree13Spec;
-impl ExtensionSpec<13> for Degree13Spec {
-    type Base = FiniteField<2, 1, Polynomial<3>>;
-    type Storage = PackedPadded<u16>;
-    const NAME: &'static str = "GF(2^13)";
-    const RELATION: Relation = Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[
-        1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]);
-}
-type Degree13 = FiniteField<2, 13, Extension<Degree13Spec, 13>>;
-
-/// GF(8) as `x^3 + x + 1` over GF(2), and `t^2 + alpha*t + 1` above it
-/// with `alpha` the base indeterminate: a quadratic over a non-quadratic
-/// characteristic-two extension base.
-#[derive(Clone, Copy)]
-struct Gf8CubicSpec;
-impl ExtensionSpec<3> for Gf8CubicSpec {
-    type Base = FiniteField<2, 1, Polynomial<3>>;
-    type Storage = PackedPadded<u8>;
-    const NAME: &'static str = "GF(8)";
-    const RELATION: Relation =
-        Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1, 0]);
-}
-type Gf8Cubic = FiniteField<2, 3, Extension<Gf8CubicSpec, 3>>;
-
-#[derive(Clone, Copy)]
-struct Gf64OverGf8Spec;
-impl ExtensionSpec<2> for Gf64OverGf8Spec {
-    type Base = Gf8Cubic;
-    type Storage = PackedPadded<u8>;
-    const NAME: &'static str = "GF(64)";
-    const RELATION: Relation = Relation::from_binary_words::<Gf8Cubic>(&[1, 2]);
-}
-type Gf64OverGf8 = FiniteField<2, 6, Extension<Gf64OverGf8Spec, 2>>;
-
-/// `t^2 + t + 1` over the AES normal basis.
-#[derive(Clone, Copy)]
-struct OverNormalSpec;
-impl ExtensionSpec<2> for OverNormalSpec {
-    type Base = FiniteField<2, 8, Normal<0x11B, 0x20>>;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "GF(2^16) over normal";
-    const RELATION: Relation =
-        Relation::from_binary_words::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(&[1, 1]);
-}
-type OverNormal = FiniteField<2, 16, Extension<OverNormalSpec, 2>>;
-
-/// `t^2 + one*t + 3` over the AES Cantor basis, the linear coefficient
-/// the basis identity word.
-#[derive(Clone, Copy)]
-struct OverCantorSpec;
-impl ExtensionSpec<2> for OverCantorSpec {
-    type Base = FiniteField<2, 8, Cantor<0x11B, 0x20>>;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "GF(2^16) over cantor";
-    const RELATION: Relation =
-        Relation::from_binary_words::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>(&[3, 0xFF]);
-}
-type OverCantor = FiniteField<2, 16, Extension<OverCantorSpec, 2>>;
-
-/// `t^2 + t + 1` over the residue row at two, which is not a binary
-/// presentation: the row keeps its component bytes but never joins the
-/// binary capability.
-#[derive(Clone, Copy)]
-struct ResidueTwoSquareSpec;
-impl ExtensionSpec<2> for ResidueTwoSquareSpec {
-    type Base = Residue2;
-    type Storage = Components;
-    const NAME: &'static str = "GF(4) over residues";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
-}
-type ResidueTwoSquare = FiniteField<2, 2, Extension<ResidueTwoSquareSpec, 2>>;
-
-/// Product, inverse, and component round trip shared by every extension
-/// row above.
+/// Product, inverse, and component round trip shared by every extension row above.
 fn exercise_extension<F: ExtensionField<D>, const D: usize>(value: Elem<F>, other: Elem<F>) {
     let zero = Elem::<F>::ZERO;
     let one = Elem::<F>::ONE;
@@ -1488,202 +984,101 @@ fn indeterminate<F: ExtensionField<D>, const D: usize>() -> Elem<F> {
 
 #[test]
 fn extension_rows_exercise_arithmetic_and_relations() {
-    // Odd characteristic, component storage.
-    exercise_extension::<Gf49Row, 2>(
-        Elem::<Gf49Row>::from_raw([3, 5]),
-        Elem::<Gf49Row>::from_raw([6, 2]),
-    );
-    let t = indeterminate::<Gf49Row, 2>();
-    assert_eq!(t.mul(t), Elem::<Gf49Row>::from_raw([3, 0]));
-
-    exercise_extension::<GoldilocksSquare, 2>(
-        Elem::<GoldilocksSquare>::from_raw([0xFFFF_FFFF_0000_0001 - 3, 0x0123_4567_89AB_CDEF]),
-        Elem::<GoldilocksSquare>::from_raw([7, 9]),
-    );
-    let t = indeterminate::<GoldilocksSquare, 2>();
-    assert_eq!(t.mul(t), Elem::<GoldilocksSquare>::from_raw([7, 0]));
-
-    exercise_extension::<MersenneCube, 3>(
-        Elem::<MersenneCube>::from_raw([5, 9, 2]),
-        Elem::<MersenneCube>::from_raw([0x7FFF_FFFE, 1, 0x4000_0000]),
-    );
-    let t = indeterminate::<MersenneCube, 3>();
-    assert_eq!(t.mul(t).mul(t), Elem::<MersenneCube>::from_raw([5, 0, 0]));
-
-    exercise_extension::<BabyBearFourth, 4>(
-        Elem::<BabyBearFourth>::from_raw([5, 9, 2, 11]),
-        Elem::<BabyBearFourth>::from_raw([1, 2, 3, 4]),
-    );
-    let t = indeterminate::<BabyBearFourth, 4>();
-    assert_eq!(t.pow(4), Elem::<BabyBearFourth>::from_raw([11, 0, 0, 0]));
-
-    exercise_extension::<KoalaBearFourth, 4>(
-        Elem::<KoalaBearFourth>::from_raw([1, 2, 3, 4]),
-        Elem::<KoalaBearFourth>::from_raw([0x7F00_0000, 7, 7, 7]),
-    );
-    let t = indeterminate::<KoalaBearFourth, 4>();
-    assert_eq!(t.pow(4), Elem::<KoalaBearFourth>::from_raw([3, 0, 0, 0]));
-
-    exercise_extension::<OverCustomMersenne, 2>(
-        Elem::<OverCustomMersenne>::from_raw([[1, 2], [3, 4]]),
-        Elem::<OverCustomMersenne>::from_raw([[0x7FFF_FFFE, 0], [12, 0x4000_0000]]),
-    );
-    let t = indeterminate::<OverCustomMersenne, 2>();
-    // `t^2 = 2 + i` in base components.
-    assert_eq!(
-        t.mul(t),
-        Elem::<OverCustomMersenne>::from_raw([[2, 1], [0, 0]])
-    );
-    // The base row inverts through its own relation: `i^2 + 1 = 0`.
-    let i = indeterminate::<CustomComplexMersenne, 2>();
-    assert_eq!(
-        i.mul(i),
-        Elem::<CustomComplexMersenne>::from_raw([0x7FFF_FFFE, 0])
-    );
-
-    // Over the shipped QuadMersenne31: `t^2 = 2 + i` in the base's own
-    // limbs, and the byte form concatenates the base encodings.
-    exercise_extension::<OverQuadMersenne, 2>(
-        Elem::<OverQuadMersenne>::from_raw([[1, 2], [3, 4]]),
-        Elem::<OverQuadMersenne>::from_raw([[0x7FFF_FFFE, 0], [12, 0x4000_0000]]),
-    );
-    let t = indeterminate::<OverQuadMersenne, 2>();
-    assert_eq!(
-        t.mul(t),
-        Elem::<OverQuadMersenne>::from_raw([[2, 1], [0, 0]])
-    );
-    assert_eq!(<OverQuadMersenne as FieldBuffer>::BYTES, 16);
-    let mut bytes = [0u8; 16];
-    FieldBuffer::encode(&mut bytes, t.mul(t));
-    assert_eq!(
-        FieldBuffer::decode(&bytes),
-        Elem::<OverQuadMersenne>::from_raw([[2, 1], [0, 0]])
-    );
-    assert_eq!(&bytes[..4], &2u32.to_le_bytes());
-    assert_eq!(&bytes[4..8], &1u32.to_le_bytes());
-    assert_eq!(&bytes[8..], &[0u8; 8]);
-
-    exercise_extension::<WidePrimeSquare, 2>(
-        Elem::<WidePrimeSquare>::from_raw([7, 9]),
-        Elem::<WidePrimeSquare>::from_raw([0xFFFF_FFFF_FFFF_FFC4, 0xFFFF_FFFF_FFFF_FFC3]),
-    );
-    let t = indeterminate::<WidePrimeSquare, 2>();
-    assert_eq!(t.mul(t), Elem::<WidePrimeSquare>::from_raw([2, 0]));
-
-    // Characteristic two.
-    exercise_extension::<AesCubic, 3>(
-        Elem::<AesCubic>::from_raw(0x00AB_CDEF),
-        Elem::<AesCubic>::from_raw(0x1200_0034),
-    );
-    let t = indeterminate::<AesCubic, 3>();
-    // `t^3 + t + 1 = 0`: the indeterminate occupies bits `[8, 16)`.
-    assert!(t.mul(t).mul(t).add(t).add(Elem::<AesCubic>::ONE).is_zero());
-
-    exercise_extension::<Degree13, 13>(
-        Elem::<Degree13>::from_raw(0x1234),
-        Elem::<Degree13>::from_raw(0x1B53),
-    );
-    let t = indeterminate::<Degree13, 13>();
-    // `x^13 + x^4 + x^3 + x + 1 = 0`.
-    assert!(
-        t.pow(13)
-            .add(t.pow(4))
-            .add(t.pow(3))
-            .add(t)
-            .add(Elem::<Degree13>::ONE)
-            .is_zero()
-    );
-
-    exercise_extension::<Gf8Cubic, 3>(
-        Elem::<Gf8Cubic>::from_raw(0x5),
-        Elem::<Gf8Cubic>::from_raw(0x3),
-    );
-    let t = indeterminate::<Gf8Cubic, 3>();
-    assert!(t.mul(t).mul(t).add(t).add(Elem::<Gf8Cubic>::ONE).is_zero());
-
-    exercise_extension::<Gf64OverGf8, 2>(
-        Elem::<Gf64OverGf8>::from_raw(0x2A),
-        Elem::<Gf64OverGf8>::from_raw(0x15),
-    );
-    let t = indeterminate::<Gf64OverGf8, 2>();
+    // `exercise_extension` covers the products, inverses, and component
+    // round trip; each row then pins its defining relation through the
+    // indeterminate.
+    macro_rules! extension_row {
+        ($row:ty, $d:literal, $a:expr, $b:expr, |$t:ident| $check:block) => {{
+            exercise_extension::<$row, $d>(Elem::<$row>::from_raw($a), Elem::<$row>::from_raw($b));
+            let $t = indeterminate::<$row, $d>();
+            $check
+        }};
+    }
+    // Odd characteristic, component storage: each indeterminate satisfies
+    // `t^2 = -c` (or `t^3`, `t^4`) for its defining constant.
+    #[rustfmt::skip]
+    extension_row!(Gf49Row, 2, [3, 5], [6, 2], |t| { assert_eq!(t.mul(t), Elem::<Gf49Row>::from_raw([3, 0])); });
+    #[rustfmt::skip]
+    extension_row!(GoldilocksSquare, 2, [0xFFFF_FFFF_0000_0001 - 3, 0x0123_4567_89AB_CDEF], [7, 9], |t| { assert_eq!(t.mul(t), Elem::<GoldilocksSquare>::from_raw([7, 0])); });
+    #[rustfmt::skip]
+    extension_row!(MersenneCube, 3, [5, 9, 2], [0x7FFF_FFFE, 1, 0x4000_0000], |t| { assert_eq!(t.mul(t).mul(t), Elem::<MersenneCube>::from_raw([5, 0, 0])); });
+    #[rustfmt::skip]
+    extension_row!(BabyBearFourth, 4, [5, 9, 2, 11], [1, 2, 3, 4], |t| { assert_eq!(t.pow(4), Elem::<BabyBearFourth>::from_raw([11, 0, 0, 0])); });
+    #[rustfmt::skip]
+    extension_row!(KoalaBearFourth, 4, [1, 2, 3, 4], [0x7F00_0000, 7, 7, 7], |t| { assert_eq!(t.pow(4), Elem::<KoalaBearFourth>::from_raw([3, 0, 0, 0])); });
+    // `t^2 = 2 + i` over a custom base, whose own relation is `i^2 + 1 = 0`.
+    #[rustfmt::skip]
+    extension_row!(OverCustomMersenne, 2, [[1, 2], [3, 4]], [[0x7FFF_FFFE, 0], [12, 0x4000_0000]], |t| {
+        assert_eq!(t.mul(t), Elem::<OverCustomMersenne>::from_raw([[2, 1], [0, 0]]));
+        let i = indeterminate::<CustomComplexMersenne, 2>();
+        assert_eq!(i.mul(i), Elem::<CustomComplexMersenne>::from_raw([0x7FFF_FFFE, 0]));
+    });
+    // Over the shipped QuadMersenne31: `t^2 = 2 + i` in the base's own limbs,
+    // and the byte form concatenates the base encodings.
+    #[rustfmt::skip]
+    extension_row!(OverQuadMersenne, 2, [[1, 2], [3, 4]], [[0x7FFF_FFFE, 0], [12, 0x4000_0000]], |t| {
+        let square = Elem::<OverQuadMersenne>::from_raw([[2, 1], [0, 0]]);
+        assert_eq!(t.mul(t), square);
+        assert_eq!(<OverQuadMersenne as FieldBuffer>::BYTES, 16);
+        let mut bytes = [0u8; 16];
+        FieldBuffer::encode(&mut bytes, square);
+        assert_eq!(FieldBuffer::decode(&bytes), square);
+        assert_eq!(&bytes[..4], &2u32.to_le_bytes());
+        assert_eq!(&bytes[4..8], &1u32.to_le_bytes());
+        assert_eq!(&bytes[8..], &[0u8; 8]);
+    });
+    #[rustfmt::skip]
+    extension_row!(WidePrimeSquare, 2, [7, 9], [0xFFFF_FFFF_FFFF_FFC4, 0xFFFF_FFFF_FFFF_FFC3], |t| { assert_eq!(t.mul(t), Elem::<WidePrimeSquare>::from_raw([2, 0])); });
+    // Characteristic two: each row satisfies its defining polynomial.
+    #[rustfmt::skip]
+    extension_row!(AesCubic, 3, 0x00AB_CDEF, 0x1200_0034, |t| { assert!(t.mul(t).mul(t).add(t).add(Elem::<AesCubic>::ONE).is_zero()); });
+    #[rustfmt::skip]
+    extension_row!(Degree13, 13, 0x1234, 0x1B53, |t| { assert!(t.pow(13).add(t.pow(4)).add(t.pow(3)).add(t).add(Elem::<Degree13>::ONE).is_zero()); });
+    #[rustfmt::skip]
+    extension_row!(Gf8Cubic, 3, 0x5, 0x3, |t| { assert!(t.mul(t).mul(t).add(t).add(Elem::<Gf8Cubic>::ONE).is_zero()); });
     // `t^2 + alpha*t + 1 = 0` with `alpha` the base indeterminate (word 2).
-    assert!(
-        t.mul(t)
-            .add(t.mul(Elem::<Gf64OverGf8>::from_raw(0x02)))
-            .add(Elem::<Gf64OverGf8>::ONE)
-            .is_zero()
-    );
-
-    // Ordered-basis bases: the identity is the basis identity word, and
-    // arithmetic runs through the basis.
-    exercise_extension::<OverNormal, 2>(
-        Elem::<OverNormal>::from_raw(0x1B70),
-        Elem::<OverNormal>::from_raw(0x0108),
-    );
-    assert_eq!(
-        Elem::<OverNormal>::ONE.to_raw(),
-        <OverNormal as ExtensionField<2>>::from_components([
+    #[rustfmt::skip]
+    extension_row!(Gf64OverGf8, 2, 0x2A, 0x15, |t| { assert!(t.mul(t).add(t.mul(Elem::<Gf64OverGf8>::from_raw(0x02))).add(Elem::<Gf64OverGf8>::ONE).is_zero()); });
+    // Ordered-basis bases: the identity is the basis identity word, and the
+    // relation words are base coordinate words.
+    #[rustfmt::skip]
+    extension_row!(OverNormal, 2, 0x1B70, 0x0108, |t| {
+        assert_eq!(Elem::<OverNormal>::ONE.to_raw(), <OverNormal as ExtensionField<2>>::from_components([
             Elem::<FiniteField<2, 8, Normal<0x11B, 0x20>>>::ONE,
             Elem::<FiniteField<2, 8, Normal<0x11B, 0x20>>>::ZERO,
-        ])
-        .to_raw()
-    );
-    let t = indeterminate::<OverNormal, 2>();
-    // The relation words are base coordinate words: `t^2 + 1*t + 1` over
-    // the basis elements named by word one, not the basis identity.
-    let word_one = Elem::<OverNormal>::from_raw(0x0001);
-    assert!(t.mul(t).add(t.mul(word_one)).add(word_one).is_zero());
-
-    exercise_extension::<OverCantor, 2>(
-        Elem::<OverCantor>::from_raw(0x1B70),
-        Elem::<OverCantor>::from_raw(0x0108),
-    );
-    assert_eq!(
-        Elem::<OverCantor>::ONE.to_raw(),
-        <OverCantor as ExtensionField<2>>::from_components([
+        ]).to_raw());
+        let word_one = Elem::<OverNormal>::from_raw(0x0001);
+        assert!(t.mul(t).add(t.mul(word_one)).add(word_one).is_zero());
+    });
+    #[rustfmt::skip]
+    extension_row!(OverCantor, 2, 0x1B70, 0x0108, |t| {
+        assert_eq!(Elem::<OverCantor>::ONE.to_raw(), <OverCantor as ExtensionField<2>>::from_components([
             Elem::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>::ONE,
             Elem::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>::ZERO,
-        ])
-        .to_raw()
-    );
-    let t = indeterminate::<OverCantor, 2>();
-
-    // The relation words are base coordinate words: `t^2 + 0xFF*t + 3`
-    // over the basis element named by word `0xFF`.
-    assert!(
-        t.mul(t)
-            .add(t.mul(Elem::<OverCantor>::from_raw(0x00FF)))
-            .add(Elem::<OverCantor>::from_raw(0x0003))
-            .is_zero()
-    );
-
+        ]).to_raw());
+        let word = Elem::<OverCantor>::from_raw(0x00FF);
+        assert!(t.mul(t).add(t.mul(word)).add(Elem::<OverCantor>::from_raw(0x0003)).is_zero());
+    });
     // The residue row at two: component bytes, never a binary row.
-    exercise_extension::<ResidueTwoSquare, 2>(
-        Elem::<ResidueTwoSquare>::from_raw([1, 0]),
-        Elem::<ResidueTwoSquare>::from_raw([0, 1]),
-    );
-    let t = indeterminate::<ResidueTwoSquare, 2>();
-    assert!(t.mul(t).add(t).add(Elem::<ResidueTwoSquare>::ONE).is_zero());
-    assert_eq!(<ResidueTwoSquare as FieldBuffer>::BYTES, 16);
-    let mut bytes = [0u8; 16];
-    FieldBuffer::encode(&mut bytes, Elem::<ResidueTwoSquare>::from_raw([1, 1]));
-    assert_eq!(
-        FieldBuffer::decode(&bytes),
-        Elem::<ResidueTwoSquare>::from_raw([1, 1])
-    );
-    assert_eq!(&bytes[..8], &1u64.to_le_bytes());
-    assert_eq!(&bytes[8..], &1u64.to_le_bytes());
+    #[rustfmt::skip]
+    extension_row!(ResidueTwoSquare, 2, [1, 0], [0, 1], |t| {
+        assert!(t.mul(t).add(t).add(Elem::<ResidueTwoSquare>::ONE).is_zero());
+        assert_eq!(<ResidueTwoSquare as FieldBuffer>::BYTES, 16);
+        let mut bytes = [0u8; 16];
+        let value = Elem::<ResidueTwoSquare>::from_raw([1, 1]);
+        FieldBuffer::encode(&mut bytes, value);
+        assert_eq!(FieldBuffer::decode(&bytes), value);
+        assert_eq!(&bytes[..8], &1u64.to_le_bytes());
+        assert_eq!(&bytes[8..], &1u64.to_le_bytes());
+    });
 }
 
 #[test]
 fn generic_component_specs_reach_every_byte_operation() {
-    // Base and storage bounds alone: the row type is never named as a
-    // `FieldBuffer` implementor, so the capability has to follow from
-    // `S::Base: FieldBuffer` and `Storage = Components`.
+    // Base and storage bounds alone: the row type is never named as a `FieldBuffer` implementor.
     exercise_generic_component_spec::<7, 2, Gf49Spec, 2>(Elem::<Residue7>::from_raw(3));
-    exercise_generic_component_spec::<7, 4, NestedComponentSpec, 2>(Elem::<Gf49Row>::from_raw([
-        3, 5,
-    ]));
+    #[rustfmt::skip]
+    exercise_generic_component_spec::<7, 4, NestedComponentSpec, 2>(Elem::<Gf49Row>::from_raw([3, 5]));
     let base = Elem::<Mersenne31>::from_raw(7);
     exercise_generic_component_spec::<0x7FFF_FFFF, 2, CustomComplexMersenneSpec, 2>(base);
     let base = Elem::<CustomComplexMersenne>::from_raw([3, 5]);
@@ -1694,53 +1089,37 @@ fn generic_component_specs_reach_every_byte_operation() {
 fn characteristic_two_extension_rows_join_the_binary_capability() {
     use fgf::binary::BinaryDegree;
 
-    // The padded GF(8) and GF(64) rows convert through their coordinate
-    // words: component `i` at the bits `[i*B, (i+1)*B)`.
+    // The padded GF(8) and GF(64) rows convert through their coordinate words: component `i` at bits `[i*B, (i+1)*B)`.
     fn coordinate_word<F: BinaryField>(value: Elem<F>) -> u64 {
         value.to_index() as u64
     }
     let t = indeterminate::<Gf8Cubic, 3>();
     assert_eq!(coordinate_word(t), 0b010);
-    assert_eq!(
-        Elem::<Gf8Cubic>::from_index(0b010).map(coordinate_word),
-        Ok(0b010)
-    );
+    #[rustfmt::skip]
+    assert_eq!(Elem::<Gf8Cubic>::from_index(0b010).map(coordinate_word), Ok(0b010));
     assert!(Elem::<Gf8Cubic>::from_index(1 << 3).is_err());
     let u = indeterminate::<Gf64OverGf8, 2>();
     assert_eq!(coordinate_word(u), 0b001_000);
     assert!(Elem::<Gf64OverGf8>::from_index(1 << 6).is_err());
     // The wide rows report their full words.
-    assert_eq!(
-        coordinate_word(Elem::<OverNormal>::from_raw(0x1B70)),
-        0x1B70
-    );
-    assert_eq!(
-        Elem::<OverCantor>::from_index(0x00FF).map(|v| v.to_raw()),
-        Ok(0x00FF)
-    );
-    // Every characteristic-two row above is a binary degree member at its
-    // exact degree, whatever the storage. The element argument carries the
-    // row into the bound; the value is the degree the bound names.
+    #[rustfmt::skip]
+    assert_eq!(coordinate_word(Elem::<OverNormal>::from_raw(0x1B70)), 0x1B70);
+    #[rustfmt::skip]
+    assert_eq!(Elem::<OverCantor>::from_index(0x00FF).map(|v| v.to_raw()), Ok(0x00FF));
+    // Every characteristic-two row above is a binary degree member at its exact degree, whatever the storage.
     fn degree<F: BinaryDegree<N>, const N: u32>(_: Elem<F>) -> u32 {
         N
     }
-    assert_eq!(degree::<Gf8Cubic, 3>(Elem::<Gf8Cubic>::from_raw(0x5)), 3);
-    assert_eq!(
-        degree::<Gf64OverGf8, 6>(Elem::<Gf64OverGf8>::from_raw(0x2A)),
-        6
-    );
-    assert_eq!(
-        degree::<Degree13, 13>(Elem::<Degree13>::from_raw(0x1234)),
-        13
-    );
-    assert_eq!(
-        degree::<AesCubic, 24>(Elem::<AesCubic>::from_raw(0x00AB_CDEF)),
-        24
-    );
-    assert_eq!(
-        degree::<OverNormal, 16>(Elem::<OverNormal>::from_raw(0x1B70)),
-        16
-    );
+    macro_rules! degree_is {
+        ($row:ty, $n:literal, $raw:expr) => {
+            assert_eq!(degree::<$row, $n>(Elem::<$row>::from_raw($raw)), $n);
+        };
+    }
+    degree_is!(Gf8Cubic, 3, 0x5);
+    degree_is!(Gf64OverGf8, 6, 0x2A);
+    degree_is!(Degree13, 13, 0x1234);
+    degree_is!(AesCubic, 24, 0x00AB_CDEF);
+    degree_is!(OverNormal, 16, 0x1B70);
 }
 
 #[path = "compile_pass/extension_dense_relations.rs"]

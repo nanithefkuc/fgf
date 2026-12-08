@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Pin `simdispatch = "=0.2.1"` and `archmage = "=0.9.33"` (no `Backend`
+  type or public API change; inherits Archmage's macro span fixes on the
+  `4.x` line).
 - Development tooling: the ≥95% coverage gate now includes the GFNI and
   AVX-512 kernel files, superseding the ISA-list exclusions of
   [#160](https://github.com/nanithefkuc/fgf/pull/160); the hosted merged
