@@ -138,18 +138,31 @@ fn gf16_ref(dst: &mut [u8], coeff: Elem<Gf16>, src: &[u8]) {
 // Generic differential drivers.
 // ---------------------------------------------------------------------------
 
-fn check_mul_add<E: Copy + core::fmt::Debug>(
+/// Shared `mul_add`/`mul_into` driver. `accumulate` folds the reference AXPY
+/// onto the destination's existing noise; otherwise the reference accumulates
+/// from zero, so a fused kernel that adds to the destination fails.
+fn check_mul<E: Copy + core::fmt::Debug>(
     name: &str,
     lengths: &[usize],
     coeffs: &[E],
+    accumulate: bool,
     reference: impl Fn(&mut [u8], E, &[u8]),
     kernel: impl Fn(&mut [u8], E, &[u8]),
 ) {
+    let (src_seed, dst_seed) = if accumulate {
+        (0x51, 0x62)
+    } else {
+        (0x84, 0x95)
+    };
     for &len in lengths {
-        let src = noise(len, 0x51);
+        let src = noise(len, src_seed);
         for &coeff in coeffs {
-            let mut got = noise(len, 0x62);
-            let mut want = got.clone();
+            let mut got = noise(len, dst_seed);
+            let mut want = if accumulate {
+                got.clone()
+            } else {
+                vec![0u8; len]
+            };
             kernel(&mut got, coeff, &src);
             reference(&mut want, coeff, &src);
             assert_eq!(got, want, "{name}: len {len}, coeff {coeff:?}");
@@ -170,28 +183,6 @@ fn check_mul_assign<E: Copy + core::fmt::Debug>(
             let mut want = got.clone();
             kernel(&mut got, coeff);
             reference(&mut want, coeff);
-            assert_eq!(got, want, "{name}: len {len}, coeff {coeff:?}");
-        }
-    }
-}
-
-fn check_mul_into<E: Copy + core::fmt::Debug>(
-    name: &str,
-    lengths: &[usize],
-    coeffs: &[E],
-    reference: impl Fn(&mut [u8], E, &[u8]),
-    kernel: impl Fn(&mut [u8], E, &[u8]),
-) {
-    for &len in lengths {
-        let src = noise(len, 0x84);
-        for &coeff in coeffs {
-            // Noise in the destination: a fused kernel must overwrite, not
-            // accumulate. The oracle accumulates from zero, which the AXPY
-            // reference expresses exactly.
-            let mut got = noise(len, 0x95);
-            let mut want = vec![0u8; len];
-            kernel(&mut got, coeff, &src);
-            reference(&mut want, coeff, &src);
             assert_eq!(got, want, "{name}: len {len}, coeff {coeff:?}");
         }
     }
@@ -292,24 +283,13 @@ fn matrix_case<E: Copy, R>(
     )
 }
 
-/// Fold every term into the oracle with the scalar reference AXPY.
-fn fold_terms<E: Copy>(
-    want: &mut [u8],
-    row_len: usize,
-    terms: &[(&[E], &[u8])],
-    reference: &impl Fn(&mut [u8], E, &[u8]),
-) {
-    for &(coeffs, src) in terms {
-        for (row, &coeff) in want.chunks_exact_mut(row_len).zip(coeffs) {
-            reference(row, coeff, src);
-        }
-    }
-}
-
-/// Accumulate matrix driver with surplus preservation.
-fn check_matrix_accumulate<E: Copy>(
+/// Matrix driver with surplus preservation. `zeroed` zeroes the addressed
+/// rows of the oracle first, so the kernel must overwrite rather than add to
+/// the destination's noise.
+fn check_matrix<E: Copy>(
     name: &str,
     row_lens: &[usize],
+    zeroed: bool,
     coeff_at: impl Fn(usize, usize) -> E,
     reference: impl Fn(&mut [u8], E, &[u8]),
     kernel: impl Fn(&mut [u8], usize, usize, &[(&[E], &[u8])], &[u8]),
@@ -323,42 +303,16 @@ fn check_matrix_accumulate<E: Copy>(
                     nterms,
                     &coeff_at,
                     |mut got, mut want, terms| {
-                        fold_terms(&mut want, row_len, terms, &reference);
-                        kernel(&mut got, row_len, nrows, terms, &want);
-                        assert_eq!(
-                            got, want,
-                            "{name}: row_len {row_len}, nrows {nrows}, terms {nterms}"
-                        );
-                    },
-                );
-            }
-        }
-    }
-}
-
-/// Overwrite matrix driver: the destination is nonzero noise, the oracle
-/// accumulates from zero over exactly the addressed rows, and the trailing
-/// surplus must survive untouched.
-fn check_matrix_overwrite<E: Copy>(
-    name: &str,
-    row_lens: &[usize],
-    coeff_at: impl Fn(usize, usize) -> E,
-    reference: impl Fn(&mut [u8], E, &[u8]),
-    kernel: impl Fn(&mut [u8], usize, usize, &[(&[E], &[u8])], &[u8]),
-) {
-    for &row_len in row_lens {
-        for &nrows in ROW_COUNTS {
-            for &nterms in NTERMS {
-                matrix_case(
-                    row_len,
-                    nrows,
-                    nterms,
-                    &coeff_at,
-                    |mut got, mut want, terms| {
-                        // The oracle accumulates from zero over the addressed
-                        // rows and keeps the surplus noise.
-                        want[..nrows * row_len].fill(0);
-                        fold_terms(&mut want, row_len, terms, &reference);
+                        if zeroed {
+                            want[..nrows * row_len].fill(0);
+                        }
+                        // Fold every term into the oracle with the scalar
+                        // reference AXPY.
+                        for &(coeffs, src) in terms {
+                            for (row, &coeff) in want.chunks_exact_mut(row_len).zip(coeffs) {
+                                reference(row, coeff, src);
+                            }
+                        }
                         kernel(&mut got, row_len, nrows, terms, &want);
                         assert_eq!(
                             got, want,
@@ -409,6 +363,165 @@ fn gf16_coeff_at2(t: usize, j: usize) -> Elem<Gf16> {
 }
 
 // ---------------------------------------------------------------------------
+// Per-tier multiply drivers.
+// ---------------------------------------------------------------------------
+
+/// One GF(2^8) field's `mul_add`, `mul_assign`, and `mul_into` differentials
+/// on one tier, sharing one coefficient preparation.
+macro_rules! gf8_triple {
+    ($poly:ident, $coeffs:expr, $prep:path, $add:path, $assign:path, $into:path) => {
+        tier_gate::run_entry($add, |token, entry| {
+            check_mul(
+                stringify!($add),
+                LENGTHS8,
+                $coeffs,
+                true,
+                gf8_ref::<$poly>,
+                |dst, c, src| entry(token, dst, ($prep)(c), src),
+            )
+        });
+        tier_gate::run_entry($assign, |token, entry| {
+            check_mul_assign(
+                stringify!($assign),
+                LENGTHS8,
+                $coeffs,
+                scalar::mul_assign::<FiniteField<2, 8, Polynomial<$poly>>>,
+                |dst, c| entry(token, dst, ($prep)(c)),
+            )
+        });
+        tier_gate::run_entry($into, |token, entry| {
+            check_mul(
+                stringify!($into),
+                LENGTHS8,
+                $coeffs,
+                false,
+                gf8_ref::<$poly>,
+                |dst, c, src| entry(token, dst, ($prep)(c), src),
+            )
+        });
+    };
+}
+
+/// Elementwise differential for the shift/reduce GF(2^8) bodies.
+macro_rules! gf8_elementwise {
+    ($poly:ident, $path:path) => {
+        tier_gate::run_entry($path, |token, entry| {
+            check_elementwise::<FiniteField<2, 8, Polynomial<$poly>>>(
+                stringify!($path),
+                LENGTHS8,
+                |dst, a, b| entry(token, reduction_low::<$poly>(), dst, a, b),
+            )
+        });
+    };
+}
+
+/// Elementwise differential for the GFNI body, which also takes the
+/// isomorphism-to-AES table.
+macro_rules! gf8_elementwise_gfni {
+    ($poly:ident, $path:path) => {
+        tier_gate::run_entry($path, |token, entry| {
+            check_elementwise::<FiniteField<2, 8, Polynomial<$poly>>>(
+                stringify!($path),
+                LENGTHS8,
+                |dst, a, b| {
+                    entry(
+                        token,
+                        isomorphism_to_aes::<$poly>(),
+                        reduction_low::<$poly>(),
+                        dst,
+                        a,
+                        b,
+                    )
+                },
+            )
+        });
+    };
+}
+
+/// One GF(2^16) field's `mul_add`, `mul_assign`, and `mul_into` differentials
+/// on one tier. The trailing `|$c| $slot` supplies the coefficient slot, so
+/// the by-value GFNI tier and the by-reference AVX2/SSSE3 tiers share a body.
+macro_rules! gf16_triple {
+    ($coeffs:expr, $add:path, $assign:path, $into:path, |$c:ident| $slot:expr) => {
+        tier_gate::run_entry($add, |token, entry| {
+            check_mul(
+                stringify!($add),
+                LENGTHS16,
+                $coeffs,
+                true,
+                gf16_ref,
+                |dst, $c, src| entry(token, dst, $slot, src),
+            )
+        });
+        tier_gate::run_entry($assign, |token, entry| {
+            check_mul_assign(
+                stringify!($assign),
+                LENGTHS16,
+                $coeffs,
+                scalar::mul_assign::<Gf16>,
+                |dst, $c| entry(token, dst, $slot),
+            )
+        });
+        tier_gate::run_entry($into, |token, entry| {
+            check_mul(
+                stringify!($into),
+                LENGTHS16,
+                $coeffs,
+                false,
+                gf16_ref,
+                |dst, $c, src| entry(token, dst, $slot, src),
+            )
+        });
+    };
+}
+
+/// One GF(2^16) scatter differential on one tier.
+macro_rules! gf16_scatter {
+    ($path:path) => {
+        tier_gate::run_entry($path, |token, entry| {
+            check_scatter(
+                stringify!($path),
+                EVEN_ROW_LENS,
+                gf16_ref,
+                |j| Elem::<Gf16>::from_raw((j as u16).wrapping_mul(7411)),
+                |rows, row_len, coeffs, src| entry(token, rows, row_len, coeffs, src),
+            )
+        });
+    };
+}
+
+/// One GF(2^16) gather differential at one row length.
+macro_rules! gf16_gather {
+    ($path:path, $row_len:expr) => {
+        tier_gate::run_entry($path, |token, entry| {
+            check_gather(
+                stringify!($path),
+                $row_len,
+                gf16_ref,
+                |i| Elem::<Gf16>::from_raw((i as u16).wrapping_mul(613)),
+                |dst, coeffs, srcs| entry(token, dst, coeffs, srcs),
+            )
+        });
+    };
+}
+
+/// One GF(2^16) matrix-accumulate differential on one tier.
+macro_rules! gf16_matrix {
+    ($path:path) => {
+        tier_gate::run_entry($path, |token, entry| {
+            check_matrix(
+                stringify!($path),
+                EVEN_ROW_LENS,
+                false,
+                gf16_coeff_at2,
+                gf16_ref,
+                |rows, row_len, nrows, terms, _want| entry(token, rows, row_len, nrows, terms),
+            )
+        });
+    };
+}
+
+// ---------------------------------------------------------------------------
 // GF(2^8) multiply kernels across tiers.
 // ---------------------------------------------------------------------------
 
@@ -416,268 +529,81 @@ fn gf16_coeff_at2(t: usize, j: usize) -> Elem<Gf16> {
 fn proven_gf8_mul_kernels_match_scalar() {
     let coeffs = gf8_coeffs();
     let rs_coeffs = gf8_rs_coeffs();
-    tier_gate::run_entry(x86::gf8::mul_add_gfni::<true>, |token, entry| {
-        check_mul_add(
-            "gf8<0x11b>::mul_add_gfni",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_gfni::<true>, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11b>::mul_assign_gfni",
-            LENGTHS8,
-            &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_gfni::<true>, |token, entry| {
-        check_mul_into(
-            "gf8<0x11b>::mul_into_gfni",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_add_avx2, |token, entry| {
-        check_mul_add(
-            "gf8<0x11b>::mul_add_avx2",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_avx2, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11b>::mul_assign_avx2",
-            LENGTHS8,
-            &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
-            |dst, c| entry(token, dst, scale_table(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_avx2, |token, entry| {
-        check_mul_into(
-            "gf8<0x11b>::mul_into_avx2",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_add_ssse3, |token, entry| {
-        check_mul_add(
-            "gf8<0x11b>::mul_add_ssse3",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_ssse3, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11b>::mul_assign_ssse3",
-            LENGTHS8,
-            &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
-            |dst, c| entry(token, dst, scale_table(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_ssse3, |token, entry| {
-        check_mul_into(
-            "gf8<0x11b>::mul_into_ssse3",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
+    gf8_triple!(
+        AES,
+        &coeffs,
+        Prepared::new,
+        x86::gf8::mul_add_gfni::<true>,
+        x86::gf8::mul_assign_gfni::<true>,
+        x86::gf8::mul_into_gfni::<true>
+    );
+    gf8_triple!(
+        AES,
+        &coeffs,
+        scale_table,
+        x86::gf8::mul_add_avx2,
+        x86::gf8::mul_assign_avx2,
+        x86::gf8::mul_into_avx2
+    );
+    gf8_triple!(
+        AES,
+        &coeffs,
+        scale_table,
+        x86::gf8::mul_add_ssse3,
+        x86::gf8::mul_assign_ssse3,
+        x86::gf8::mul_into_ssse3
+    );
 
-    tier_gate::run_entry(x86::gf8::mul_elementwise_gfni::<true>, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8::mul_elementwise_gfni",
-            LENGTHS8,
-            |dst, a, b| {
-                entry(
-                    token,
-                    isomorphism_to_aes::<AES>(),
-                    reduction_low::<AES>(),
-                    dst,
-                    a,
-                    b,
-                )
-            },
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8::mul_elementwise_avx2",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<AES>(), dst, a, b),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8::mul_elementwise_ssse3",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<AES>(), dst, a, b),
-        )
-    });
+    gf8_elementwise_gfni!(AES, x86::gf8::mul_elementwise_gfni::<true>);
+    gf8_elementwise!(AES, x86::gf8::mul_elementwise_avx2);
+    gf8_elementwise!(AES, x86::gf8::mul_elementwise_ssse3);
 
     // The shuffle single-row kernels are polynomial-agnostic: the
     // coefficient's own bank serves the Reed–Solomon field too.
-    tier_gate::run_entry(x86::gf8::mul_add_avx2, |token, entry| {
-        check_mul_add(
-            "gf8<0x11d>::mul_add_avx2",
-            LENGTHS8,
-            &rs_coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_avx2, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11d>::mul_assign_avx2",
-            LENGTHS8,
-            &rs_coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>,
-            |dst, c| entry(token, dst, scale_table(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_avx2, |token, entry| {
-        check_mul_into(
-            "gf8<0x11d>::mul_into_avx2",
-            LENGTHS8,
-            &rs_coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_add_ssse3, |token, entry| {
-        check_mul_add(
-            "gf8<0x11d>::mul_add_ssse3",
-            LENGTHS8,
-            &rs_coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_ssse3, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11d>::mul_assign_ssse3",
-            LENGTHS8,
-            &rs_coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>,
-            |dst, c| entry(token, dst, scale_table(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_ssse3, |token, entry| {
-        check_mul_into(
-            "gf8<0x11d>::mul_into_ssse3",
-            LENGTHS8,
-            &rs_coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, scale_table(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8::mul_elementwise_avx2 rs",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<RS>(), dst, a, b),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8::mul_elementwise_ssse3 rs",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<RS>(), dst, a, b),
-        )
-    });
+    gf8_triple!(
+        RS,
+        &rs_coeffs,
+        scale_table,
+        x86::gf8::mul_add_avx2,
+        x86::gf8::mul_assign_avx2,
+        x86::gf8::mul_into_avx2
+    );
+    gf8_triple!(
+        RS,
+        &rs_coeffs,
+        scale_table,
+        x86::gf8::mul_add_ssse3,
+        x86::gf8::mul_assign_ssse3,
+        x86::gf8::mul_into_ssse3
+    );
+    gf8_elementwise!(RS, x86::gf8::mul_elementwise_avx2);
+    gf8_elementwise!(RS, x86::gf8::mul_elementwise_ssse3);
 }
 
 #[test]
 fn proven_gf8_rs_kernels_gfni_match_scalar() {
     let coeffs = gf8_rs_coeffs();
-    tier_gate::run_entry(x86::gf8::mul_add_gfni::<false>, |token, entry| {
-        check_mul_add(
-            "gf8<0x11d>::mul_add_gfni",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11d>::mul_assign_gfni",
-            LENGTHS8,
-            &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
-        check_mul_into(
-            "gf8<0x11d>::mul_into_gfni",
-            LENGTHS8,
-            &coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
-        )
-    });
+    gf8_triple!(
+        RS,
+        &coeffs,
+        Prepared::new,
+        x86::gf8::mul_add_gfni::<false>,
+        x86::gf8::mul_assign_gfni::<false>,
+        x86::gf8::mul_into_gfni::<false>
+    );
 
     // The affine body on AES data: the selection every non-AES-native
     // representation takes, exercised on the native field.
-    tier_gate::run_entry(x86::gf8::mul_add_gfni::<false>, |token, entry| {
-        check_mul_add(
-            "gf8<0x11b>::mul_add_gfni affine",
-            LENGTHS8,
-            &gf8_coeffs(),
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
-        check_mul_assign(
-            "gf8<0x11b>::mul_assign_gfni affine",
-            LENGTHS8,
-            &gf8_coeffs(),
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
-        check_mul_into(
-            "gf8<0x11b>::mul_into_gfni affine",
-            LENGTHS8,
-            &gf8_coeffs(),
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
-        )
-    });
+    gf8_triple!(
+        AES,
+        &gf8_coeffs(),
+        Prepared::new,
+        x86::gf8::mul_add_gfni::<false>,
+        x86::gf8::mul_assign_gfni::<false>,
+        x86::gf8::mul_into_gfni::<false>
+    );
 
-    tier_gate::run_entry(x86::gf8::mul_elementwise_gfni::<false>, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8::mul_elementwise_gfni rs",
-            LENGTHS8,
-            |dst, a, b| {
-                entry(
-                    token,
-                    isomorphism_to_aes::<RS>(),
-                    reduction_low::<RS>(),
-                    dst,
-                    a,
-                    b,
-                )
-            },
-        )
-    });
+    gf8_elementwise_gfni!(RS, x86::gf8::mul_elementwise_gfni::<false>);
 }
 
 // ---------------------------------------------------------------------------
@@ -746,33 +672,35 @@ fn proven_gf8_matrix_kernels_match_scalar() {
         return;
     }
     macro_rules! checked {
-        ($driver:ident, $poly:ident, $name:expr, $path:path, slice) => {
-            $driver(
-                $name,
+        ($poly:ident, $path:path, $zeroed:expr, slice) => {
+            check_matrix(
+                stringify!($path),
                 ROW_LENS,
+                $zeroed,
                 gf8_coeff_at2::<$poly>,
                 gf8_ref::<$poly>,
                 |rows, row_len, nrows, terms, want| {
                     prepared_pairs!(terms, |pairs| {
                         tier_gate::run_entry($path, |token, entry| {
                             entry(token, rows, row_len, nrows, &pairs[..]);
-                            assert_eq!(rows, want, "{}", $name);
+                            assert_eq!(rows, want, stringify!($path));
                         });
                     });
                 },
             );
         };
-        ($driver:ident, $poly:ident, $name:expr, $path:path, flat) => {
-            $driver(
-                $name,
+        ($poly:ident, $path:path, $zeroed:expr, flat) => {
+            check_matrix(
+                stringify!($path),
                 ROW_LENS,
+                $zeroed,
                 gf8_coeff_at2::<$poly>,
                 gf8_ref::<$poly>,
                 |rows, row_len, nrows, terms, want| {
                     flat_gf8::<$poly>(terms, nrows, |matrix| {
                         tier_gate::run_entry($path, |token, entry| {
                             entry(token, rows, row_len, nrows, matrix);
-                            assert_eq!(rows, want, "{}", $name);
+                            assert_eq!(rows, want, stringify!($path));
                         });
                     });
                 },
@@ -780,59 +708,51 @@ fn proven_gf8_matrix_kernels_match_scalar() {
         };
     }
     checked!(
-        check_matrix_accumulate,
         AES,
-        "gf8::mul_add_matrix_gfni",
         x86::gf8::mul_add_matrix_gfni_with::<true, _>,
+        false,
         slice
     );
     checked!(
-        check_matrix_accumulate,
         RS,
-        "gf8::mul_add_matrix_gfni rs",
         x86::gf8::mul_add_matrix_gfni_with::<false, _>,
+        false,
         slice
     );
     checked!(
-        check_matrix_overwrite,
         AES,
-        "gf8::mul_into_matrix_gfni",
         x86::gf8::mul_into_matrix_gfni_with::<true, _>,
+        true,
         slice
     );
     checked!(
-        check_matrix_overwrite,
         RS,
-        "gf8::mul_into_matrix_gfni rs",
         x86::gf8::mul_into_matrix_gfni_with::<false, _>,
+        true,
         slice
     );
     checked!(
-        check_matrix_accumulate,
         AES,
-        "gf8::mul_add_matrix_gfni_with",
         x86::gf8::mul_add_matrix_gfni_with::<true, _>,
+        false,
         flat
     );
     checked!(
-        check_matrix_overwrite,
-        AES,
-        "gf8::mul_into_matrix_gfni_with",
-        x86::gf8::mul_into_matrix_gfni_with::<true, _>,
-        flat
-    );
-    checked!(
-        check_matrix_accumulate,
         RS,
-        "gf8::mul_add_matrix_gfni_with rs",
         x86::gf8::mul_add_matrix_gfni_with::<false, _>,
+        false,
         flat
     );
     checked!(
-        check_matrix_overwrite,
+        AES,
+        x86::gf8::mul_into_matrix_gfni_with::<true, _>,
+        true,
+        flat
+    );
+    checked!(
         RS,
-        "gf8::mul_into_matrix_gfni_with rs",
         x86::gf8::mul_into_matrix_gfni_with::<false, _>,
+        true,
         flat
     );
 }
@@ -919,24 +839,51 @@ fn scattered_case_gf8<const POLY: u128, const NATIVE: bool>(
 // ---------------------------------------------------------------------------
 // Degenerate boundaries: empty terms/sources and zero rows.
 // ---------------------------------------------------------------------------
+/// Runs an overwrite entry on a fresh noise destination and asserts the
+/// addressed rows are zeroed while the surplus keeps its noise.
+fn assert_zeroed(
+    rows: usize,
+    surplus: usize,
+    seed: u64,
+    what: &str,
+    entry: impl FnOnce(&mut [u8]),
+) {
+    let mut got = noise(rows + surplus, seed);
+    let mut want = got.clone();
+    entry(&mut got);
+    want[..rows].fill(0);
+    assert_eq!(got, want, "{what}");
+}
+
+/// Runs a no-op entry on a fresh noise destination and asserts the
+/// destination is byte-identical.
+fn assert_no_op(len: usize, seed: u64, what: &str, entry: impl FnOnce(&mut [u8])) {
+    let mut got = noise(len, seed);
+    let want = got.clone();
+    entry(&mut got);
+    assert_eq!(got, want, "{what}");
+}
+
 #[test]
 fn proven_overwrite_wrappers_zero_addressed_rows_on_empty_terms() {
     let (row_len, nrows, surplus) = (96usize, 6, 17);
     let Some(token) = tier_gate::summon::<archmage::X64V3GfniCryptoToken>() else {
         return;
     };
+    let rows = nrows * row_len;
 
     // Empty term list: the overwrite sum is zero over the addressed rows;
     // the surplus stays untouched.
     let empty: [(&[Prepared], &[u8]); 0] = [];
-    let mut got = noise(nrows * row_len + surplus, 0xf1);
-    let mut want = got.clone();
-    {
-        let entry = x86::gf8::mul_into_matrix_gfni_with::<true, _>;
-        entry(token, &mut got, row_len, nrows, &empty[..]);
-        want[..nrows * row_len].fill(0);
-        assert_eq!(got, want, "mul_into_matrix_gfni: empty terms");
-    }
+    assert_zeroed(
+        rows,
+        surplus,
+        0xf1,
+        "mul_into_matrix_gfni: empty terms",
+        |dst| {
+            x86::gf8::mul_into_matrix_gfni_with::<true, _>(token, dst, row_len, nrows, &empty[..])
+        },
+    );
 
     // The FlatMatrix twins must agree with their slice twins.
     let srcs: Vec<&[u8]> = Vec::new();
@@ -946,70 +893,73 @@ fn proven_overwrite_wrappers_zero_addressed_rows_on_empty_terms() {
         nrows,
         sources: &srcs,
     };
-    let mut got = noise(nrows * row_len + surplus, 0xf3);
-    let mut want = got.clone();
-    {
-        let entry = x86::gf8::mul_into_matrix_gfni_with::<true, _>;
-        entry(token, &mut got, row_len, nrows, &matrix);
-        want[..nrows * row_len].fill(0);
-        assert_eq!(got, want, "mul_into_matrix_gfni_with: empty terms");
-    }
-
-    let mut got = noise(nrows * row_len + surplus, 0xf4);
-    let mut want = got.clone();
-    {
-        let entry = x86::gf8::mul_into_matrix_gfni_with::<false, _>;
-        entry(token, &mut got, row_len, nrows, &matrix);
-        want[..nrows * row_len].fill(0);
-        assert_eq!(got, want, "mul_into_matrix_gfni_with rs: empty terms");
-    }
+    assert_zeroed(
+        rows,
+        surplus,
+        0xf3,
+        "mul_into_matrix_gfni_with: empty terms",
+        |dst| x86::gf8::mul_into_matrix_gfni_with::<true, _>(token, dst, row_len, nrows, &matrix),
+    );
+    assert_zeroed(
+        rows,
+        surplus,
+        0xf4,
+        "mul_into_matrix_gfni_with rs: empty terms",
+        |dst| x86::gf8::mul_into_matrix_gfni_with::<false, _>(token, dst, row_len, nrows, &matrix),
+    );
 
     // Accumulation with no terms is a no-op: nothing changes.
-    let mut got = noise(nrows * row_len + surplus, 0xf5);
-    let want = got.clone();
-    {
-        let entry = x86::gf8::mul_add_matrix_gfni_with::<true, _>;
-        entry(token, &mut got, row_len, nrows, &empty[..]);
-        assert_eq!(got, want, "mul_add_matrix_gfni: empty terms is a no-op");
-    }
+    assert_no_op(
+        rows + surplus,
+        0xf5,
+        "mul_add_matrix_gfni: empty terms is a no-op",
+        |dst| x86::gf8::mul_add_matrix_gfni_with::<true, _>(token, dst, row_len, nrows, &empty[..]),
+    );
 
     // Zero rows: nothing is addressed, nothing changes (every term supplies
     // zero coefficients, matching the zero row count).
-    let mut got = noise(row_len + surplus, 0xf6);
-    let want = got.clone();
     let src = noise(row_len, 0xf7);
     let no_coeffs: [Prepared; 0] = [];
     let terms: Vec<(&[Prepared], &[u8])> = vec![(no_coeffs.as_slice(), src.as_slice())];
-    {
-        let entry = x86::gf8::mul_add_matrix_gfni_with::<true, _>;
-        entry(token, &mut got, row_len, 0, &terms[..]);
-        assert_eq!(got, want, "zero rows address nothing");
-    }
-    {
-        let entry = x86::gf8::mul_into_matrix_gfni_with::<true, _>;
-        entry(token, &mut got, row_len, 0, &terms[..]);
-        assert_eq!(got, want, "zero rows address nothing");
+    for add in [true, false] {
+        assert_no_op(
+            row_len + surplus,
+            0xf6,
+            "zero rows address nothing",
+            |dst| {
+                if add {
+                    x86::gf8::mul_add_matrix_gfni_with::<true, _>(
+                        token,
+                        dst,
+                        row_len,
+                        0,
+                        &terms[..],
+                    );
+                } else {
+                    x86::gf8::mul_into_matrix_gfni_with::<true, _>(
+                        token,
+                        dst,
+                        row_len,
+                        0,
+                        &terms[..],
+                    );
+                }
+            },
+        );
     }
 
-    // Zero-length rows with a zero-length source are a documented no-op;
-    // an empty gather with no sources must also leave the destination be.
-    let mut got = noise(surplus, 0xf8);
-    let want = got.clone();
+    // Zero-length rows with a zero-length source are a documented no-op; an
+    // empty gather with no sources must also leave the destination be.
     let coeffs = [Prepared::new(
         Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(7),
     )];
-    let no_coeffs: [Prepared; 0] = [];
     let no_srcs: [&[u8]; 0] = [];
-    {
-        let entry = x86::gf8::mul_add_scatter_gfni::<true>;
-        entry(token, &mut got, 0, &coeffs, &[]);
-        assert_eq!(got, want, "zero-length rows are a no-op");
-    }
-    {
-        let entry = x86::gf8::mul_add_gather_gfni::<true>;
-        entry(token, &mut got, &no_coeffs, &no_srcs);
-        assert_eq!(got, want, "zero-length rows are a no-op");
-    }
+    assert_no_op(surplus, 0xf8, "zero-length rows are a no-op", |dst| {
+        x86::gf8::mul_add_scatter_gfni::<true>(token, dst, 0, &coeffs, &[]);
+    });
+    assert_no_op(surplus, 0xf8, "zero-length rows are a no-op", |dst| {
+        x86::gf8::mul_add_gather_gfni::<true>(token, dst, &no_coeffs, &no_srcs);
+    });
 }
 
 #[test]
@@ -1020,38 +970,53 @@ fn proven_gf16_degenerate_boundaries() {
     };
 
     // Accumulate with no terms: no-op.
-    let mut got = noise(nrows * row_len + surplus, 0x171);
-    let want = got.clone();
     let no_terms: [(&[Elem<Gf16>], &[u8]); 0] = [];
-    {
-        let entry = x86::gf16::mul_add_matrix_gfni;
-        entry(token, &mut got, row_len, nrows, &no_terms);
-        assert_eq!(
-            got, want,
-            "gf16::mul_add_matrix_gfni: empty terms is a no-op"
-        );
-    }
+    assert_no_op(
+        nrows * row_len + surplus,
+        0x171,
+        "gf16::mul_add_matrix_gfni: empty terms is a no-op",
+        |dst| x86::gf16::mul_add_matrix_gfni(token, dst, row_len, nrows, &no_terms),
+    );
 
     // Zero rows and empty gather sources.
-    let mut got = noise(row_len + surplus, 0x172);
-    let want = got.clone();
     let coeffs = [Elem::<Gf16>::from_raw(0xbeef)];
     let no_coeffs: [Elem<Gf16>; 0] = [];
-    {
-        let entry = x86::gf16::mul_add_gather_gfni;
-        entry(token, &mut got, &no_coeffs, &[]);
-        assert_eq!(got, want, "gf16: degenerate geometry is a no-op");
-    }
-    {
-        let entry = x86::gf16::mul_add_scatter_gfni;
-        entry(token, &mut got, 0, &coeffs, &[]);
-        assert_eq!(got, want, "gf16: degenerate geometry is a no-op");
-    }
+    assert_no_op(
+        row_len + surplus,
+        0x172,
+        "gf16: degenerate geometry is a no-op",
+        |dst| x86::gf16::mul_add_gather_gfni(token, dst, &no_coeffs, &[]),
+    );
+    assert_no_op(
+        row_len + surplus,
+        0x172,
+        "gf16: degenerate geometry is a no-op",
+        |dst| x86::gf16::mul_add_scatter_gfni(token, dst, 0, &coeffs, &[]),
+    );
 }
 
 // ---------------------------------------------------------------------------
 // Geometry rejection — real panics from the entry validation.
 // ---------------------------------------------------------------------------
+
+/// Runs `call` for each `(entry, row_len, half, rows_len, fragment)` case
+/// and asserts the panic message names `fragment`.
+fn expect_geometry_panic(
+    cases: &[(&str, usize, usize, usize, &str)],
+    mut call: impl FnMut(usize, usize, usize),
+) {
+    for &(entry, row_len, half, rows_len, fragment) in cases {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            call(row_len, half, rows_len);
+        }));
+        let message = outcome
+            .expect_err(&format!("{entry} must reject bad geometry"))
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(message.contains(fragment), "{entry}: {message}");
+    }
+}
 
 /// Asserts that `body` panics, skipping when the request-bounded gate
 /// cannot hand over the capability token the kernel demands.
@@ -1268,90 +1233,30 @@ fn proven_prime_rejects_partial_lane() {
 fn proven_gf16_kernels_match_scalar() {
     let coeffs = gf16_coeffs();
 
-    tier_gate::run_entry(x86::gf16::mul_add_gfni, |token, entry| {
-        check_mul_add(
-            "gf16::mul_add_gfni",
-            LENGTHS16,
-            &coeffs,
-            gf16_ref,
-            |dst, c, src| entry(token, dst, TowerCoeff::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_assign_gfni, |token, entry| {
-        check_mul_assign(
-            "gf16::mul_assign_gfni",
-            LENGTHS16,
-            &coeffs,
-            scalar::mul_assign::<Gf16>,
-            |dst, c| entry(token, dst, TowerCoeff::new(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_into_gfni, |token, entry| {
-        check_mul_into(
-            "gf16::mul_into_gfni",
-            LENGTHS16,
-            &coeffs,
-            gf16_ref,
-            |dst, c, src| entry(token, dst, TowerCoeff::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_add_avx2, |token, entry| {
-        check_mul_add(
-            "gf16::mul_add_avx2",
-            LENGTHS16,
-            &coeffs,
-            gf16_ref,
-            |dst, c, src| entry(token, dst, &TowerTables::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_assign_avx2, |token, entry| {
-        check_mul_assign(
-            "gf16::mul_assign_avx2",
-            LENGTHS16,
-            &coeffs,
-            scalar::mul_assign::<Gf16>,
-            |dst, c| entry(token, dst, &TowerTables::new(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_into_avx2, |token, entry| {
-        check_mul_into(
-            "gf16::mul_into_avx2",
-            LENGTHS16,
-            &coeffs,
-            gf16_ref,
-            |dst, c, src| entry(token, dst, &TowerTables::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_add_ssse3, |token, entry| {
-        check_mul_add(
-            "gf16::mul_add_ssse3",
-            LENGTHS16,
-            &coeffs,
-            gf16_ref,
-            |dst, c, src| entry(token, dst, &TowerTables::new(c), src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_assign_ssse3, |token, entry| {
-        check_mul_assign(
-            "gf16::mul_assign_ssse3",
-            LENGTHS16,
-            &coeffs,
-            scalar::mul_assign::<Gf16>,
-            |dst, c| entry(token, dst, &TowerTables::new(c)),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_into_ssse3, |token, entry| {
-        check_mul_into(
-            "gf16::mul_into_ssse3",
-            LENGTHS16,
-            &coeffs,
-            gf16_ref,
-            |dst, c, src| entry(token, dst, &TowerTables::new(c), src),
-        )
-    });
+    gf16_triple!(
+        &coeffs,
+        x86::gf16::mul_add_gfni,
+        x86::gf16::mul_assign_gfni,
+        x86::gf16::mul_into_gfni,
+        |c| TowerCoeff::new(c)
+    );
+    gf16_triple!(
+        &coeffs,
+        x86::gf16::mul_add_avx2,
+        x86::gf16::mul_assign_avx2,
+        x86::gf16::mul_into_avx2,
+        |c| &TowerTables::new(c)
+    );
+    gf16_triple!(
+        &coeffs,
+        x86::gf16::mul_add_ssse3,
+        x86::gf16::mul_assign_ssse3,
+        x86::gf16::mul_into_ssse3,
+        |c| &TowerTables::new(c)
+    );
 
     let delta_byte: u8 = 0x20;
-    let reduction = fgf::binary::Polynomial::<AES>::POLY.to_le_bytes()[0];
+    let reduction = reduction_low::<AES>();
     let delta_table = scale_table(fgf::Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(
         0x20,
     ));
@@ -1372,71 +1277,15 @@ fn proven_gf16_kernels_match_scalar() {
     });
 
     // Scatter/gather/matrix across all three tiers.
-    tier_gate::run_entry(x86::gf16::mul_add_scatter_gfni, |token, entry| {
-        check_scatter(
-            "gf16::mul_add_scatter_gfni",
-            EVEN_ROW_LENS,
-            gf16_ref,
-            |j| Elem::<Gf16>::from_raw((j as u16).wrapping_mul(7411)),
-            |rows, row_len, coeffs, src| entry(token, rows, row_len, coeffs, src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_add_scatter_avx2, |token, entry| {
-        check_scatter(
-            "gf16::mul_add_scatter_avx2",
-            EVEN_ROW_LENS,
-            gf16_ref,
-            |j| Elem::<Gf16>::from_raw((j as u16).wrapping_mul(7411)),
-            |rows, row_len, coeffs, src| entry(token, rows, row_len, coeffs, src),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_add_scatter_ssse3, |token, entry| {
-        check_scatter(
-            "gf16::mul_add_scatter_ssse3",
-            EVEN_ROW_LENS,
-            gf16_ref,
-            |j| Elem::<Gf16>::from_raw((j as u16).wrapping_mul(7411)),
-            |rows, row_len, coeffs, src| entry(token, rows, row_len, coeffs, src),
-        )
-    });
+    gf16_scatter!(x86::gf16::mul_add_scatter_gfni);
+    gf16_scatter!(x86::gf16::mul_add_scatter_avx2);
+    gf16_scatter!(x86::gf16::mul_add_scatter_ssse3);
     for &row_len in &[32usize, 130] {
-        tier_gate::run_entry(x86::gf16::mul_add_gather_gfni, |token, entry| {
-            check_gather(
-                "gf16::mul_add_gather_gfni",
-                row_len,
-                gf16_ref,
-                |i| Elem::<Gf16>::from_raw((i as u16).wrapping_mul(613)),
-                |dst, coeffs, srcs| entry(token, dst, coeffs, srcs),
-            )
-        });
-        tier_gate::run_entry(x86::gf16::mul_add_gather_ssse3, |token, entry| {
-            check_gather(
-                "gf16::mul_add_gather_ssse3",
-                row_len,
-                gf16_ref,
-                |i| Elem::<Gf16>::from_raw((i as u16).wrapping_mul(613)),
-                |dst, coeffs, srcs| entry(token, dst, coeffs, srcs),
-            )
-        });
+        gf16_gather!(x86::gf16::mul_add_gather_gfni, row_len);
+        gf16_gather!(x86::gf16::mul_add_gather_ssse3, row_len);
     }
-    tier_gate::run_entry(x86::gf16::mul_add_matrix_gfni, |token, entry| {
-        check_matrix_accumulate(
-            "gf16::mul_add_matrix_gfni",
-            EVEN_ROW_LENS,
-            gf16_coeff_at2,
-            gf16_ref,
-            |rows, row_len, nrows, terms, _want| entry(token, rows, row_len, nrows, terms),
-        )
-    });
-    tier_gate::run_entry(x86::gf16::mul_add_matrix_ssse3, |token, entry| {
-        check_matrix_accumulate(
-            "gf16::mul_add_matrix_ssse3",
-            EVEN_ROW_LENS,
-            gf16_coeff_at2,
-            gf16_ref,
-            |rows, row_len, nrows, terms, _want| entry(token, rows, row_len, nrows, terms),
-        )
-    });
+    gf16_matrix!(x86::gf16::mul_add_matrix_gfni);
+    gf16_matrix!(x86::gf16::mul_add_matrix_ssse3);
 }
 
 #[derive(Clone, Copy)]
@@ -1497,6 +1346,156 @@ macro_rules! vector_entry {
     };
 }
 
+/// Overwrites the four-byte lanes of `bytes` with a raw edge cycle: `0`, `1`,
+/// `P-1`, `P`, `P+1`, `i32::MAX`, `i32::MIN`, `u32::MAX`, and `ninth` in the
+/// ninth slot when given; the remaining lanes keep their noise. `shift`
+/// rotates the cycle so two buffers meet different lanes.
+fn edge_lanes_u32(bytes: &mut [u8], p: u64, shift: usize, ninth: Option<u64>) {
+    for (i, lane) in bytes.chunks_exact_mut(4).enumerate() {
+        let noise = u64::from(u32::from_le_bytes(lane.try_into().unwrap()));
+        let edge = match (i + shift) % 10 {
+            0 => 0,
+            1 => 1,
+            2 => p - 1,
+            3 => p,
+            4 => p + 1,
+            5 => 0x7FFF_FFFF,
+            6 => 0x8000_0000,
+            7 => 0xFFFF_FFFF,
+            9 => ninth.unwrap_or(noise),
+            _ => noise,
+        };
+        lane.copy_from_slice(&(edge as u32).to_le_bytes());
+    }
+}
+
+/// Overwrites the eight-byte lanes of `bytes` with a raw edge cycle: `0`,
+/// `1`, `P-1`, `P`, `P+1`, `u64::MAX`, and `ninth` in the seventh slot when
+/// given.
+fn edge_lanes_u64(bytes: &mut [u8], p: u64, ninth: Option<u64>) {
+    for (i, lane) in bytes.chunks_exact_mut(8).enumerate() {
+        let noise = u64::from_le_bytes(lane.try_into().unwrap());
+        let edge = match i % 8 {
+            0 => 0,
+            1 => 1,
+            2 => p - 1,
+            3 => p,
+            4 => p + 1,
+            5 => 0xFFFF_FFFF_FFFF_FFFF,
+            7 => ninth.unwrap_or(noise),
+            _ => noise,
+        };
+        lane.copy_from_slice(&edge.to_le_bytes());
+    }
+}
+
+/// Asserts the padded bytes outside `offset..offset + len` are untouched.
+fn assert_guards(what: &str, after: &[u8], before: &[u8], offset: usize, len: usize) {
+    assert_eq!(&after[..offset], &before[..offset], "{what}: head guard");
+    assert_eq!(
+        &after[offset + len..],
+        &before[offset + len..],
+        "{what}: tail guard"
+    );
+}
+
+/// Copies `stage` into `backing` at `offset`, runs `run` on that window, and
+/// asserts the guard bytes outside it survive.
+fn run_stage_guarded(
+    what: &str,
+    backing: &mut [u8],
+    offset: usize,
+    stage: &[u8],
+    run: impl FnOnce(&mut [u8]),
+) {
+    let before = backing.to_vec();
+    backing[offset..offset + stage.len()].copy_from_slice(stage);
+    run(&mut backing[offset..offset + stage.len()]);
+    assert_guards(what, backing, &before, offset, stage.len());
+}
+
+/// The canonical elementwise product oracle `(x mod P) * (y mod P) mod P`
+/// per four-byte lane.
+fn u32_mul_oracle(a: &[u8], b: &[u8], p: u64) -> Vec<u8> {
+    let mut want = vec![0u8; a.len()];
+    for ((w, x), y) in want
+        .chunks_exact_mut(4)
+        .zip(a.chunks_exact(4))
+        .zip(b.chunks_exact(4))
+    {
+        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
+        let y = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % p;
+        w.copy_from_slice(&((x as u128 * y as u128 % p as u128) as u32).to_le_bytes());
+    }
+    want
+}
+
+/// The canonical add/sub oracle per four-byte lane: the modular sum and the
+/// modular difference of the two reduced operands.
+fn u32_addsub_oracle(a: &[u8], b: &[u8], p: u64) -> (Vec<u8>, Vec<u8>) {
+    let mut add = vec![0u8; a.len()];
+    let mut sub = vec![0u8; a.len()];
+    for ((w_add, w_sub), (x, y)) in add
+        .chunks_exact_mut(4)
+        .zip(sub.chunks_exact_mut(4))
+        .zip(a.chunks_exact(4).zip(b.chunks_exact(4)))
+    {
+        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
+        let y = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % p;
+        w_add.copy_from_slice(&(((x + y) % p) as u32).to_le_bytes());
+        w_sub.copy_from_slice(&(((x + p - y) % p) as u32).to_le_bytes());
+    }
+    (add, sub)
+}
+
+/// The canonical fixed-coefficient product oracle `(x mod P) * c mod P` per
+/// four-byte lane.
+fn u32_scalar_oracle(src: &[u8], c: u64, p: u64) -> Vec<u8> {
+    let mut want = vec![0u8; src.len()];
+    for (w, x) in want.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
+        w.copy_from_slice(&((x as u128 * c as u128 % p as u128) as u32).to_le_bytes());
+    }
+    want
+}
+
+/// The canonical fixed-coefficient accumulate oracle `(a + x * c) mod P` per
+/// four-byte lane, keeping `dst`'s addressed bytes as the addend.
+fn u32_scalar_add_oracle(dst: &[u8], src: &[u8], c: u64, p: u64) -> Vec<u8> {
+    let mut want = dst.to_vec();
+    for (d, x) in want.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let a = u64::from(u32::from_le_bytes(d.try_into().unwrap())) % p;
+        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
+        d.copy_from_slice(
+            &(((a as u128 + x as u128 * c as u128 % p as u128) % p as u128) as u32).to_le_bytes(),
+        );
+    }
+    want
+}
+
+/// The canonical fixed-coefficient product oracle `(x mod P) * c mod P` per
+/// eight-byte lane, for the REDC entries.
+fn u64_scalar_oracle(src: &[u8], c: u64, p: u64) -> Vec<u8> {
+    let mut want = vec![0u8; src.len()];
+    for (w, x) in want.chunks_exact_mut(8).zip(src.chunks_exact(8)) {
+        let x = (u64::from_le_bytes(x.try_into().unwrap()) as u128) % p as u128;
+        w.copy_from_slice(&((x * c as u128 % p as u128) as u64).to_le_bytes());
+    }
+    want
+}
+
+/// The canonical fixed-coefficient accumulate oracle `(a + x * c) mod P` per
+/// eight-byte lane, keeping `dst`'s addressed bytes as the addend.
+fn u64_scalar_add_oracle(dst: &[u8], src: &[u8], c: u64, p: u64) -> Vec<u8> {
+    let mut want = dst.to_vec();
+    for (d, x) in want.chunks_exact_mut(8).zip(src.chunks_exact(8)) {
+        let a = (u64::from_le_bytes(d.try_into().unwrap()) as u128) % p as u128;
+        let x = (u64::from_le_bytes(x.try_into().unwrap()) as u128) % p as u128;
+        d.copy_from_slice(&(((a + x * c as u128 % p as u128) % p as u128) as u64).to_le_bytes());
+    }
+    want
+}
+
 /// Four-byte generic residue lanes past dispatch: the direct AVX2 and AVX-512 entries
 /// against the independent `u128` oracle, with raw lanes in and canonical
 /// lanes out. Byte offsets 0 and 4 into a larger buffer exercise alignment.
@@ -1516,68 +1515,26 @@ fn proven_residue_u32_elementwise_matches_oracle() {
         for &p in &PRIMES {
             let params = x86::residue::U32Params::new(p as u32);
             for &lanes in &lens {
+                let row = lanes * 4;
                 for &offset in &[0usize, 4] {
-                    let pad = offset + lanes * 4 + 4;
+                    let pad = offset + row + 4;
                     let mut backing_a = noise(pad, 0x1a2b + p + lanes as u64);
                     let mut backing_b = noise(pad, 0x3c4d + p + lanes as u64);
-                    for (i, lane) in backing_a[offset..offset + lanes * 4]
-                        .chunks_exact_mut(4)
-                        .enumerate()
-                    {
-                        let edge = match i % 10 {
-                            0 => 0u64,
-                            1 => 1,
-                            2 => p - 1,
-                            3 => p,
-                            4 => p + 1,
-                            5 => 0x7FFF_FFFF,
-                            6 => 0x8000_0000,
-                            7 => 0xFFFF_FFFF,
-                            _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
-                        };
-                        lane.copy_from_slice(&(edge as u32).to_le_bytes());
-                    }
-                    for (i, lane) in backing_b[offset..offset + lanes * 4]
-                        .chunks_exact_mut(4)
-                        .enumerate()
-                    {
-                        let edge = match (i + 4) % 10 {
-                            0 => 0u64,
-                            1 => 1,
-                            2 => p - 1,
-                            3 => p,
-                            4 => p + 1,
-                            5 => 0x7FFF_FFFF,
-                            6 => 0x8000_0000,
-                            7 => 0xFFFF_FFFF,
-                            _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
-                        };
-                        lane.copy_from_slice(&(edge as u32).to_le_bytes());
-                    }
-                    let (a, b) = (
-                        backing_a[offset..offset + lanes * 4].to_vec(),
-                        backing_b[offset..offset + lanes * 4].to_vec(),
+                    edge_lanes_u32(&mut backing_a[offset..offset + row], p, 0, None);
+                    edge_lanes_u32(&mut backing_b[offset..offset + row], p, 4, None);
+                    let want = u32_mul_oracle(
+                        &backing_a[offset..offset + row],
+                        &backing_b[offset..offset + row],
+                        p,
                     );
-                    let mut want = vec![0u8; lanes * 4];
-                    for ((w, x), y) in want
-                        .chunks_exact_mut(4)
-                        .zip(a.chunks_exact(4))
-                        .zip(b.chunks_exact(4))
-                    {
-                        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
-                        let y = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % p;
-                        w.copy_from_slice(
-                            &((x as u128 * y as u128 % p as u128) as u32).to_le_bytes(),
-                        );
-                    }
                     // Offset windows of the retained backings, with guards.
                     let mut backing_d = noise(pad, 0x5e6f + p + lanes as u64);
                     let before_d = backing_d.clone();
                     {
                         let (dst, a_win, b_win) = (
-                            &mut backing_d[offset..offset + lanes * 4],
-                            &backing_a[offset..offset + lanes * 4],
-                            &backing_b[offset..offset + lanes * 4],
+                            &mut backing_d[offset..offset + row],
+                            &backing_a[offset..offset + row],
+                            &backing_b[offset..offset + row],
                         );
                         vector_entry!(
                             token,
@@ -1591,18 +1548,13 @@ fn proven_residue_u32_elementwise_matches_oracle() {
                             }
                         );
                     }
-                    assert_eq!(&backing_d[..offset], &before_d[..offset], "head guard");
-                    assert_eq!(
-                        &backing_d[offset + lanes * 4..],
-                        &before_d[offset + lanes * 4..],
-                        "tail guard"
-                    );
+                    assert_guards("residue mul", &backing_d, &before_d, offset, row);
                     let mut backing_assign = backing_a.clone();
                     let before_assign = backing_assign.clone();
                     {
                         let (dst, src) = (
-                            &mut backing_assign[offset..offset + lanes * 4],
-                            &backing_b[offset..offset + lanes * 4],
+                            &mut backing_assign[offset..offset + row],
+                            &backing_b[offset..offset + row],
                         );
                         vector_entry!(
                             token,
@@ -1615,15 +1567,12 @@ fn proven_residue_u32_elementwise_matches_oracle() {
                             }
                         );
                     }
-                    assert_eq!(
-                        &backing_assign[..offset],
-                        &before_assign[..offset],
-                        "head guard"
-                    );
-                    assert_eq!(
-                        &backing_assign[offset + lanes * 4..],
-                        &before_assign[offset + lanes * 4..],
-                        "tail guard"
+                    assert_guards(
+                        "residue mul_assign",
+                        &backing_assign,
+                        &before_assign,
+                        offset,
+                        row,
                     );
                 }
             }
@@ -1652,62 +1601,18 @@ fn proven_residue_u32_add_sub_matches_oracle() {
         lens.push(517);
         for &p in &PRIMES {
             for &lanes in &lens {
+                let row = lanes * 4;
                 for &offset in &[0usize, 4] {
-                    let pad = offset + lanes * 4 + 4;
+                    let pad = offset + row + 4;
                     let mut backing_a = noise(pad, 0x1a2b + p + lanes as u64);
                     let mut backing_b = noise(pad, 0x2b3c + p + lanes as u64);
-                    for (i, lane) in backing_a[offset..offset + lanes * 4]
-                        .chunks_exact_mut(4)
-                        .enumerate()
-                    {
-                        let edge = match i % 10 {
-                            0 => 0u64,
-                            1 => 1,
-                            2 => p - 1,
-                            3 => p,
-                            4 => p + 1,
-                            5 => 0x7FFF_FFFF,
-                            6 => 0x8000_0000,
-                            7 => 0xFFFF_FFFF,
-                            _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
-                        };
-                        lane.copy_from_slice(&(edge as u32).to_le_bytes());
-                    }
-                    for (i, lane) in backing_b[offset..offset + lanes * 4]
-                        .chunks_exact_mut(4)
-                        .enumerate()
-                    {
-                        let edge = match (i + 4) % 10 {
-                            0 => 0u64,
-                            1 => 1,
-                            2 => p - 1,
-                            3 => p,
-                            4 => p + 1,
-                            5 => 0x7FFF_FFFF,
-                            6 => 0x8000_0000,
-                            7 => 0xFFFF_FFFF,
-                            _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
-                        };
-                        lane.copy_from_slice(&(edge as u32).to_le_bytes());
-                    }
-                    let (a, b) = (
-                        backing_a[offset..offset + lanes * 4].to_vec(),
-                        backing_b[offset..offset + lanes * 4].to_vec(),
+                    edge_lanes_u32(&mut backing_a[offset..offset + row], p, 0, None);
+                    edge_lanes_u32(&mut backing_b[offset..offset + row], p, 4, None);
+                    let (want_add, want_sub) = u32_addsub_oracle(
+                        &backing_a[offset..offset + row],
+                        &backing_b[offset..offset + row],
+                        p,
                     );
-                    let mut want_add = vec![0u8; lanes * 4];
-                    let mut want_sub = vec![0u8; lanes * 4];
-                    for ((w_add, w_sub), (x, y)) in want_add
-                        .chunks_exact_mut(4)
-                        .zip(want_sub.chunks_exact_mut(4))
-                        .zip(a.chunks_exact(4).zip(b.chunks_exact(4)))
-                    {
-                        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
-                        let y = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % p;
-                        let sum = (x + y) % p;
-                        let diff = (x + p - y) % p;
-                        w_add.copy_from_slice(&(sum as u32).to_le_bytes());
-                        w_sub.copy_from_slice(&(diff as u32).to_le_bytes());
-                    }
                     // Offset windows of the retained backings, with guards.
                     // The destination holds the same edge-lane mix as `a`,
                     // so the destination aliases canonicalize too.
@@ -1715,8 +1620,8 @@ fn proven_residue_u32_add_sub_matches_oracle() {
                     let before_add = backing_add.clone();
                     {
                         let (dst, s) = (
-                            &mut backing_add[offset..offset + lanes * 4],
-                            &backing_b[offset..offset + lanes * 4],
+                            &mut backing_add[offset..offset + row],
+                            &backing_b[offset..offset + row],
                         );
                         vector_entry!(
                             token,
@@ -1729,18 +1634,13 @@ fn proven_residue_u32_add_sub_matches_oracle() {
                             }
                         );
                     }
-                    assert_eq!(&backing_add[..offset], &before_add[..offset], "head guard");
-                    assert_eq!(
-                        &backing_add[offset + lanes * 4..],
-                        &before_add[offset + lanes * 4..],
-                        "tail guard"
-                    );
+                    assert_guards("residue add", &backing_add, &before_add, offset, row);
                     let mut backing_sub = backing_a.clone();
                     let before_sub = backing_sub.clone();
                     {
                         let (dst, s) = (
-                            &mut backing_sub[offset..offset + lanes * 4],
-                            &backing_b[offset..offset + lanes * 4],
+                            &mut backing_sub[offset..offset + row],
+                            &backing_b[offset..offset + row],
                         );
                         vector_entry!(
                             token,
@@ -1753,12 +1653,7 @@ fn proven_residue_u32_add_sub_matches_oracle() {
                             }
                         );
                     }
-                    assert_eq!(&backing_sub[..offset], &before_sub[..offset], "head guard");
-                    assert_eq!(
-                        &backing_sub[offset + lanes * 4..],
-                        &before_sub[offset + lanes * 4..],
-                        "tail guard"
-                    );
+                    assert_guards("residue sub", &backing_sub, &before_sub, offset, row);
                 }
             }
         }
@@ -1795,50 +1690,24 @@ fn proven_residue_u32_shoup_coeff_matches_oracle() {
                 let c32 = c as u32;
                 let q = ((c as u128 * (1u128 << 32) / p as u128) as u64) as u32;
                 for &lanes in &lens {
+                    let row = lanes * 4;
                     for &offset in &[0usize, 4] {
-                        let pad = offset + lanes * 4 + 4;
-                        let raw = noise(pad, 0x81 + p + c + lanes as u64);
-                        let mut backing_s = raw.clone();
-                        for (i, lane) in backing_s[offset..offset + lanes * 4]
-                            .chunks_exact_mut(4)
-                            .enumerate()
-                        {
-                            let edge = match i % 10 {
-                                0 => 0u64,
-                                1 => 1,
-                                2 => p - 1,
-                                3 => p,
-                                4 => p + 1,
-                                5 => 0x7FFF_FFFF,
-                                6 => 0x8000_0000,
-                                7 => 0xFFFF_FFFF,
-                                9 => c,
-                                _ => u64::from(u32::from_le_bytes(lane.try_into().unwrap())),
-                            };
-                            lane.copy_from_slice(&(edge as u32).to_le_bytes());
-                        }
-                        let src = backing_s[offset..offset + lanes * 4].to_vec();
-                        let mut want = vec![0u8; lanes * 4];
-                        for (w, x) in want.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                            let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
-                            w.copy_from_slice(
-                                &((x as u128 * c as u128 % p as u128) as u32).to_le_bytes(),
-                            );
-                        }
+                        let pad = offset + row + 4;
+                        let mut backing_s = noise(pad, 0x81 + p + c + lanes as u64);
+                        edge_lanes_u32(&mut backing_s[offset..offset + row], p, 0, Some(c));
+                        let src = &backing_s[offset..offset + row];
+                        let want = u32_scalar_oracle(src, c, p);
                         // Overwrite into a retained destination window.
                         let mut backing_d = noise(pad, 0x83 + p + c + lanes as u64);
                         let before_d = backing_d.clone();
                         {
-                            let (dst, s) = (
-                                &mut backing_d[offset..offset + lanes * 4],
-                                &backing_s[offset..offset + lanes * 4],
-                            );
+                            let dst = &mut backing_d[offset..offset + row];
                             vector_entry!(
                                 token,
                                 x86::residue::avx2::single::u32::mul_into_avx2,
                                 x86::residue::avx512::single::u32::mul_into_avx512,
                                 dst,
-                                s,
+                                src,
                                 c32,
                                 q,
                                 p32 => {
@@ -1846,37 +1715,21 @@ fn proven_residue_u32_shoup_coeff_matches_oracle() {
                                 }
                             );
                         }
-                        assert_eq!(&backing_d[..offset], &before_d[..offset], "head guard");
-                        assert_eq!(
-                            &backing_d[offset + lanes * 4..],
-                            &before_d[offset + lanes * 4..],
-                            "tail guard"
-                        );
+                        assert_guards("shoup into", &backing_d, &before_d, offset, row);
                         // Accumulate into a retained destination window at
                         // the same offset as the source window.
                         let mut backing_a = noise(pad, 0x82 + p + c + lanes as u64);
-                        let mut want_add = backing_a[offset..offset + lanes * 4].to_vec();
-                        for (d, x) in want_add.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                            let a = u64::from(u32::from_le_bytes(d.try_into().unwrap())) % p;
-                            let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
-                            d.copy_from_slice(
-                                &(((a as u128 + x as u128 * c as u128 % p as u128) % p as u128)
-                                    as u32)
-                                    .to_le_bytes(),
-                            );
-                        }
+                        let want_add =
+                            u32_scalar_add_oracle(&backing_a[offset..offset + row], src, c, p);
                         let before_a = backing_a.clone();
                         {
-                            let (dst, s) = (
-                                &mut backing_a[offset..offset + lanes * 4],
-                                &backing_s[offset..offset + lanes * 4],
-                            );
+                            let dst = &mut backing_a[offset..offset + row];
                             vector_entry!(
                                 token,
                                 x86::residue::avx2::single::u32::mul_add_avx2,
                                 x86::residue::avx512::single::u32::mul_add_avx512,
                                 dst,
-                                s,
+                                src,
                                 c32,
                                 q,
                                 p32 => {
@@ -1884,16 +1737,11 @@ fn proven_residue_u32_shoup_coeff_matches_oracle() {
                                 }
                             );
                         }
-                        assert_eq!(&backing_a[..offset], &before_a[..offset], "head guard");
-                        assert_eq!(
-                            &backing_a[offset + lanes * 4..],
-                            &before_a[offset + lanes * 4..],
-                            "tail guard"
-                        );
+                        assert_guards("shoup add", &backing_a, &before_a, offset, row);
                         // In-place window of the retained source backing.
                         let before_s = backing_s.clone();
                         {
-                            let dst = &mut backing_s[offset..offset + lanes * 4];
+                            let dst = &mut backing_s[offset..offset + row];
                             vector_entry!(
                                 token,
                                 x86::residue::avx2::single::u32::mul_assign_avx2,
@@ -1906,12 +1754,7 @@ fn proven_residue_u32_shoup_coeff_matches_oracle() {
                                 }
                             );
                         }
-                        assert_eq!(&backing_s[..offset], &before_s[..offset], "head guard");
-                        assert_eq!(
-                            &backing_s[offset + lanes * 4..],
-                            &before_s[offset + lanes * 4..],
-                            "tail guard"
-                        );
+                        assert_guards("shoup assign", &backing_s, &before_s, offset, row);
                     }
                 }
             }
@@ -1943,38 +1786,19 @@ fn proven_residue_u64_redc_coeff_matches_oracle() {
             for &c in &coeffs {
                 let c_mont = (c as u128 * (1u128 << 64) % p as u128) as u64;
                 for &lanes in &lens {
+                    let row = lanes * 8;
                     for &offset in &[0usize, 8] {
-                        let pad = offset + lanes * 8 + 8;
-                        let raw = noise(
+                        let pad = offset + row + 8;
+                        let mut backing_s = noise(
                             pad,
                             0x91u64
                                 .wrapping_add(p)
                                 .wrapping_add(c)
                                 .wrapping_add(lanes as u64),
                         );
-                        let mut backing_s = raw.clone();
-                        for (i, lane) in backing_s[offset..offset + lanes * 8]
-                            .chunks_exact_mut(8)
-                            .enumerate()
-                        {
-                            let edge: u128 = match i % 8 {
-                                0 => 0,
-                                1 => 1,
-                                2 => (p - 1) as u128,
-                                3 => p as u128,
-                                4 => p as u128 + 1,
-                                5 => 0xFFFF_FFFF_FFFF_FFFF,
-                                7 => c as u128,
-                                _ => u64::from_le_bytes(lane.try_into().unwrap()) as u128,
-                            };
-                            lane.copy_from_slice(&((edge % (1u128 << 64)) as u64).to_le_bytes());
-                        }
-                        let src = backing_s[offset..offset + lanes * 8].to_vec();
-                        let mut want = vec![0u8; lanes * 8];
-                        for (w, x) in want.chunks_exact_mut(8).zip(src.chunks_exact(8)) {
-                            let x = (u64::from_le_bytes(x.try_into().unwrap()) as u128) % p as u128;
-                            w.copy_from_slice(&((x * c as u128 % p as u128) as u64).to_le_bytes());
-                        }
+                        edge_lanes_u64(&mut backing_s[offset..offset + row], p, Some(c));
+                        let src = &backing_s[offset..offset + row];
+                        let want = u64_scalar_oracle(src, c, p);
                         // Overwrite into a retained destination window.
                         let mut backing_d = noise(
                             pad,
@@ -1985,73 +1809,50 @@ fn proven_residue_u64_redc_coeff_matches_oracle() {
                         );
                         let before_d = backing_d.clone();
                         {
-                            let (dst, s) = (
-                                &mut backing_d[offset..offset + lanes * 8],
-                                &backing_s[offset..offset + lanes * 8],
-                            );
+                            let dst = &mut backing_d[offset..offset + row];
                             vector_entry!(
                                 token,
                                 x86::residue::avx2::single::u64::mul_into_avx2,
                                 x86::residue::avx512::single::u64::mul_into_avx512,
                                 dst,
-                                s,
+                                src,
                                 c_mont,
                                 p => {
                                     assert_eq!(dst, &want, "wide into p {p} c {c} lanes {lanes} off {offset}");
                                 }
                             );
                         }
-                        assert_eq!(&backing_d[..offset], &before_d[..offset], "head guard");
-                        assert_eq!(
-                            &backing_d[offset + lanes * 8..],
-                            &before_d[offset + lanes * 8..],
-                            "tail guard"
-                        );
+                        assert_guards("wide into", &backing_d, &before_d, offset, row);
                         // Accumulate into a retained destination window.
-                        let mut backing_a_pad = noise(
+                        let mut backing_a = noise(
                             pad,
                             0x94u64
                                 .wrapping_add(p)
                                 .wrapping_add(c)
                                 .wrapping_add(lanes as u64),
                         );
-                        let mut want_add = backing_a_pad[offset..offset + lanes * 8].to_vec();
-                        for (d, x) in want_add.chunks_exact_mut(8).zip(src.chunks_exact(8)) {
-                            let a = (u64::from_le_bytes(d.try_into().unwrap()) as u128) % p as u128;
-                            let x = (u64::from_le_bytes(x.try_into().unwrap()) as u128) % p as u128;
-                            d.copy_from_slice(
-                                &(((a + x * c as u128 % p as u128) % p as u128) as u64)
-                                    .to_le_bytes(),
-                            );
-                        }
-                        let before_a = backing_a_pad.clone();
+                        let want_add =
+                            u64_scalar_add_oracle(&backing_a[offset..offset + row], src, c, p);
+                        let before_a = backing_a.clone();
                         {
-                            let (dst, s) = (
-                                &mut backing_a_pad[offset..offset + lanes * 8],
-                                &backing_s[offset..offset + lanes * 8],
-                            );
+                            let dst = &mut backing_a[offset..offset + row];
                             vector_entry!(
                                 token,
                                 x86::residue::avx2::single::u64::mul_add_avx2,
                                 x86::residue::avx512::single::u64::mul_add_avx512,
                                 dst,
-                                s,
+                                src,
                                 c_mont,
                                 p => {
                                     assert_eq!(&dst[..], &want_add[..], "wide add p {p} c {c} lanes {lanes} off {offset}");
                                 }
                             );
                         }
-                        assert_eq!(&backing_a_pad[..offset], &before_a[..offset], "head guard");
-                        assert_eq!(
-                            &backing_a_pad[offset + lanes * 8..],
-                            &before_a[offset + lanes * 8..],
-                            "tail guard"
-                        );
+                        assert_guards("wide add", &backing_a, &before_a, offset, row);
                         // In-place window of the retained source backing.
                         let before_s = backing_s.clone();
                         {
-                            let dst = &mut backing_s[offset..offset + lanes * 8];
+                            let dst = &mut backing_s[offset..offset + row];
                             vector_entry!(
                                 token,
                                 x86::residue::avx2::single::u64::mul_assign_avx2,
@@ -2063,12 +1864,7 @@ fn proven_residue_u64_redc_coeff_matches_oracle() {
                                 }
                             );
                         }
-                        assert_eq!(&backing_s[..offset], &before_s[..offset], "head guard");
-                        assert_eq!(
-                            &backing_s[offset + lanes * 8..],
-                            &before_s[offset + lanes * 8..],
-                            "tail guard"
-                        );
+                        assert_guards("wide assign", &backing_s, &before_s, offset, row);
                     }
                 }
             }
@@ -2164,12 +1960,7 @@ fn proven_residue_u8_lookup_coeff_is_exhaustive() {
                             assert_eq!(dst, &want, "lookup into tail p {p} c {c} len {len}");
                         });
                     }
-                    assert_eq!(&backing_d[..doff], &before_d[..doff], "head guard");
-                    assert_eq!(
-                        &backing_d[doff + len..],
-                        &before_d[doff + len..],
-                        "tail guard"
-                    );
+                    assert_guards("lookup into", &backing_d, &before_d, doff, len);
                     assert_eq!(&backing_s[..], &before_s[..], "source untouched");
                     // Accumulate into a retained window over raw destination
                     // bytes (the destination doubles as the addend oracle).
@@ -2189,12 +1980,7 @@ fn proven_residue_u8_lookup_coeff_is_exhaustive() {
                             assert_eq!(dst, &want_add, "lookup add tail p {p} c {c} len {len}");
                         });
                     }
-                    assert_eq!(&backing_a[..doff], &before_a[..doff], "head guard");
-                    assert_eq!(
-                        &backing_a[doff + len..],
-                        &before_a[doff + len..],
-                        "tail guard"
-                    );
+                    assert_guards("lookup add", &backing_a, &before_a, doff, len);
                     // In-place window of a retained backing.
                     let mut backing_m = noise(dpad, 0xa4 + p + c);
                     backing_m[doff..doff + len].copy_from_slice(&src);
@@ -2205,12 +1991,7 @@ fn proven_residue_u8_lookup_coeff_is_exhaustive() {
                             assert_eq!(dst, &want, "lookup assign tail p {p} c {c} len {len}");
                         });
                     }
-                    assert_eq!(&backing_m[..doff], &before_m[..doff], "head guard");
-                    assert_eq!(
-                        &backing_m[doff + len..],
-                        &before_m[doff + len..],
-                        "tail guard"
-                    );
+                    assert_guards("lookup assign", &backing_m, &before_m, doff, len);
                 }
             }
         }
@@ -2286,23 +2067,8 @@ fn proven_residue_delayed_matrix_matches_oracle() {
                                         } else {
                                             noise(row_len, 0xd1 + p + t as u64 + lanes as u64)
                                         };
-                                        for (i, lane) in src.chunks_exact_mut(4).enumerate().take(8)
-                                        {
-                                            let edge = match (i + t) % 10 {
-                                                0 => 0u64,
-                                                1 => 1,
-                                                2 => p - 1,
-                                                3 => p,
-                                                4 => p + 1,
-                                                5 => 0x7FFF_FFFF,
-                                                6 => 0x8000_0000,
-                                                7 => 0xFFFF_FFFF,
-                                                _ => u64::from(u32::from_le_bytes(
-                                                    lane.try_into().unwrap(),
-                                                )),
-                                            };
-                                            lane.copy_from_slice(&(edge as u32).to_le_bytes());
-                                        }
+                                        let head = src.len().min(32);
+                                        edge_lanes_u32(&mut src[..head], p, t, None);
                                         src
                                     })
                                     .collect();
@@ -2356,15 +2122,12 @@ fn proven_residue_delayed_matrix_matches_oracle() {
                                         }
                                     );
                                 }
-                                assert_eq!(
-                                    &backing[..offset],
-                                    &before[..offset],
-                                    "delayed into head guard p {p}"
-                                );
-                                assert_eq!(
-                                    &backing[offset + nrows * row_len..],
-                                    &before[offset + nrows * row_len..],
-                                    "delayed into tail guard p {p}"
+                                assert_guards(
+                                    "delayed into",
+                                    &backing,
+                                    &before,
+                                    offset,
+                                    nrows * row_len,
                                 );
                                 // Accumulation past dispatch, with guards. An
                                 // empty sum is a no-op: the destination,
@@ -2413,15 +2176,12 @@ fn proven_residue_delayed_matrix_matches_oracle() {
                                         }
                                     );
                                 }
-                                assert_eq!(
-                                    &backing[..offset],
-                                    &before[..offset],
-                                    "delayed add head guard p {p}"
-                                );
-                                assert_eq!(
-                                    &backing[offset + nrows * row_len..],
-                                    &before[offset + nrows * row_len..],
-                                    "delayed add tail guard p {p}"
+                                assert_guards(
+                                    "delayed add",
+                                    &backing,
+                                    &before,
+                                    offset,
+                                    nrows * row_len,
                                 );
                             }
                         }
@@ -2432,112 +2192,96 @@ fn proven_residue_delayed_matrix_matches_oracle() {
     });
 }
 
+/// Invokes one delayed-matrix entry through the dispatched tier: `into`
+/// selects the overwrite entry over the accumulating one.
+fn delayed_call(
+    token: VectorToken,
+    into: bool,
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    terms: &FlatMatrix<'_, x86::residue::PreparedResidue>,
+    modulus: u32,
+) {
+    if into {
+        vector_call!(
+            token,
+            x86::residue::avx2::matrix::mul_into_matrix_avx2_with,
+            x86::residue::avx512::matrix::mul_into_matrix_avx512_with,
+            rows,
+            row_len,
+            nrows,
+            terms,
+            modulus
+        );
+    } else {
+        vector_call!(
+            token,
+            x86::residue::avx2::matrix::mul_add_matrix_avx2_with,
+            x86::residue::avx512::matrix::mul_add_matrix_avx512_with,
+            rows,
+            row_len,
+            nrows,
+            terms,
+            modulus
+        );
+    }
+}
+
+/// Asserts both delayed entries panic on `modulus` before the first lane,
+/// with the destination untouched.
+fn delayed_rejects(
+    token: VectorToken,
+    coeff: x86::residue::PreparedResidue,
+    row_len: usize,
+    nrows: usize,
+    modulus: u32,
+    what: &str,
+) {
+    let src = vec![0u8; 32];
+    let terms = FlatMatrix {
+        coefficients: &[coeff],
+        nrows,
+        sources: &[src.as_slice()],
+    };
+    for into in [true, false] {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut rows = vec![0u8; row_len];
+            delayed_call(token, into, &mut rows, row_len, nrows, &terms, modulus);
+        }));
+        outcome.expect_err(&format!(
+            "{what}: into={into} must reject modulus {modulus}"
+        ));
+    }
+}
+
 /// The delayed entries reject an even modulus before the first lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_even_modulus() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
-        let coeff = PreparedResidue::from_word(1 | (1u64 << 32));
-        let src = vec![0u8; 32];
-        let terms = FlatMatrix {
-            coefficients: &[coeff],
-            nrows: 1,
-            sources: &[src.as_slice()],
-        };
-        let rows_of = |entry: &str, into: bool| {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut rows = vec![0u8; 32];
-                if into {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_into_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_into_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        1,
-                        &terms,
-                        2
-                    );
-                } else {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_add_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_add_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        1,
-                        &terms,
-                        2
-                    );
-                }
-            }));
-            outcome.expect_err(&format!("{entry} must reject an even modulus"));
-        };
-        rows_of("residue::avx2::matrix::mul_into_matrix_avx2_with", true);
-        rows_of("residue::avx2::matrix::mul_add_matrix_avx2_with", false);
+        delayed_rejects(
+            token,
+            x86::residue::PreparedResidue::from_word(1 | (1u64 << 32)),
+            32,
+            1,
+            2,
+            "even modulus",
+        );
     });
 }
 /// The delayed entries reject a non-positive modulus before the first lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_non_positive_modulus() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
-        let coeff = PreparedResidue::from_word(0);
-        let src = vec![0u8; 32];
-        let terms = FlatMatrix {
-            coefficients: &[coeff],
-            nrows: 1,
-            sources: &[src.as_slice()],
-        };
-        for (entry, into, modulus) in [
-            (
-                "residue::avx2::matrix::mul_into_matrix_avx2_with",
-                true,
-                0u32,
-            ),
-            (
-                "residue::avx2::matrix::mul_add_matrix_avx2_with",
-                false,
-                0u32,
-            ),
-            (
-                "residue::avx2::matrix::mul_into_matrix_avx2_with",
-                true,
-                1u32,
-            ),
-            (
-                "residue::avx2::matrix::mul_add_matrix_avx2_with",
-                false,
-                1u32,
-            ),
-        ] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut rows = vec![0u8; 32];
-                if into {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_into_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_into_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        1,
-                        &terms,
-                        modulus,
-                    );
-                } else {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_add_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_add_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        1,
-                        &terms,
-                        modulus,
-                    );
-                }
-            }));
-            outcome.expect_err(&format!("{entry} must reject modulus {modulus}"));
+        for modulus in [0u32, 1] {
+            delayed_rejects(
+                token,
+                x86::residue::PreparedResidue::from_word(0),
+                32,
+                1,
+                modulus,
+                "non-positive modulus",
+            );
         }
     });
 }
@@ -2546,48 +2290,15 @@ fn proven_residue_delayed_matrix_rejects_non_positive_modulus() {
 /// (any odd `p` above `2^31`) before the first lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_shallow_depth() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
-        let p = 4_294_967_291u32;
-        let coeff = PreparedResidue::from_word(1 | (1u64 << 32));
-        let src = vec![0u8; 32];
-        let terms = FlatMatrix {
-            coefficients: &[coeff],
-            nrows: 1,
-            sources: &[src.as_slice()],
-        };
-        for (entry, into) in [
-            ("residue::avx2::matrix::mul_into_matrix_avx2_with", true),
-            ("residue::avx2::matrix::mul_add_matrix_avx2_with", false),
-        ] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut rows = vec![0u8; 32];
-                if into {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_into_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_into_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        1,
-                        &terms,
-                        p
-                    );
-                } else {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_add_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_add_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        1,
-                        &terms,
-                        p
-                    );
-                }
-            }));
-            outcome.expect_err(&format!("{entry} must reject a depth-below-two modulus"));
-        }
+        delayed_rejects(
+            token,
+            x86::residue::PreparedResidue::from_word(1 | (1u64 << 32)),
+            32,
+            1,
+            4_294_967_291,
+            "depth-below-two modulus",
+        );
     });
 }
 
@@ -2595,45 +2306,16 @@ fn proven_residue_delayed_matrix_rejects_shallow_depth() {
 /// lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_noncanonical_coefficient() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
         let p = 1_000_000_007u32;
-        let bad = PreparedResidue::from_word(u64::from(p) | (1u64 << 32));
-        let src = vec![0u8; 32];
-        let terms = FlatMatrix {
-            coefficients: &[bad],
-            nrows: 1,
-            sources: &[src.as_slice()],
-        };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut rows = vec![0u8; 32];
-            vector_call!(
-                token,
-                x86::residue::avx2::matrix::mul_into_matrix_avx2_with,
-                x86::residue::avx512::matrix::mul_into_matrix_avx512_with,
-                &mut rows,
-                32,
-                1,
-                &terms,
-                p
-            );
-        }));
-        outcome.expect_err("delayed overwrite must reject a noncanonical coefficient");
-
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut rows = vec![0u8; 32];
-            vector_call!(
-                token,
-                x86::residue::avx2::matrix::mul_add_matrix_avx2_with,
-                x86::residue::avx512::matrix::mul_add_matrix_avx512_with,
-                &mut rows,
-                32,
-                1,
-                &terms,
-                p
-            );
-        }));
-        outcome.expect_err("delayed accumulate must reject a noncanonical coefficient");
+        delayed_rejects(
+            token,
+            x86::residue::PreparedResidue::from_word(u64::from(p) | (1u64 << 32)),
+            32,
+            1,
+            p,
+            "noncanonical coefficient",
+        );
     });
 }
 
@@ -2641,45 +2323,15 @@ fn proven_residue_delayed_matrix_rejects_noncanonical_coefficient() {
 /// before touching any lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_overflowing_geometry() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
-        let p = 1_000_000_007u32;
-        let coeff = PreparedResidue::from_word(1 | (1u64 << 32));
-        let src = vec![0u8; 32];
-        let terms = FlatMatrix {
-            coefficients: &[coeff],
-            nrows: 1,
-            sources: &[src.as_slice()],
-        };
-        for into in [true, false] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut rows = vec![0u8; 32];
-                if into {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_into_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_into_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        usize::MAX,
-                        &terms,
-                        p,
-                    );
-                } else {
-                    vector_call!(
-                        token,
-                        x86::residue::avx2::matrix::mul_add_matrix_avx2_with,
-                        x86::residue::avx512::matrix::mul_add_matrix_avx512_with,
-                        &mut rows,
-                        32,
-                        usize::MAX,
-                        &terms,
-                        p,
-                    );
-                }
-            }));
-            outcome.expect_err("an overflowing row geometry must be rejected");
-        }
+        delayed_rejects(
+            token,
+            x86::residue::PreparedResidue::from_word(1 | (1u64 << 32)),
+            32,
+            usize::MAX,
+            1_000_000_007,
+            "overflowing row geometry",
+        );
     });
 }
 
@@ -2765,6 +2417,240 @@ fn v4x_host_selects_v4x_backends() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Radix-2 DIT block-stage drivers.
+// ---------------------------------------------------------------------------
+
+/// Overwrites the eight-byte lanes of `bytes` with `cycle[i % 10]`, keeping
+/// the lane's noise where the cycle index is out of range.
+fn fill_lanes_u64(bytes: &mut [u8], cycle: &[u64]) {
+    for (i, lane) in bytes.chunks_exact_mut(8).enumerate() {
+        if let Some(&v) = cycle.get(i % 10) {
+            lane.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+/// Overwrites each eight-byte element of `bytes` with `cycle[i % 10]` in the
+/// low limb and its `0x2A` variant in the high limb.
+fn fill_qm31_elements(bytes: &mut [u8], cycle: &[u32]) {
+    for (i, element) in bytes.chunks_exact_mut(8).enumerate() {
+        if let Some(&raw) = cycle.get(i % 10) {
+            element[..4].copy_from_slice(&raw.to_le_bytes());
+            element[4..8].copy_from_slice(&(raw ^ 0x2A).to_le_bytes());
+        }
+    }
+}
+
+/// The `count` deterministic twiddle values the block-stage differentials
+/// share: both short-circuits, both extremes, then a spread of canonical
+/// values, seeded from the geometry.
+fn spread_values(p: u64, row_len: usize, half: usize, blocks: usize, count: usize) -> Vec<u64> {
+    let mut values = vec![0, 1, p - 1, p / 2 + 1];
+    let mut state = (p ^ (row_len as u64) ^ (half as u64) ^ (blocks as u64)) | 1;
+    while values.len() < count {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        values.push((state >> 11) % p);
+    }
+    values.truncate(count);
+    values
+}
+
+/// The shared block-stage sweep: every `(row_len, half, blocks)` geometry at
+/// both lane offsets, the caller's edge-filled input, its oracle, and the
+/// guarded stage run. `lane` is the element width in bytes; the two noise
+/// seeds differ by two.
+#[allow(clippy::too_many_arguments)]
+fn butterfly_sweep<W: Copy>(
+    token: VectorToken,
+    row_lens: &[usize],
+    halves: &[usize],
+    blocks: &[usize],
+    lane: usize,
+    seed: u64,
+    fill: impl Fn(&mut [u8], usize, usize, usize),
+    twiddles: impl Fn(usize, usize, usize) -> Vec<W>,
+    oracle: impl Fn(&[u8], usize, usize, usize, &[W]) -> Vec<u8>,
+    run: impl Fn(VectorToken, &mut [u8], usize, &[W], &[u8], &str),
+) {
+    for &row_len in row_lens {
+        for &half in halves {
+            for &blocks in blocks {
+                let values = twiddles(row_len, half, blocks);
+                for &offset in &[0usize, lane] {
+                    let stage_bytes = blocks * 2 * half * row_len;
+                    let pad = offset + stage_bytes + lane;
+                    let mut rows =
+                        noise(pad, seed + row_len as u64)[offset..offset + stage_bytes].to_vec();
+                    fill(&mut rows, row_len, half, blocks);
+                    let want = oracle(&rows, row_len, half, blocks, &values);
+                    let tag = format!("row_len {row_len} half {half} blocks {blocks} off {offset}");
+                    let mut backing = noise(pad, seed + 2 + row_len as u64);
+                    run_stage_guarded(&tag, &mut backing, offset, &rows, |live| {
+                        run(token, live, row_len, &values, &want, &tag);
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Reads limb `index` (0 = real, 1 = imaginary) of one 8-byte QM31 element.
+fn limb(element: &[u8], index: usize) -> u32 {
+    u32::from_le_bytes(element[index * 4..index * 4 + 4].try_into().unwrap())
+}
+
+/// The independent `2^31 ≡ 1` limb fold: one split plus one conditional
+/// subtract, valid for every raw `u32`.
+fn fold_limb(x: u32, p: u32) -> u32 {
+    let s = u64::from(x & p) + u64::from(x >> 31);
+    (if s >= u64::from(p) {
+        s - u64::from(p)
+    } else {
+        s
+    }) as u32
+}
+
+/// The independent radix-2 DIT oracle over four-byte lanes: `u + v*c` in the
+/// low half and `u - v*c` in the high half, reduced canonically.
+fn dit_oracle_u32(
+    rows: &[u8],
+    row_len: usize,
+    half: usize,
+    blocks: usize,
+    twiddles: &[u64],
+    p: u64,
+) -> Vec<u8> {
+    let mut want = vec![0u8; rows.len()];
+    let block_bytes = 2 * half * row_len;
+    for block in 0..blocks {
+        let base = block * block_bytes;
+        let (lows, highs) = rows[base..base + block_bytes].split_at(half * row_len);
+        let (want_lows, want_highs) = want[base..base + block_bytes].split_at_mut(half * row_len);
+        for (j, (((low, high), want_low), want_high)) in lows
+            .chunks_exact(row_len)
+            .zip(highs.chunks_exact(row_len))
+            .zip(want_lows.chunks_exact_mut(row_len))
+            .zip(want_highs.chunks_exact_mut(row_len))
+            .enumerate()
+        {
+            let c = twiddles[j];
+            for (((l, lh), hl), hr) in want_low
+                .chunks_exact_mut(4)
+                .zip(low.chunks_exact(4))
+                .zip(want_high.chunks_exact_mut(4))
+                .zip(high.chunks_exact(4))
+            {
+                let u = u64::from(u32::from_le_bytes(lh.try_into().unwrap())) % p;
+                let v = u64::from(u32::from_le_bytes(hr.try_into().unwrap())) % p;
+                let w = (u128::from(v) * u128::from(c) % u128::from(p)) as u64;
+                let sum = u + w;
+                l.copy_from_slice(&(if sum >= p { sum - p } else { sum } as u32).to_le_bytes());
+                let diff = if u >= w { u - w } else { u + p - w };
+                hl.copy_from_slice(&(diff as u32).to_le_bytes());
+            }
+        }
+    }
+    want
+}
+
+/// The independent Goldilocks oracle over eight-byte lanes: the same
+/// `u ± v*c` fold in `u128`.
+fn goldilocks_oracle(
+    rows: &[u8],
+    row_len: usize,
+    half: usize,
+    blocks: usize,
+    twiddles: &[u64],
+    p: u64,
+) -> Vec<u8> {
+    let mut want = vec![0u8; rows.len()];
+    let block_bytes = 2 * half * row_len;
+    let wide = u128::from(p);
+    for block in 0..blocks {
+        let base = block * block_bytes;
+        let (lows, highs) = rows[base..base + block_bytes].split_at(half * row_len);
+        let (want_lows, want_highs) = want[base..base + block_bytes].split_at_mut(half * row_len);
+        for (j, (((low, high), want_low), want_high)) in lows
+            .chunks_exact(row_len)
+            .zip(highs.chunks_exact(row_len))
+            .zip(want_lows.chunks_exact_mut(row_len))
+            .zip(want_highs.chunks_exact_mut(row_len))
+            .enumerate()
+        {
+            let c = u128::from(twiddles[j]);
+            for (((l, lh), hl), hr) in want_low
+                .chunks_exact_mut(8)
+                .zip(low.chunks_exact(8))
+                .zip(want_high.chunks_exact_mut(8))
+                .zip(high.chunks_exact(8))
+            {
+                let u = u128::from(u64::from_le_bytes(lh.try_into().unwrap())) % wide;
+                let v = u128::from(u64::from_le_bytes(hr.try_into().unwrap())) % wide;
+                let w = v * c % wide;
+                let sum = u + w;
+                l.copy_from_slice(
+                    &(if sum >= wide { sum - wide } else { sum } as u64).to_le_bytes(),
+                );
+                let diff = if u >= w { u - w } else { u + wide - w };
+                hl.copy_from_slice(&(diff as u64).to_le_bytes());
+            }
+        }
+    }
+    want
+}
+
+/// The independent QuadMersenne31 complex oracle over eight-byte elements:
+/// the per-limb complex twiddle product, then the canonical add and subtract.
+fn qm31_oracle(
+    rows: &[u8],
+    row_len: usize,
+    half: usize,
+    blocks: usize,
+    twiddles: &[[u32; 2]],
+    p: u32,
+) -> Vec<u8> {
+    let mut want = vec![0u8; rows.len()];
+    let block_bytes = 2 * half * row_len;
+    let wide = u128::from(p);
+    let p2 = wide * wide;
+    for block in 0..blocks {
+        let base = block * block_bytes;
+        let (lows, highs) = rows[base..base + block_bytes].split_at(half * row_len);
+        let (want_lows, want_highs) = want[base..base + block_bytes].split_at_mut(half * row_len);
+        for (j, (((low, high), want_low), want_high)) in lows
+            .chunks_exact(row_len)
+            .zip(highs.chunks_exact(row_len))
+            .zip(want_lows.chunks_exact_mut(row_len))
+            .zip(want_highs.chunks_exact_mut(row_len))
+            .enumerate()
+        {
+            let [cr, ci] = twiddles[j];
+            let [cr, ci] = [u128::from(cr), u128::from(ci)];
+            for (((l, lh), hl), hr) in want_low
+                .chunks_exact_mut(8)
+                .zip(low.chunks_exact(8))
+                .zip(want_high.chunks_exact_mut(8))
+                .zip(high.chunks_exact(8))
+            {
+                let lr = u128::from(fold_limb(limb(lh, 0), p));
+                let li = u128::from(fold_limb(limb(lh, 1), p));
+                let vr = u128::from(fold_limb(limb(hr, 0), p));
+                let vi = u128::from(fold_limb(limb(hr, 1), p));
+                let wr = (vr * cr + p2 - vi * ci) % wide;
+                let wi = (vi * cr + vr * ci) % wide;
+                l[..4].copy_from_slice(&(((lr + wr) % wide) as u32).to_le_bytes());
+                l[4..8].copy_from_slice(&(((li + wi) % wide) as u32).to_le_bytes());
+                hl[..4].copy_from_slice(&(((lr + wide - wr) % wide) as u32).to_le_bytes());
+                hl[4..8].copy_from_slice(&(((li + wide - wi) % wide) as u32).to_le_bytes());
+            }
+        }
+    }
+    want
+}
+
 /// Direct radix-2 DIT butterfly stages past dispatch: every four-byte row
 /// class against the independent `u128` oracle over whole row blocks, with
 /// raw lanes in — aliases at and above the modulus included — and canonical
@@ -2784,123 +2670,39 @@ fn proven_residue_u32_butterfly_stage_matches_oracle() {
     const BLOCKS: [usize; 2] = [1, 2];
     for_vector_kernels(|token| {
         for &p in &PRIMES {
-            for &row_len in &ROW_LENS {
-                for &half in &HALVES {
-                    for &blocks in &BLOCKS {
-                        // Twiddles: both short-circuits, both extremes, and a
-                        // deterministic spread of canonical values, exactly
-                        // `half` of them. The extreme and spread values
-                        // enter only once `half >= 3`; shorter tables carry
-                        // only the short-circuits.
-                        let mut twiddle_values: Vec<u64> = vec![0, 1, p - 1, p / 2 + 1];
-                        let mut state = (p ^ (row_len as u64) ^ (half as u64) ^ blocks as u64) | 1;
-                        while twiddle_values.len() < half {
-                            state = state
-                                .wrapping_mul(6_364_136_223_846_793_005)
-                                .wrapping_add(1);
-                            twiddle_values.push((state >> 11) % p);
+            butterfly_sweep(
+                token,
+                &ROW_LENS,
+                &HALVES,
+                &BLOCKS,
+                4,
+                0x2b1 + p,
+                |rows, _, _, _| edge_lanes_u32(rows, p, 0, None),
+                |row_len, half, blocks| spread_values(p, row_len, half, blocks, half),
+                |rows, row_len, half, blocks, values| {
+                    dit_oracle_u32(rows, row_len, half, blocks, values, p)
+                },
+                |token, live, row_len, values, want, tag| {
+                    let prepared: Vec<x86::residue::PreparedResidue> = values
+                        .iter()
+                        .map(|&c| {
+                            let q = ((c as u128 * (1u128 << 32) / p as u128) as u64) as u32;
+                            x86::residue::PreparedResidue::from_word(c | ((q as u64) << 32))
+                        })
+                        .collect();
+                    vector_entry!(
+                        token,
+                        x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
+                        x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
+                        live,
+                        row_len,
+                        &prepared,
+                        p as u32 => {
+                            assert_eq!(live, want, "residue butterfly p {p} {tag}");
                         }
-                        twiddle_values.truncate(half);
-                        let prepared: Vec<x86::residue::PreparedResidue> = twiddle_values
-                            .iter()
-                            .map(|&c| {
-                                let q = ((c as u128 * (1u128 << 32) / p as u128) as u64) as u32;
-                                x86::residue::PreparedResidue::from_word((c) | ((q as u64) << 32))
-                            })
-                            .collect();
-                        for &offset in &[0usize, 4] {
-                            let stage_bytes = blocks * 2 * half * row_len;
-                            let pad = offset + stage_bytes + 4;
-                            // The stage input: deterministic noise with eight of
-                            // every ten lanes forced to an edge value, raw
-                            // aliases at and above the modulus included.
-                            let mut rows = noise(pad, 0x2b1 + p + row_len as u64)
-                                [offset..offset + stage_bytes]
-                                .to_vec();
-                            for (i, lane) in rows.chunks_exact_mut(4).enumerate() {
-                                let raw = match i % 10 {
-                                    0 => 0u64,
-                                    1 => 1,
-                                    2 => p - 1,
-                                    3 => p,
-                                    4 => p + 1,
-                                    5 => 0x7FFF_FFFF,
-                                    6 => 0x8000_0000,
-                                    7 => 0xFFFF_FFFF,
-                                    _ => continue,
-                                };
-                                lane.copy_from_slice(&(raw as u32).to_le_bytes());
-                            }
-                            // The independent oracle: reduce both raw words,
-                            // take the twiddle product, then add and
-                            // subtract canonically.
-                            let mut want = vec![0u8; stage_bytes];
-                            let block_bytes = 2 * half * row_len;
-                            for block in 0..blocks {
-                                let base = block * block_bytes;
-                                let (lows, highs) =
-                                    rows[base..base + block_bytes].split_at(half * row_len);
-                                let (want_lows, want_highs) =
-                                    want[base..base + block_bytes].split_at_mut(half * row_len);
-                                for (j, (((low, high), want_low), want_high)) in lows
-                                    .chunks_exact(row_len)
-                                    .zip(highs.chunks_exact(row_len))
-                                    .zip(want_lows.chunks_exact_mut(row_len))
-                                    .zip(want_highs.chunks_exact_mut(row_len))
-                                    .enumerate()
-                                {
-                                    let c = twiddle_values[j];
-                                    for (((l, lh), hl), hr) in want_low
-                                        .chunks_exact_mut(4)
-                                        .zip(low.chunks_exact(4))
-                                        .zip(want_high.chunks_exact_mut(4))
-                                        .zip(high.chunks_exact(4))
-                                    {
-                                        let u =
-                                            u64::from(u32::from_le_bytes(lh.try_into().unwrap()))
-                                                % p;
-                                        let v =
-                                            u64::from(u32::from_le_bytes(hr.try_into().unwrap()))
-                                                % p;
-                                        let w =
-                                            (u128::from(v) * u128::from(c) % u128::from(p)) as u64;
-                                        let sum = u + w;
-                                        l.copy_from_slice(
-                                            &(if sum >= p { sum - p } else { sum } as u32)
-                                                .to_le_bytes(),
-                                        );
-                                        let diff = if u >= w { u - w } else { u + p - w };
-                                        hl.copy_from_slice(&(diff as u32).to_le_bytes());
-                                    }
-                                }
-                            }
-                            let mut backing = noise(pad, 0x2b3 + p + row_len as u64);
-                            let before = backing.clone();
-                            backing[offset..offset + stage_bytes].copy_from_slice(&rows);
-                            {
-                                let rows = &mut backing[offset..offset + stage_bytes];
-                                vector_entry!(
-                                    token,
-                                    x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
-                                    x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
-                                    rows,
-                                    row_len,
-                                    &prepared,
-                                    p as u32 => {
-                                        assert_eq!(rows, &want, "residue butterfly p {p} row_len {row_len} half {half} blocks {blocks} off {offset}");
-                                    }
-                                );
-                            }
-                            assert_eq!(&backing[..offset], &before[..offset], "head guard");
-                            assert_eq!(
-                                &backing[offset + stage_bytes..],
-                                &before[offset + stage_bytes..],
-                                "tail guard"
-                            );
-                        }
-                    }
-                }
-            }
+                    );
+                },
+            );
         }
     });
 }
@@ -2942,30 +2744,22 @@ fn proven_residue_butterfly_stage_rejects_bad_geometry() {
             "not a whole number of",
         ),
     ];
-    for (entry, row_len, half, rows_len, fragment) in cases {
-        for_vector_kernels(|token| {
+    for_vector_kernels(|token| {
+        expect_geometry_panic(&cases, |row_len, half, rows_len| {
             let mut rows = vec![0u8; rows_len];
             let twiddles: &[x86::residue::PreparedResidue] =
                 if half == 0 { &empty } else { &prepared[..half] };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                vector_call!(
-                    token,
-                    x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
-                    x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
-                    &mut rows,
-                    row_len,
-                    twiddles,
-                    65_537u32
-                );
-            }));
-            let message = outcome
-                .expect_err(&format!("{entry} must reject bad geometry"))
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_default();
-            assert!(message.contains(fragment), "{entry}: {message}");
+            vector_call!(
+                token,
+                x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
+                x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
+                &mut rows,
+                row_len,
+                twiddles,
+                65_537u32
+            );
         });
-    }
+    });
 }
 
 /// Direct radix-2 DIT butterfly stages past dispatch: Goldilocks lanes
@@ -2981,116 +2775,40 @@ fn proven_goldilocks_butterfly_stage_matches_oracle() {
     const HALVES: [usize; 4] = [1, 2, 4, 8];
     const BLOCKS: [usize; 2] = [1, 2];
     for_vector_kernels(|token| {
-        for &row_len in &ROW_LENS {
-            for &half in &HALVES {
-                for &blocks in &BLOCKS {
-                    // Twiddles: both short-circuits, both extremes, and a
-                    // deterministic spread of canonical values, exactly
-                    // `half` of them. The extreme and spread values enter
-                    // only once `half >= 3`; shorter tables carry only the
-                    // short-circuits.
-                    let mut twiddle_values: Vec<u64> = vec![0, 1, P - 1, P / 2 + 1];
-                    let mut state = (P ^ (row_len as u64) ^ (half as u64) ^ blocks as u64) | 1;
-                    while twiddle_values.len() < half {
-                        state = state
-                            .wrapping_mul(6_364_136_223_846_793_005)
-                            .wrapping_add(1);
-                        twiddle_values.push((state >> 11) % P);
+        butterfly_sweep(
+            token,
+            &ROW_LENS,
+            &HALVES,
+            &BLOCKS,
+            8,
+            0x2c1 + P,
+            |rows, _, _, _| {
+                fill_lanes_u64(
+                    rows,
+                    &[0, 1, P - 1, P, P + 1, u64::from(u32::MAX), u64::MAX],
+                )
+            },
+            |row_len, half, blocks| spread_values(P, row_len, half, blocks, half),
+            |rows, row_len, half, blocks, values| {
+                goldilocks_oracle(rows, row_len, half, blocks, values, P)
+            },
+            |token, live, row_len, values, want, tag| {
+                let twiddles: Vec<fgf::Elem<fgf::prime::Goldilocks>> = values
+                    .iter()
+                    .map(|&c| fgf::Elem::<fgf::prime::Goldilocks>::from_raw(c))
+                    .collect();
+                vector_entry!(
+                    token,
+                    x86::goldilocks::butterfly_dit_stage_avx2,
+                    x86::goldilocks::butterfly_dit_stage_avx512,
+                    live,
+                    row_len,
+                    &twiddles => {
+                        assert_eq!(live, want, "goldilocks butterfly {tag}");
                     }
-                    twiddle_values.truncate(half);
-                    let twiddles: Vec<fgf::Elem<fgf::prime::Goldilocks>> = twiddle_values
-                        .iter()
-                        .map(|&c| fgf::Elem::<fgf::prime::Goldilocks>::from_raw(c))
-                        .collect();
-                    for &offset in &[0usize, 8] {
-                        let stage_bytes = blocks * 2 * half * row_len;
-                        let pad = offset + stage_bytes + 8;
-                        // The stage input: deterministic noise with eight of
-                        // every ten lanes forced to an edge value, raw
-                        // aliases at and above the modulus included.
-                        let mut rows = noise(pad, 0x2c1 + P + row_len as u64)
-                            [offset..offset + stage_bytes]
-                            .to_vec();
-                        for (i, lane) in rows.chunks_exact_mut(8).enumerate() {
-                            let raw = match i % 10 {
-                                0 => 0u64,
-                                1 => 1,
-                                2 => P - 1,
-                                3 => P,
-                                4 => P + 1,
-                                5 => u64::from(u32::MAX),
-                                6 => u64::MAX,
-                                _ => continue,
-                            };
-                            lane.copy_from_slice(&raw.to_le_bytes());
-                        }
-                        // The independent oracle: reduce both raw words, take
-                        // the twiddle product, then add and subtract
-                        // canonically.
-                        let mut want = vec![0u8; stage_bytes];
-                        let block_bytes = 2 * half * row_len;
-                        let wide = u128::from(P);
-                        for block in 0..blocks {
-                            let base = block * block_bytes;
-                            let (lows, highs) =
-                                rows[base..base + block_bytes].split_at(half * row_len);
-                            let (want_lows, want_highs) =
-                                want[base..base + block_bytes].split_at_mut(half * row_len);
-                            for (j, (((low, high), want_low), want_high)) in lows
-                                .chunks_exact(row_len)
-                                .zip(highs.chunks_exact(row_len))
-                                .zip(want_lows.chunks_exact_mut(row_len))
-                                .zip(want_highs.chunks_exact_mut(row_len))
-                                .enumerate()
-                            {
-                                let c = u128::from(twiddle_values[j]);
-                                for (((l, lh), hl), hr) in want_low
-                                    .chunks_exact_mut(8)
-                                    .zip(low.chunks_exact(8))
-                                    .zip(want_high.chunks_exact_mut(8))
-                                    .zip(high.chunks_exact(8))
-                                {
-                                    let u = u128::from(u64::from_le_bytes(lh.try_into().unwrap()))
-                                        % wide;
-                                    let v = u128::from(u64::from_le_bytes(hr.try_into().unwrap()))
-                                        % wide;
-                                    let w = v * c % wide;
-                                    let sum = u + w;
-                                    l.copy_from_slice(
-                                        &(if sum >= wide { sum - wide } else { sum } as u64)
-                                            .to_le_bytes(),
-                                    );
-                                    let diff = if u >= w { u - w } else { u + wide - w };
-                                    hl.copy_from_slice(&(diff as u64).to_le_bytes());
-                                }
-                            }
-                        }
-                        let mut backing = noise(pad, 0x2c3 + P + row_len as u64);
-                        let before = backing.clone();
-                        backing[offset..offset + stage_bytes].copy_from_slice(&rows);
-                        {
-                            let rows = &mut backing[offset..offset + stage_bytes];
-                            vector_entry!(
-                                token,
-                                x86::goldilocks::butterfly_dit_stage_avx2,
-                                x86::goldilocks::butterfly_dit_stage_avx512,
-                                rows,
-                                row_len,
-                                &twiddles => {
-                                    assert_eq!(rows, &want, "goldilocks butterfly row_len {row_len} half {half} blocks {blocks} off {offset}");
-                                }
-                            );
-                        }
-                        assert_eq!(&backing[..offset], &before[..offset], "head guard");
-                        assert_eq!(
-                            &backing[offset + stage_bytes..],
-                            &before[offset + stage_bytes..],
-                            "tail guard"
-                        );
-                    }
-                }
-            }
-        }
+                );
+            },
+        );
     });
 }
 
@@ -3104,145 +2822,58 @@ fn proven_quad_mersenne31_butterfly_stage_matches_oracle() {
     const ROW_LENS: [usize; 12] = [8, 32, 40, 64, 72, 96, 104, 120, 128, 136, 256, 264];
     const HALVES: [usize; 4] = [1, 2, 4, 8];
     const BLOCKS: [usize; 2] = [1, 2];
-    /// The independent limb fold: one `2^31 ≡ 1` split plus one
-    /// conditional subtract, valid for every raw `u32`.
-    fn fold(x: u32) -> u32 {
-        let s = u64::from(x & P) + u64::from(x >> 31);
-        (if s >= u64::from(P) {
-            s - u64::from(P)
-        } else {
-            s
-        }) as u32
-    }
     for_vector_kernels(|token| {
-        for &row_len in &ROW_LENS {
-            for &half in &HALVES {
-                for &blocks in &BLOCKS {
-                    // Twiddles: complex zero, complex unit, the imaginary
-                    // unit, both limb extremes, and a deterministic spread
-                    // of canonical pairs, exactly `half` of them. The
-                    // extreme and spread values enter only once `half >= 5`;
-                    // shorter tables carry only the short-circuits.
-                    let mut twiddle_values: Vec<[u32; 2]> =
-                        vec![[0, 0], [1, 0], [P - 1, P - 1], [0, 1]];
-                    let mut state = (u64::from(P) ^ (row_len as u64) ^ (half as u64)) | 1;
-                    while twiddle_values.len() < half {
-                        state = state
-                            .wrapping_mul(6_364_136_223_846_793_005)
-                            .wrapping_add(1);
-                        twiddle_values.push([
-                            ((state >> 11) % u64::from(P)) as u32,
-                            ((state >> 43) % u64::from(P)) as u32,
-                        ]);
-                    }
-                    twiddle_values.truncate(half);
-                    for &offset in &[0usize, 8] {
-                        let stage_bytes = blocks * 2 * half * row_len;
-                        let pad = offset + stage_bytes + 8;
-                        // The stage input: deterministic noise with eight of
-                        // every ten elements forced to an edge value, raw
-                        // aliases at and above the modulus included.
-                        let mut rows = noise(pad, 0x2c5 + u64::from(P) + row_len as u64)
-                            [offset..offset + stage_bytes]
-                            .to_vec();
-                        for (i, element) in rows.chunks_exact_mut(8).enumerate() {
-                            let raw = match i % 10 {
-                                0 => 0u32,
-                                1 => 1,
-                                2 => P - 1,
-                                3 => P,
-                                4 => P + 1,
-                                5 => 0x7FFF_FFFE,
-                                6 => 0x8000_0000,
-                                7 => u32::MAX,
-                                _ => continue,
-                            };
-                            element[..4].copy_from_slice(&raw.to_le_bytes());
-                            element[4..8].copy_from_slice(&(raw ^ 0x2A).to_le_bytes());
-                        }
-                        // The independent oracle: reduce both raw elements,
-                        // take the complex twiddle product, then add and
-                        // subtract canonically per limb.
-                        let mut want = vec![0u8; stage_bytes];
-                        let block_bytes = 2 * half * row_len;
-                        let wide = u128::from(P);
-                        let p2 = wide * wide;
-                        for block in 0..blocks {
-                            let base = block * block_bytes;
-                            let (lows, highs) =
-                                rows[base..base + block_bytes].split_at(half * row_len);
-                            let (want_lows, want_highs) =
-                                want[base..base + block_bytes].split_at_mut(half * row_len);
-                            for (j, (((low, high), want_low), want_high)) in lows
-                                .chunks_exact(row_len)
-                                .zip(highs.chunks_exact(row_len))
-                                .zip(want_lows.chunks_exact_mut(row_len))
-                                .zip(want_highs.chunks_exact_mut(row_len))
-                                .enumerate()
-                            {
-                                let [cr, ci] = twiddle_values[j];
-                                let cr = u128::from(cr);
-                                let ci = u128::from(ci);
-                                for (((l, lh), hl), hr) in want_low
-                                    .chunks_exact_mut(8)
-                                    .zip(low.chunks_exact(8))
-                                    .zip(want_high.chunks_exact_mut(8))
-                                    .zip(high.chunks_exact(8))
-                                {
-                                    let lr = u128::from(fold(limb(lh, 0)));
-                                    let li = u128::from(fold(limb(lh, 1)));
-                                    let vr = u128::from(fold(limb(hr, 0)));
-                                    let vi = u128::from(fold(limb(hr, 1)));
-                                    let wr = (vr * cr + p2 - vi * ci) % wide;
-                                    let wi = (vi * cr + vr * ci) % wide;
-                                    l[..4].copy_from_slice(
-                                        &(((lr + wr) % wide) as u32).to_le_bytes(),
-                                    );
-                                    l[4..8].copy_from_slice(
-                                        &(((li + wi) % wide) as u32).to_le_bytes(),
-                                    );
-                                    hl[..4].copy_from_slice(
-                                        &(((lr + wide - wr) % wide) as u32).to_le_bytes(),
-                                    );
-                                    hl[4..8].copy_from_slice(
-                                        &(((li + wide - wi) % wide) as u32).to_le_bytes(),
-                                    );
-                                }
-                            }
-                        }
-                        let mut backing = noise(pad, 0x2c7 + u64::from(P) + row_len as u64);
-                        let before = backing.clone();
-                        backing[offset..offset + stage_bytes].copy_from_slice(&rows);
-                        {
-                            let rows = &mut backing[offset..offset + stage_bytes];
-                            vector_entry!(
-                                token,
-                                x86::quad_mersenne31::butterfly_dit_stage_avx2,
-                                x86::quad_mersenne31::butterfly_dit_stage_avx512,
-                                rows,
-                                row_len,
-                                twiddle_values.len(),
-                                |j| twiddle_values[j] => {
-                                    assert_eq!(rows, &want, "qm31 butterfly row_len {row_len} half {half} blocks {blocks} off {offset}");
-                                }
-                            );
-                        }
-                        assert_eq!(&backing[..offset], &before[..offset], "head guard");
-                        assert_eq!(
-                            &backing[offset + stage_bytes..],
-                            &before[offset + stage_bytes..],
-                            "tail guard"
-                        );
-                    }
+        butterfly_sweep(
+            token,
+            &ROW_LENS,
+            &HALVES,
+            &BLOCKS,
+            8,
+            0x2c5 + u64::from(P),
+            |rows, _, _, _| {
+                fill_qm31_elements(
+                    rows,
+                    &[0, 1, P - 1, P, P + 1, 0x7FFF_FFFE, 0x8000_0000, u32::MAX],
+                )
+            },
+            |row_len, half, _| {
+                // Complex zero, complex unit, the imaginary unit, both limb
+                // extremes, and a deterministic spread of canonical pairs,
+                // exactly `half` of them. The extreme and spread values enter
+                // only once `half >= 5`; shorter tables carry only the
+                // short-circuits.
+                let mut values: Vec<[u32; 2]> = vec![[0, 0], [1, 0], [P - 1, P - 1], [0, 1]];
+                let mut state = (u64::from(P) ^ (row_len as u64) ^ (half as u64)) | 1;
+                while values.len() < half {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    values.push([
+                        ((state >> 11) % u64::from(P)) as u32,
+                        ((state >> 43) % u64::from(P)) as u32,
+                    ]);
                 }
-            }
-        }
+                values.truncate(half);
+                values
+            },
+            |rows, row_len, half, blocks, values| {
+                qm31_oracle(rows, row_len, half, blocks, values, P)
+            },
+            |token, live, row_len, values, want, tag| {
+                vector_entry!(
+                    token,
+                    x86::quad_mersenne31::butterfly_dit_stage_avx2,
+                    x86::quad_mersenne31::butterfly_dit_stage_avx512,
+                    live,
+                    row_len,
+                    values.len(),
+                    |j| values[j] => {
+                        assert_eq!(live, want, "qm31 butterfly {tag}");
+                    }
+                );
+            },
+        );
     });
-}
-
-/// Reads limb `index` (0 = real, 1 = imaginary) of one 8-byte QM31 element.
-fn limb(element: &[u8], index: usize) -> u32 {
-    u32::from_le_bytes(element[index * 4..index * 4 + 4].try_into().unwrap())
 }
 
 /// Direct radix-2 DIT butterfly stages past dispatch: every `±2^k`
@@ -3273,27 +2904,7 @@ fn proven_goldilocks_butterfly_stage_shift_twiddles_match_oracle() {
                 for (i, lane) in rows.chunks_exact_mut(8).enumerate() {
                     lane.copy_from_slice(&EDGES[i % EDGES.len()].to_le_bytes());
                 }
-                // The independent oracle: reduce both raw words, take the
-                // twiddle product, then add and subtract canonically.
-                let mut want = vec![0u8; stage_bytes];
-                let (want_low, want_high) = want.split_at_mut(row_len);
-                let wide = u128::from(P);
-                for (((l, h), wl), wh) in rows[..row_len]
-                    .chunks_exact(8)
-                    .zip(rows[row_len..].chunks_exact(8))
-                    .zip(want_low.chunks_exact_mut(8))
-                    .zip(want_high.chunks_exact_mut(8))
-                {
-                    let u = u128::from(u64::from_le_bytes(l.try_into().unwrap())) % wide;
-                    let v = u128::from(u64::from_le_bytes(h.try_into().unwrap())) % wide;
-                    let w = v * u128::from(c) % wide;
-                    let sum = u + w;
-                    wl.copy_from_slice(
-                        &(if sum >= wide { sum - wide } else { sum } as u64).to_le_bytes(),
-                    );
-                    let diff = if u >= w { u - w } else { u + wide - w };
-                    wh.copy_from_slice(&(diff as u64).to_le_bytes());
-                }
+                let want = goldilocks_oracle(&rows, row_len, 1, 1, &[c], P);
                 let twiddles = [fgf::Elem::<fgf::prime::Goldilocks>::from_raw(c)];
                 vector_entry!(
                     token,
@@ -3332,16 +2943,6 @@ fn proven_quad_mersenne31_butterfly_stage_corner_twiddles_match_oracle() {
         [0x1234_5678, 0x0765_4321],
         [P - 2, 3],
     ];
-    /// The independent limb fold: one `2^31 ≡ 1` split plus one
-    /// conditional subtract, valid for every raw `u32`.
-    fn fold(x: u32) -> u32 {
-        let s = u64::from(x & P) + u64::from(x >> 31);
-        (if s >= u64::from(P) {
-            s - u64::from(P)
-        } else {
-            s
-        }) as u32
-    }
     for_vector_kernels(|token| {
         for &tw in &TWIDDLES {
             for &row_len in &ROW_LENS {
@@ -3354,30 +2955,7 @@ fn proven_quad_mersenne31_butterfly_stage_corner_twiddles_match_oracle() {
                     element[..4].copy_from_slice(&EDGES[i % EDGES.len()].to_le_bytes());
                     element[4..8].copy_from_slice(&EDGES[(i + 3) % EDGES.len()].to_le_bytes());
                 }
-                // The independent oracle: reduce both raw elements, take
-                // the complex twiddle product, then add and subtract
-                // canonically per limb.
-                let mut want = vec![0u8; stage_bytes];
-                let (want_low, want_high) = want.split_at_mut(row_len);
-                let wide = u128::from(P);
-                let p2 = wide * wide;
-                for (((l, h), wl), wh) in rows[..row_len]
-                    .chunks_exact(8)
-                    .zip(rows[row_len..].chunks_exact(8))
-                    .zip(want_low.chunks_exact_mut(8))
-                    .zip(want_high.chunks_exact_mut(8))
-                {
-                    let lr = u128::from(fold(limb(l, 0)));
-                    let li = u128::from(fold(limb(l, 1)));
-                    let vr = u128::from(fold(limb(h, 0)));
-                    let vi = u128::from(fold(limb(h, 1)));
-                    let wr = (vr * u128::from(tw[0]) + p2 - vi * u128::from(tw[1])) % wide;
-                    let wi = (vi * u128::from(tw[0]) + vr * u128::from(tw[1])) % wide;
-                    wl[..4].copy_from_slice(&(((lr + wr) % wide) as u32).to_le_bytes());
-                    wl[4..8].copy_from_slice(&(((li + wi) % wide) as u32).to_le_bytes());
-                    wh[..4].copy_from_slice(&(((lr + wide - wr) % wide) as u32).to_le_bytes());
-                    wh[4..8].copy_from_slice(&(((li + wide - wi) % wide) as u32).to_le_bytes());
-                }
+                let want = qm31_oracle(&rows, row_len, 1, 1, &[tw], P);
                 vector_entry!(
                     token,
                     x86::quad_mersenne31::butterfly_dit_stage_avx2,
@@ -3434,26 +3012,18 @@ fn proven_prime_butterfly_stage_rejects_bad_geometry() {
                 "not a whole number of",
             ),
         ];
-        for (entry, row_len, half, rows_len, fragment) in gld_cases {
+        expect_geometry_panic(&gld_cases, |row_len, half, rows_len| {
             let mut rows = vec![0u8; rows_len];
             let twiddles: &[fgf::Elem<fgf::prime::Goldilocks>] = &full[..half];
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                vector_call!(
-                    token,
-                    x86::goldilocks::butterfly_dit_stage_avx2,
-                    x86::goldilocks::butterfly_dit_stage_avx512,
-                    &mut rows,
-                    row_len,
-                    twiddles
-                );
-            }));
-            let message = outcome
-                .expect_err(&format!("{entry} must reject bad geometry"))
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_default();
-            assert!(message.contains(fragment), "{entry}: {message}");
-        }
+            vector_call!(
+                token,
+                x86::goldilocks::butterfly_dit_stage_avx2,
+                x86::goldilocks::butterfly_dit_stage_avx512,
+                &mut rows,
+                row_len,
+                twiddles
+            );
+        });
         let qm_cases: [(&str, usize, usize, usize, &str); 4] = [
             (
                 "qm31 butterfly zero row_len",
@@ -3484,25 +3054,17 @@ fn proven_prime_butterfly_stage_rejects_bad_geometry() {
                 "not a whole number of",
             ),
         ];
-        for (entry, row_len, half, rows_len, fragment) in qm_cases {
+        expect_geometry_panic(&qm_cases, |row_len, half, rows_len| {
             let mut rows = vec![0u8; rows_len];
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                vector_call!(
-                    token,
-                    x86::quad_mersenne31::butterfly_dit_stage_avx2,
-                    x86::quad_mersenne31::butterfly_dit_stage_avx512,
-                    &mut rows,
-                    row_len,
-                    half,
-                    |_| [0u32; 2]
-                );
-            }));
-            let message = outcome
-                .expect_err(&format!("{entry} must reject bad geometry"))
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_default();
-            assert!(message.contains(fragment), "{entry}: {message}");
-        }
+            vector_call!(
+                token,
+                x86::quad_mersenne31::butterfly_dit_stage_avx2,
+                x86::quad_mersenne31::butterfly_dit_stage_avx512,
+                &mut rows,
+                row_len,
+                half,
+                |_| [0u32; 2]
+            );
+        });
     });
 }

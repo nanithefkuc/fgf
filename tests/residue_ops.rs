@@ -19,6 +19,21 @@ type PShort = FiniteField<65_521, 1, Residue>;
 type PPrime = FiniteField<1_000_000_007, 1, Residue>;
 type PFull = FiniteField<4_294_967_291, 1, Residue>;
 type PWide = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1, Residue>;
+#[cfg(feature = "alloc")]
+type Res<const P: u64> = FiniteField<P, 1, Residue>;
+
+/// `[ZERO, ONE, from_raw(…)]`: zero and one lead so the shortcut paths are
+/// always measured, and the caller slices `[1..]` for the multi-row shapes.
+/// Raw values may sit above the characteristic; they are aliases.
+macro_rules! coeffs {
+    ($f:ty $(, $raw:expr)* $(,)?) => {
+        [
+            Elem::<$f>::ZERO,
+            Elem::<$f>::ONE,
+            $(Elem::<$f>::from_raw($raw),)*
+        ]
+    };
+}
 
 #[test]
 fn packed_queries_and_canonicalization_accept_aliases() {
@@ -144,6 +159,17 @@ fn packed_component_aliases_over_gf2_canonicalize_both_coordinates() {
     }
     type Gf4 = FiniteField<2, 2, Extension<Gf4Spec, 2>>;
 
+    // Both alias cases: canonicalization lands on the same bytes through
+    // the into and assign forms.
+    let canon_to = |src: &[u8], want: &[u8]| {
+        let mut into = vec![0xA5; src.len()];
+        ops::canonicalize_into::<Gf4>(&mut into, src);
+        assert_eq!(into, want);
+        let mut assigned = src.to_vec();
+        ops::canonicalize_assign::<Gf4>(&mut assigned);
+        assert_eq!(assigned, want);
+    };
+
     // Even residues alias zero in both coordinates.
     let alias_zero = [2u64.to_le_bytes(), 4u64.to_le_bytes()].concat();
     assert!(ops::is_zero::<Gf4>(&alias_zero));
@@ -151,24 +177,14 @@ fn packed_component_aliases_over_gf2_canonicalize_both_coordinates() {
         &alias_zero,
         &[0u64.to_le_bytes(), 0u64.to_le_bytes()].concat()
     ));
-    let mut into = vec![0xA5; alias_zero.len()];
-    ops::canonicalize_into::<Gf4>(&mut into, &alias_zero);
-    assert_eq!(into, [0u8; 16]);
-    let mut zeros = alias_zero;
-    ops::canonicalize_assign::<Gf4>(&mut zeros);
-    assert_eq!(zeros, [0u8; 16]);
+    canon_to(&alias_zero, &[0u8; 16]);
 
     // Odd residues alias one; the second coordinate aliases zero.
     let alias_one = [3u64.to_le_bytes(), 2u64.to_le_bytes()].concat();
     assert!(!ops::is_zero::<Gf4>(&alias_one));
     let canonical_one = [1u64.to_le_bytes(), 0u64.to_le_bytes()].concat();
     assert!(ops::is_equal::<Gf4>(&alias_one, &canonical_one));
-    let mut into = vec![0xA5; alias_one.len()];
-    ops::canonicalize_into::<Gf4>(&mut into, &alias_one);
-    assert_eq!(into, canonical_one);
-    let mut one = alias_one;
-    ops::canonicalize_assign::<Gf4>(&mut one);
-    assert_eq!(one, canonical_one);
+    canon_to(&alias_one, &canonical_one);
 }
 
 #[test]
@@ -250,6 +266,11 @@ fn oracle_mul_elementwise<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
     }
 }
 
+fn oracle_mul_elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+    let product = dst.to_vec();
+    oracle_mul_elementwise::<F>(dst, &product, src);
+}
+
 fn oracle_add_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     for d in dst.chunks_exact_mut(F::BYTES) {
         F::encode(d, F::decode(d).add(value));
@@ -269,83 +290,106 @@ fn canon<F: FieldBuffer>(buf: &mut [u8]) {
     oracle_add_assign::<F>(buf, &zero);
 }
 
+/// Deterministic noise, canonicalized lane by lane.
+fn canon_noise<F: FieldBuffer>(len: usize, seed: u64) -> Vec<u8> {
+    let mut buf = noise(len, seed);
+    canon::<F>(&mut buf);
+    buf
+}
+
 /// Exercise the elementwise operation surface against the oracle.
+#[allow(clippy::type_complexity)]
 fn check_elementwise<F: FieldBuffer>(coeffs: &[Elem<F>]) {
+    let src_ops: [(&str, fn(&mut [u8], &[u8]), fn(&mut [u8], &[u8])); 3] = [
+        ("add_assign", ops::add_assign::<F>, oracle_add_assign::<F>),
+        ("sub_assign", ops::sub_assign::<F>, oracle_sub_assign::<F>),
+        (
+            "mul_elementwise_assign",
+            ops::mul_elementwise_assign::<F>,
+            oracle_mul_elementwise_assign::<F>,
+        ),
+    ];
+    let coeff_ops: [(&str, fn(&mut [u8], Elem<F>), fn(&mut [u8], Elem<F>)); 3] = [
+        ("mul_assign", ops::mul_assign::<F>, oracle_mul_assign::<F>),
+        (
+            "add_assign_scalar",
+            ops::add_assign_scalar::<F>,
+            oracle_add_scalar::<F>,
+        ),
+        (
+            "sub_assign_scalar",
+            ops::sub_assign_scalar::<F>,
+            oracle_sub_scalar::<F>,
+        ),
+    ];
+
     for &len in &LENS {
-        let mut src = noise(len, 0xa1);
-        canon::<F>(&mut src);
-        let dst0 = {
-            let mut b = noise(len, 0xb2);
-            canon::<F>(&mut b);
-            b
-        };
+        let src = canon_noise::<F>(len, 0xa1);
+        let dst0 = canon_noise::<F>(len, 0xb2);
+        let other = canon_noise::<F>(len, 0xc3);
 
-        {
+        for &(name, packed, oracle) in &src_ops {
             let mut got = dst0.clone();
             let mut want = dst0.clone();
-            ops::add_assign::<F>(&mut got, &src);
-            oracle_add_assign::<F>(&mut want, &src);
-            assert_eq!(got, want, "add_assign len {len}");
-            let mut got = dst0.clone();
-            let mut want = dst0.clone();
-            ops::sub_assign::<F>(&mut got, &src);
-            oracle_sub_assign::<F>(&mut want, &src);
-            assert_eq!(got, want, "sub_assign len {len}");
-            // add then sub restores the addend.
-            let mut round_trip = dst0.clone();
-            ops::add_assign::<F>(&mut round_trip, &src);
-            ops::sub_assign::<F>(&mut round_trip, &src);
-            assert_eq!(round_trip, dst0, "round trip len {len}");
+            packed(&mut got, &src);
+            oracle(&mut want, &src);
+            assert_eq!(got, want, "{name} len {len}");
         }
+        // add then sub restores the addend.
+        let mut round_trip = dst0.clone();
+        ops::add_assign::<F>(&mut round_trip, &src);
+        ops::sub_assign::<F>(&mut round_trip, &src);
+        assert_eq!(round_trip, dst0, "round trip len {len}");
 
-        {
-            let mut b = noise(len, 0xc3);
-            canon::<F>(&mut b);
-            let mut got = vec![0u8; len];
-            let mut want = vec![0u8; len];
-            ops::mul_elementwise_into::<F>(&mut got, &src, &b);
-            oracle_mul_elementwise::<F>(&mut want, &src, &b);
-            assert_eq!(got, want, "mul_elementwise len {len}");
-
-            let mut got = dst0.clone();
-            ops::mul_elementwise_assign::<F>(&mut got, &src);
-            let mut want = vec![0u8; len];
-            oracle_mul_elementwise::<F>(&mut want, &dst0, &src);
-            assert_eq!(got, want, "mul_elementwise_assign len {len}");
-        }
+        // Out-of-place product against the oracle.
+        let mut got = vec![0u8; len];
+        let mut want = vec![0u8; len];
+        ops::mul_elementwise_into::<F>(&mut got, &src, &other);
+        oracle_mul_elementwise::<F>(&mut want, &src, &other);
+        assert_eq!(got, want, "mul_elementwise len {len}");
 
         for &coeff in coeffs {
+            for &(name, packed, oracle) in &coeff_ops {
+                let mut got = dst0.clone();
+                let mut want = dst0.clone();
+                packed(&mut got, coeff);
+                oracle(&mut want, coeff);
+                assert_eq!(got, want, "{name} len {len}");
+            }
+
             let mut got = dst0.clone();
             let mut want = dst0.clone();
             ops::mul_add::<F>(&mut got, coeff, &src);
             oracle_mul_add::<F>(&mut want, coeff, &src);
-            assert_eq!(got, want, "mul_add len {len} coeff {:?}", coeff.to_raw());
-
-            let mut got = dst0.clone();
-            ops::mul_assign::<F>(&mut got, coeff);
-            let mut want = dst0.clone();
-            oracle_mul_assign::<F>(&mut want, coeff);
-            assert_eq!(got, want, "mul_assign len {len}");
+            assert_eq!(got, want, "mul_add len {len}");
 
             // Overwrite ignores prior destination bytes.
-            let mut got = noise(len, 0xd4);
-            canon::<F>(&mut got);
+            let mut got = canon_noise::<F>(len, 0xd4);
             let mut want = src.clone();
             oracle_mul_assign::<F>(&mut want, coeff);
             ops::mul_into::<F>(&mut got, coeff, &src);
             assert_eq!(got, want, "mul_into len {len}");
+        }
+    }
+}
 
-            let mut got = dst0.clone();
-            let mut want = dst0.clone();
-            ops::add_assign_scalar::<F>(&mut got, coeff);
-            oracle_add_scalar::<F>(&mut want, coeff);
-            assert_eq!(got, want, "add_assign_scalar len {len}");
+/// Accumulates every gather term `c * src` into `want`.
+fn accumulate_gather<F: FieldBuffer>(want: &mut [u8], coeffs: &[Elem<F>], srcs: &[&[u8]]) {
+    for (&c, s) in coeffs.iter().zip(srcs) {
+        oracle_mul_add::<F>(want, c, s);
+    }
+}
 
-            let mut got = dst0.clone();
-            let mut want = dst0.clone();
-            ops::sub_assign_scalar::<F>(&mut got, coeff);
-            oracle_sub_scalar::<F>(&mut want, coeff);
-            assert_eq!(got, want, "sub_assign_scalar len {len}");
+/// Accumulates every matrix term `cs[j] * src` into output row `j`.
+fn accumulate_matrix<F: FieldBuffer>(
+    want: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    terms: &[(&[Elem<F>], &[u8])],
+) {
+    for (j, row) in want.chunks_exact_mut(row_len).take(nrows).enumerate() {
+        for &(cs, s) in terms {
+            oracle_mul_add::<F>(row, cs[j], s);
         }
     }
 }
@@ -357,87 +401,55 @@ fn check_shapes<F: FieldBuffer>(coeffs: &[Elem<F>]) {
         let row_len = row_elems * F::BYTES;
         let nsrc = coeffs.len();
         let srcs: Vec<Vec<u8>> = (0..nsrc)
-            .map(|i| {
-                let mut s = noise(row_len, 0x100 + i as u64);
-                canon::<F>(&mut s);
-                s
-            })
+            .map(|i| canon_noise::<F>(row_len, 0x100 + i as u64))
             .collect();
         let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+        let terms: Vec<(&[Elem<F>], &[u8])> = src_refs.iter().map(|s| (coeffs, *s)).collect();
 
-        // gather accumulates every term.
-        {
-            let mut got = noise(row_len, 0x55);
-            canon::<F>(&mut got);
-            let mut want = got.clone();
-            ops::mul_add_gather::<F>(&mut got, coeffs, &src_refs);
-            for (&c, s) in coeffs.iter().zip(&src_refs) {
-                oracle_mul_add::<F>(&mut want, c, s);
-            }
-            assert_eq!(got, want, "gather row {row_len}");
+        // Gather accumulates every term; the overwrite form must equal
+        // accumulating from zero.
+        let mut got = canon_noise::<F>(row_len, 0x55);
+        let mut want = got.clone();
+        ops::mul_add_gather::<F>(&mut got, coeffs, &src_refs);
+        accumulate_gather::<F>(&mut want, coeffs, &src_refs);
+        assert_eq!(got, want, "gather row {row_len}");
+
+        let mut got = canon_noise::<F>(row_len, 0x55);
+        let mut want = vec![0u8; row_len];
+        ops::mul_into_gather::<F>(&mut got, coeffs, &src_refs);
+        accumulate_gather::<F>(&mut want, coeffs, &src_refs);
+        assert_eq!(got, want, "mul_into_gather row {row_len}");
+
+        // Scatter fans one source into many rows.
+        let mut got = canon_noise::<F>(row_len * nsrc, 0x66);
+        let mut want = got.clone();
+        ops::mul_add_scatter::<F>(&mut got, row_len, coeffs, &srcs[0]);
+        for (row, &c) in want.chunks_exact_mut(row_len).zip(coeffs) {
+            oracle_mul_add::<F>(row, c, &srcs[0]);
         }
+        assert_eq!(got, want, "scatter row {row_len}");
 
-        // mul_into_gather overwrites: it must equal accumulating from zero.
-        {
-            let mut got = noise(row_len, 0x55);
-            canon::<F>(&mut got);
-            let mut want = vec![0u8; row_len];
-            ops::mul_into_gather::<F>(&mut got, coeffs, &src_refs);
-            for (&c, s) in coeffs.iter().zip(&src_refs) {
-                oracle_mul_add::<F>(&mut want, c, s);
-            }
-            assert_eq!(got, want, "mul_into_gather row {row_len}");
-        }
+        // Matrix: many sources into many rows; the overwrite form ignores
+        // prior bytes and equals accumulation from zero.
+        let nrows = nsrc;
+        let mut got = canon_noise::<F>(row_len * nrows, 0x77);
+        let mut want = got.clone();
+        ops::mul_add_matrix::<F>(&mut got, row_len, nrows, &terms);
+        accumulate_matrix::<F>(&mut want, row_len, nrows, &terms);
+        assert_eq!(got, want, "matrix row {row_len}");
 
-        // scatter fans one source into many rows.
-        {
-            let mut got = noise(row_len * nsrc, 0x66);
-            canon::<F>(&mut got);
-            let mut want = got.clone();
-            ops::mul_add_scatter::<F>(&mut got, row_len, coeffs, &srcs[0]);
-            for (row, &c) in want.chunks_exact_mut(row_len).zip(coeffs) {
-                oracle_mul_add::<F>(row, c, &srcs[0]);
-            }
-            assert_eq!(got, want, "scatter row {row_len}");
-        }
-
-        // matrix: many sources into many rows, plus its overwrite form,
-        // which must ignore prior bytes and equal accumulation from zero.
-        {
-            let nrows = nsrc;
-            let terms: Vec<(&[Elem<F>], &[u8])> = src_refs.iter().map(|s| (coeffs, *s)).collect();
-            let mut got = noise(row_len * nrows, 0x77);
-            canon::<F>(&mut got);
-            let mut want = got.clone();
-            ops::mul_add_matrix::<F>(&mut got, row_len, nrows, &terms);
-            for &(cs, s) in &terms {
-                for (row, &c) in want.chunks_exact_mut(row_len).take(nrows).zip(cs) {
-                    oracle_mul_add::<F>(row, c, s);
-                }
-            }
-            assert_eq!(got, want, "matrix row {row_len}");
-
-            let mut overwrote = noise(row_len * nrows, 0x88);
-            canon::<F>(&mut overwrote);
-            let mut want_overwrite = vec![0u8; row_len * nrows];
-            for &(cs, s) in &terms {
-                for (row, &c) in want_overwrite.chunks_exact_mut(row_len).take(nrows).zip(cs) {
-                    oracle_mul_add::<F>(row, c, s);
-                }
-            }
-            ops::mul_into_matrix::<F>(&mut overwrote, row_len, nrows, &terms);
-            assert_eq!(overwrote, want_overwrite, "mul_into_matrix row {row_len}");
-        }
+        let mut overwrote = canon_noise::<F>(row_len * nrows, 0x88);
+        let mut want_zero = vec![0u8; row_len * nrows];
+        ops::mul_into_matrix::<F>(&mut overwrote, row_len, nrows, &terms);
+        accumulate_matrix::<F>(&mut want_zero, row_len, nrows, &terms);
+        assert_eq!(overwrote, want_zero, "mul_into_matrix row {row_len}");
 
         // Offset-addressed destination rows, rectangular with gaps.
         {
-            let nrows = nsrc;
             let gap = F::BYTES;
             let stride = row_len + gap;
-            let mut got = noise(stride * nrows, 0x99);
-            canon::<F>(&mut got);
+            let mut got = canon_noise::<F>(stride * nrows, 0x99);
             let starts: Vec<usize> = (0..nrows).map(|r| r * stride).collect();
-            let terms: Vec<(&[Elem<F>], &[u8])> = src_refs.iter().map(|s| (coeffs, *s)).collect();
             let rows_before: Vec<Vec<u8>> = starts
                 .iter()
                 .map(|&s| got[s..s + row_len].to_vec())
@@ -474,10 +486,8 @@ fn check_shapes<F: FieldBuffer>(coeffs: &[Elem<F>]) {
         {
             let rows = nsrc.max(2);
             let len = row_len * rows;
-            let mut src = noise(len, 0x1a1);
-            canon::<F>(&mut src);
-            let mut got = noise(len, 0x1a2);
-            canon::<F>(&mut got);
+            let src = canon_noise::<F>(len, 0x1a1);
+            let mut got = canon_noise::<F>(len, 0x1a2);
             let mut want = got.clone();
             ops::add_assign_rows::<F>(&mut got, row_len, &src);
             oracle_add_assign::<F>(&mut want, &src);
@@ -489,8 +499,7 @@ fn check_shapes<F: FieldBuffer>(coeffs: &[Elem<F>]) {
             let live = row_len;
             let region = noise(live * 4, 0x2a1);
             let offsets: Vec<u32> = (0..4u32).map(|i| i * live as u32).collect();
-            let mut got = noise(live, 0x2a2);
-            canon::<F>(&mut got);
+            let mut got = canon_noise::<F>(live, 0x2a2);
             let mut want = got.clone();
             ops::add_gather_offsets::<F>(&mut got, &offsets, &region);
             for &start in &offsets {
@@ -507,11 +516,7 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
     let row_len = 8 * F::BYTES;
     let nsrc = coeffs.len();
     let srcs: Vec<Vec<u8>> = (0..nsrc)
-        .map(|i| {
-            let mut s = noise(row_len, 0x300 + i as u64);
-            canon::<F>(&mut s);
-            s
-        })
+        .map(|i| canon_noise::<F>(row_len, 0x300 + i as u64))
         .collect();
     let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
     assert_ne!(srcs[0], srcs[1], "matrix sources must be distinguishable");
@@ -521,8 +526,7 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
     for &coeff in coeffs {
         let single = ops::Coeff::<F>::new(coeff);
         for src in &src_refs {
-            let mut got = noise(row_len, 0x301);
-            canon::<F>(&mut got);
+            let mut got = canon_noise::<F>(row_len, 0x301);
             let mut want = got.clone();
             ops::mul_add_with::<F>(&mut got, &single, src);
             oracle_mul_add::<F>(&mut want, coeff, src);
@@ -538,8 +542,7 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
 
     let vector = ops::CoeffVec::<F>::new(coeffs);
     {
-        let mut got = noise(row_len * nsrc, 0x310);
-        canon::<F>(&mut got);
+        let mut got = canon_noise::<F>(row_len * nsrc, 0x310);
         let mut want = got.clone();
         ops::mul_add_scatter_with::<F>(&mut got, row_len, vector.as_ref(), &srcs[0]);
         for (row, &c) in want.chunks_exact_mut(row_len).zip(coeffs) {
@@ -548,23 +551,17 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
         assert_eq!(got, want, "prepared scatter");
     }
     {
-        let mut got = noise(row_len, 0x320);
-        canon::<F>(&mut got);
+        let mut got = canon_noise::<F>(row_len, 0x320);
         let mut want = got.clone();
         ops::mul_add_gather_with::<F>(&mut got, vector.as_ref(), &src_refs);
-        for (&c, s) in coeffs.iter().zip(&src_refs) {
-            oracle_mul_add::<F>(&mut want, c, s);
-        }
+        accumulate_gather::<F>(&mut want, coeffs, &src_refs);
         assert_eq!(got, want, "prepared gather");
     }
     {
-        let mut got = noise(row_len, 0x330);
-        canon::<F>(&mut got);
+        let mut got = canon_noise::<F>(row_len, 0x330);
         let mut want = vec![0u8; row_len];
         ops::mul_into_gather_with::<F>(&mut got, vector.as_ref(), &src_refs);
-        for (&c, s) in coeffs.iter().zip(&src_refs) {
-            oracle_mul_add::<F>(&mut want, c, s);
-        }
+        accumulate_gather::<F>(&mut want, coeffs, &src_refs);
         assert_eq!(got, want, "prepared overwrite gather");
     }
 
@@ -579,8 +576,7 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
     let matrix_refs: Vec<&[u8]> = vec![src_refs[0], src_refs[1]];
     {
         let nrows = nsrc;
-        let mut got = noise(row_len * nrows, 0x340);
-        canon::<F>(&mut got);
+        let mut got = canon_noise::<F>(row_len * nrows, 0x340);
         let mut want = got.clone();
         ops::mul_add_matrix_with::<F>(&mut got, row_len, &matrix, &matrix_refs);
         for row in 0..nrows {
@@ -593,8 +589,7 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
         }
         assert_eq!(got, want, "prepared matrix");
 
-        let mut overwrote = noise(row_len * nrows, 0x350);
-        canon::<F>(&mut overwrote);
+        let mut overwrote = canon_noise::<F>(row_len * nrows, 0x350);
         let mut want_overwrite = vec![0u8; row_len * nrows];
         for row in 0..nrows {
             for (source, &src) in matrix_refs.iter().enumerate() {
@@ -614,8 +609,7 @@ fn check_prepared_reuse<F: FieldBuffer>(coeffs: &[Elem<F>]) {
 fn check_alias_lanes<F: FieldBuffer>(modulus: u64, aliases: &[u64], coeff: Elem<F>) {
     let alias_buf: Vec<u8> = aliases.iter().flat_map(|a| a.to_le_bytes()).collect();
     let len = alias_buf.len();
-    let mut other = noise(len, 0x500);
-    canon::<F>(&mut other);
+    let other = canon_noise::<F>(len, 0x500);
     let assert_canonical = |buf: &[u8], what: &str| {
         for lane in buf.chunks_exact(F::BYTES) {
             // Zero-extend the lane's little-endian word to `u64`.
@@ -627,61 +621,95 @@ fn check_alias_lanes<F: FieldBuffer>(modulus: u64, aliases: &[u64], coeff: Elem<
         }
     };
 
+    // Runs one packed call and its oracle over equal seeds, then requires
+    // byte equality and canonical packed lanes.
+    let compare = |name: &str,
+                   got: &mut Vec<u8>,
+                   want: &mut Vec<u8>,
+                   packed: &dyn Fn(&mut [u8]),
+                   oracle: &dyn Fn(&mut [u8])| {
+        packed(got);
+        oracle(want);
+        assert_eq!(got, want, "{name}");
+        assert_canonical(got, name);
+    };
+
     // Aliases as the destination of accumulation and in-place scaling.
     let mut got = alias_buf.clone();
     let mut want = alias_buf.clone();
-    ops::add_assign::<F>(&mut got, &other);
-    oracle_add_assign::<F>(&mut want, &other);
-    assert_eq!(got, want, "add_assign over aliases");
-    assert_canonical(&got, "add_assign");
+    compare(
+        "add_assign",
+        &mut got,
+        &mut want,
+        &|g| ops::add_assign::<F>(g, &other),
+        &|w| oracle_add_assign::<F>(w, &other),
+    );
 
     let mut got = alias_buf.clone();
     let mut want = alias_buf.clone();
-    ops::mul_add::<F>(&mut got, coeff, &other);
-    oracle_mul_add::<F>(&mut want, coeff, &other);
-    assert_eq!(got, want, "mul_add into aliases");
-    assert_canonical(&got, "mul_add");
+    compare(
+        "mul_add",
+        &mut got,
+        &mut want,
+        &|g| ops::mul_add::<F>(g, coeff, &other),
+        &|w| oracle_mul_add::<F>(w, coeff, &other),
+    );
 
     // A unit coefficient takes the byte-preserving shortcut checked below.
     if !coeff.is_one() {
         let mut got = alias_buf.clone();
         let mut want = alias_buf.clone();
-        ops::mul_assign::<F>(&mut got, coeff);
-        oracle_mul_assign::<F>(&mut want, coeff);
-        assert_eq!(got, want, "mul_assign over aliases");
-        assert_canonical(&got, "mul_assign");
+        compare(
+            "mul_assign",
+            &mut got,
+            &mut want,
+            &|g| ops::mul_assign::<F>(g, coeff),
+            &|w| oracle_mul_assign::<F>(w, coeff),
+        );
     }
 
     let mut got = alias_buf.clone();
     let mut want = alias_buf.clone();
-    ops::sub_assign_scalar::<F>(&mut got, coeff);
-    oracle_sub_scalar::<F>(&mut want, coeff);
-    assert_eq!(got, want, "sub_assign_scalar over aliases");
-    assert_canonical(&got, "sub_assign_scalar");
+    compare(
+        "sub_assign_scalar",
+        &mut got,
+        &mut want,
+        &|g| ops::sub_assign_scalar::<F>(g, coeff),
+        &|w| oracle_sub_scalar::<F>(w, coeff),
+    );
 
     // Aliases as the source of accumulation, overwrite, and products.
     let mut got = other.clone();
     let mut want = other.clone();
-    ops::sub_assign::<F>(&mut got, &alias_buf);
-    oracle_sub_assign::<F>(&mut want, &alias_buf);
-    assert_eq!(got, want, "sub_assign from aliases");
-    assert_canonical(&got, "sub_assign");
+    compare(
+        "sub_assign",
+        &mut got,
+        &mut want,
+        &|g| ops::sub_assign::<F>(g, &alias_buf),
+        &|w| oracle_sub_assign::<F>(w, &alias_buf),
+    );
 
     if !coeff.is_one() {
         let mut got = noise(len, 0x501);
-        ops::mul_into::<F>(&mut got, coeff, &alias_buf);
         let mut want = alias_buf.clone();
-        oracle_mul_assign::<F>(&mut want, coeff);
-        assert_eq!(got, want, "mul_into from aliases");
-        assert_canonical(&got, "mul_into");
+        compare(
+            "mul_into",
+            &mut got,
+            &mut want,
+            &|g| ops::mul_into::<F>(g, coeff, &alias_buf),
+            &|w| oracle_mul_assign::<F>(w, coeff),
+        );
     }
 
     let mut got = vec![0u8; len];
     let mut want = vec![0u8; len];
-    ops::mul_elementwise_into::<F>(&mut got, &alias_buf, &other);
-    oracle_mul_elementwise::<F>(&mut want, &alias_buf, &other);
-    assert_eq!(got, want, "mul_elementwise of aliases");
-    assert_canonical(&got, "mul_elementwise");
+    compare(
+        "mul_elementwise",
+        &mut got,
+        &mut want,
+        &|g| ops::mul_elementwise_into::<F>(g, &alias_buf, &other),
+        &|w| oracle_mul_elementwise::<F>(w, &alias_buf, &other),
+    );
 
     // Shortcuts preserve bytes, aliases included.
     let mut got = alias_buf.clone();
@@ -697,144 +725,64 @@ fn check_alias_lanes<F: FieldBuffer>(modulus: u64, aliases: &[u64], coeff: Elem<
 
 #[test]
 fn residue_rows_match_oracle() {
-    let coeffs7 = [
-        Elem::<P7>::ZERO,
-        Elem::<P7>::ONE,
-        Elem::<P7>::from_residue(3).expect("in range"),
-        Elem::<P7>::from_residue(6).expect("in range"),
-        Elem::<P7>::from_raw(7),        // alias of zero
-        Elem::<P7>::from_raw(8),        // alias of one
-        Elem::<P7>::from_raw(u64::MAX), // alias of 3
-    ];
-    check_elementwise::<P7>(&coeffs7);
-    check_shapes::<P7>(&coeffs7[1..6]);
+    let c7 = coeffs!(P7, 3, 6, 7, 8, u64::MAX);
+    check_elementwise::<P7>(&c7);
+    check_shapes::<P7>(&c7[1..6]);
 
-    let coeffs_prime = [
-        Elem::<PPrime>::ZERO,
-        Elem::<PPrime>::ONE,
-        Elem::<PPrime>::from_raw(123_456_789),
-        Elem::<PPrime>::from_raw(999_999_999),
-        Elem::<PPrime>::from_raw(1_000_000_007), // alias of zero
-        Elem::<PPrime>::from_raw(u64::MAX),
-    ];
-    let coeffs_byte = [
-        Elem::<PByte>::ZERO,
-        Elem::<PByte>::ONE,
-        Elem::<PByte>::from_residue(2).expect("in range"),
-        Elem::<PByte>::from_residue(100).expect("in range"),
-        Elem::<PByte>::from_raw(101), // alias of zero
-        Elem::<PByte>::from_raw(u64::MAX),
-    ];
-    check_elementwise::<PByte>(&coeffs_byte);
-    check_shapes::<PByte>(&coeffs_byte[1..5]);
+    let cbyte = coeffs!(PByte, 2, 100, 101, u64::MAX);
+    check_elementwise::<PByte>(&cbyte);
+    check_shapes::<PByte>(&cbyte[1..5]);
 
-    let coeffs_short = [
-        Elem::<PShort>::ZERO,
-        Elem::<PShort>::ONE,
-        Elem::<PShort>::from_residue(2).expect("in range"),
-        Elem::<PShort>::from_residue(65_520).expect("in range"),
-        Elem::<PShort>::from_raw(65_521), // alias of zero
-        Elem::<PShort>::from_raw(u64::MAX),
-    ];
-    check_elementwise::<PShort>(&coeffs_short);
-    check_shapes::<PShort>(&coeffs_short[1..5]);
+    let cshort = coeffs!(PShort, 2, 65_520, 65_521, u64::MAX);
+    check_elementwise::<PShort>(&cshort);
+    check_shapes::<PShort>(&cshort[1..5]);
 
-    check_elementwise::<PPrime>(&coeffs_prime);
-    check_shapes::<PPrime>(&coeffs_prime[1..5]);
+    let cprime = coeffs!(PPrime, 123_456_789, 999_999_999, 1_000_000_007, u64::MAX);
+    check_elementwise::<PPrime>(&cprime);
+    check_shapes::<PPrime>(&cprime[1..5]);
 
-    let coeffs_full = [
-        Elem::<PFull>::ZERO,
-        Elem::<PFull>::ONE,
-        Elem::<PFull>::from_raw(2),
-        Elem::<PFull>::from_raw(4_294_967_290),
-        Elem::<PFull>::from_raw(4_294_967_291), // alias of zero
-        Elem::<PFull>::from_raw(u64::MAX),
-    ];
-    check_elementwise::<PFull>(&coeffs_full);
-    check_shapes::<PFull>(&coeffs_full[1..5]);
+    let cfull = coeffs!(PFull, 2, 4_294_967_290, 4_294_967_291, u64::MAX);
+    check_elementwise::<PFull>(&cfull);
+    check_shapes::<PFull>(&cfull[1..5]);
 
-    let coeffs_wide = [
-        Elem::<PWide>::ZERO,
-        Elem::<PWide>::ONE,
-        Elem::<PWide>::from_raw(1 << 63),
-        Elem::<PWide>::from_raw(0xFFFF_FFFF_FFFF_FFC4), // P - 1
-        Elem::<PWide>::from_raw(0xFFFF_FFFF_FFFF_FFC5), // alias of zero
-        Elem::<PWide>::from_raw(u64::MAX),
-    ];
-    check_elementwise::<PWide>(&coeffs_wide);
-    check_shapes::<PWide>(&coeffs_wide[1..5]);
+    let cwide = coeffs!(
+        PWide,
+        1 << 63,
+        0xFFFF_FFFF_FFFF_FFC4,
+        0xFFFF_FFFF_FFFF_FFC5,
+        u64::MAX
+    );
+    check_elementwise::<PWide>(&cwide);
+    check_shapes::<PWide>(&cwide[1..5]);
 
     // The characteristic-two row: modular broadcast, never XOR.
-    let coeffs2 = [
-        Elem::<P2>::ZERO,
-        Elem::<P2>::ONE,
-        Elem::<P2>::from_raw(2), // alias of zero
-        Elem::<P2>::from_raw(3), // alias of one
-        Elem::<P2>::from_raw(u64::MAX),
-    ];
-    check_elementwise::<P2>(&coeffs2);
-    check_shapes::<P2>(&coeffs2[1..4]);
+    let c2 = coeffs!(P2, 2, 3, u64::MAX);
+    check_elementwise::<P2>(&c2);
+    check_shapes::<P2>(&c2[1..4]);
 }
 
 /// Prepared reuse needs the allocation feature for the owned collections.
 #[test]
 #[cfg(feature = "alloc")]
 fn residue_prepared_reuse_matches_one_shot() {
-    let coeffs7 = [
-        Elem::<P7>::ONE,
-        Elem::<P7>::from_residue(3).expect("in range"),
-        Elem::<P7>::from_residue(6).expect("in range"),
-        Elem::<P7>::from_raw(7), // alias of zero
-        Elem::<P7>::from_raw(8), // alias of one
-    ];
-    check_prepared_reuse::<P7>(&coeffs7);
-
-    let coeffs_prime = [
-        Elem::<PPrime>::ONE,
-        Elem::<PPrime>::from_raw(123_456_789),
-        Elem::<PPrime>::from_raw(999_999_999),
-        Elem::<PPrime>::from_raw(1_000_000_007), // alias of zero
-    ];
-    let coeffs_byte = [
-        Elem::<PByte>::ONE,
-        Elem::<PByte>::from_residue(2).expect("in range"),
-        Elem::<PByte>::from_residue(100).expect("in range"),
-        Elem::<PByte>::from_raw(101), // alias of zero
-    ];
-    check_prepared_reuse::<PByte>(&coeffs_byte);
-
-    let coeffs_short = [
-        Elem::<PShort>::ONE,
-        Elem::<PShort>::from_residue(2).expect("in range"),
-        Elem::<PShort>::from_residue(65_520).expect("in range"),
-        Elem::<PShort>::from_raw(65_521), // alias of zero
-    ];
-    check_prepared_reuse::<PShort>(&coeffs_short);
-
-    check_prepared_reuse::<PPrime>(&coeffs_prime);
-
-    let coeffs_full = [
-        Elem::<PFull>::ONE,
-        Elem::<PFull>::from_raw(2),
-        Elem::<PFull>::from_raw(4_294_967_290),
-        Elem::<PFull>::from_raw(4_294_967_291), // alias of zero
-    ];
-    check_prepared_reuse::<PFull>(&coeffs_full);
-
-    let coeffs_wide = [
-        Elem::<PWide>::ONE,
-        Elem::<PWide>::from_raw(1 << 63),
-        Elem::<PWide>::from_raw(0xFFFF_FFFF_FFFF_FFC4), // P - 1
-        Elem::<PWide>::from_raw(0xFFFF_FFFF_FFFF_FFC5), // alias of zero
-    ];
-    check_prepared_reuse::<PWide>(&coeffs_wide);
-
-    let coeffs2 = [
-        Elem::<P2>::ONE,
-        Elem::<P2>::from_raw(2), // alias of zero
-        Elem::<P2>::from_raw(3), // alias of one
-    ];
-    check_prepared_reuse::<P2>(&coeffs2);
+    let c7 = coeffs!(P7, 3, 6, 7, 8, u64::MAX);
+    check_prepared_reuse::<P7>(&c7[1..6]);
+    check_prepared_reuse::<PByte>(&coeffs!(PByte, 2, 100, 101, u64::MAX)[1..5]);
+    check_prepared_reuse::<PShort>(&coeffs!(PShort, 2, 65_520, 65_521, u64::MAX)[1..5]);
+    check_prepared_reuse::<PPrime>(
+        &coeffs!(PPrime, 123_456_789, 999_999_999, 1_000_000_007, u64::MAX)[1..5],
+    );
+    check_prepared_reuse::<PFull>(&coeffs!(PFull, 2, 4_294_967_290, 4_294_967_291, u64::MAX)[1..5]);
+    check_prepared_reuse::<PWide>(
+        &coeffs!(
+            PWide,
+            1 << 63,
+            0xFFFF_FFFF_FFFF_FFC4,
+            0xFFFF_FFFF_FFFF_FFC5,
+            u64::MAX
+        )[1..5],
+    );
+    check_prepared_reuse::<P2>(&coeffs!(P2, 2, 3, u64::MAX)[1..4]);
 }
 
 #[test]
@@ -857,19 +805,27 @@ fn alias_lanes_canonicalize_through_packed_ops() {
 /// canonical: the XOR broadcast default would leave alias words behind.
 #[test]
 fn characteristic_two_broadcast_output_is_canonical() {
+    let word = |buf: &[u8], i: usize| {
+        u64::from_le_bytes(buf[i * 8..i * 8 + 8].try_into().expect("lane width"))
+    };
     for &lane in &[2u64, 3, 4, 5, u64::MAX] {
         let mut buf = lane.to_le_bytes().repeat(3);
         // Broadcast add and subtract of one must read canonical residues.
         ops::add_assign_scalar::<P2>(&mut buf, Elem::<P2>::ONE);
-        for (i, lane_bytes) in buf.chunks_exact(8).enumerate() {
-            let word = u64::from_le_bytes(lane_bytes.try_into().expect("lane width"));
-            let want = (lane % 2 + 1) % 2;
-            assert_eq!(word, want, "broadcast add lane {i} from {lane}");
+        for (i, _) in buf.chunks_exact(8).enumerate() {
+            assert_eq!(
+                word(&buf, i),
+                (lane % 2 + 1) % 2,
+                "broadcast add lane {i} from {lane}"
+            );
         }
         ops::sub_assign_scalar::<P2>(&mut buf, Elem::<P2>::ONE);
-        for (i, lane_bytes) in buf.chunks_exact(8).enumerate() {
-            let word = u64::from_le_bytes(lane_bytes.try_into().expect("lane width"));
-            assert_eq!(word, lane % 2, "broadcast sub lane {i} from {lane}");
+        for (i, _) in buf.chunks_exact(8).enumerate() {
+            assert_eq!(
+                word(&buf, i),
+                lane % 2,
+                "broadcast sub lane {i} from {lane}"
+            );
         }
     }
 
@@ -879,8 +835,8 @@ fn characteristic_two_broadcast_output_is_canonical() {
     canon::<P2>(&mut a);
     canon::<P2>(&mut b);
     ops::add_assign::<P2>(&mut a, &b);
-    for lane_bytes in a.chunks_exact(8) {
-        assert_eq!(u64::from_le_bytes(lane_bytes.try_into().expect("w")), 1);
+    for (i, _) in a.chunks_exact(8).enumerate() {
+        assert_eq!(word(&a, i), 1);
     }
 }
 
@@ -888,15 +844,12 @@ fn characteristic_two_broadcast_output_is_canonical() {
 fn zero_and_one_coefficients_preserve_contracts() {
     let row_len = 16;
     let len = row_len * 3;
-    let mut src = noise(len, 0x410);
-    canon::<PPrime>(&mut src);
-    let dst0 = noise(len, 0x420);
+    let src = canon_noise::<PPrime>(len, 0x410);
+    let want = canon_noise::<PPrime>(len, 0x420);
 
     // Zero accumulation leaves bytes unchanged; in-place scaling by one
     // leaves bytes unchanged, and overwrite by one copies bytes.
-    let mut got = dst0.clone();
-    canon::<PPrime>(&mut got);
-    let want = got.clone();
+    let mut got = want.clone();
     ops::mul_add::<PPrime>(&mut got, Elem::<PPrime>::ZERO, &src);
     assert_eq!(got, want, "zero accumulation");
 
@@ -1060,10 +1013,48 @@ fn four_byte_elementwise_matches_u128_oracle() {
     }
 }
 
+/// The independent block-final `u128` oracle for one four-byte output row:
+/// `sum_t (x_t mod P) * c_t mod P`, with source-major coefficients.
+#[cfg(feature = "alloc")]
+fn dot_row<const P: u64>(
+    sources: &[Vec<u8>],
+    coeffs: &[Elem<Res<P>>],
+    row: usize,
+    nrows: usize,
+    row_len: usize,
+) -> Vec<u8> {
+    let mut out = vec![0u8; row_len];
+    for (l, w) in out.chunks_exact_mut(4).enumerate() {
+        let mut acc: u128 = 0;
+        for (t, src) in sources.iter().enumerate() {
+            let x = u64::from(u32::from_le_bytes(
+                src[l * 4..l * 4 + 4].try_into().unwrap(),
+            )) % P;
+            acc += x as u128 * coeffs[t * nrows + row].to_raw() as u128;
+        }
+        w.copy_from_slice(&((acc % u128::from(P)) as u32).to_le_bytes());
+    }
+    out
+}
+
+/// Adds the oracle row into raw destination lanes modulo `P`, per lane.
+#[cfg(feature = "alloc")]
+fn add_dot_mod<const P: u64>(dst_row: &[u8], dot: &[u8]) -> Vec<u8> {
+    dst_row
+        .chunks_exact(4)
+        .zip(dot.chunks_exact(4))
+        .map(|(d, r)| {
+            let d = u64::from(u32::from_le_bytes(d.try_into().unwrap())) % P;
+            let r = u64::from(u32::from_le_bytes(r.try_into().unwrap()));
+            ((d + r) % P) as u32
+        })
+        .flat_map(u32::to_le_bytes)
+        .collect()
+}
+
 /// Delayed-reduction prepared matrices through `ops`: the routed and
 /// fallback geometries against the independent block-final `u128` oracle
-/// `sum_i (x_i mod P) * c_i mod P`, then overwrite or modular add of the
-/// raw destination. Covers every listed prime (including the `K = 1` row,
+/// (see `dot_row`). Covers every listed prime (including the `K = 1` row,
 /// which stays on the fallback path), source counts around each `K`,
 /// output counts 1..=6, lane counts 0..=17 plus one long row, all-ones
 /// sources, coefficients {0, 1, P-1}, and destination offsets.
@@ -1092,15 +1083,11 @@ fn delayed_prepared_matrix_matches_u128_oracle() {
                 let row_len = lanes * 4;
                 for nrows in 1..=6usize {
                     for &offset in &[0usize, 4] {
-                        let coeffs: Vec<Elem<FiniteField<P, 1, Residue>>> = (0..nterms * nrows)
-                            .map(|i| {
-                                Elem::<FiniteField<P, 1, Residue>>::from_raw([0, 1, P - 1][i % 3])
-                            })
+                        let coeffs: Vec<Elem<Res<P>>> = (0..nterms * nrows)
+                            .map(|i| Elem::<Res<P>>::from_raw([0, 1, P - 1][i % 3]))
                             .collect();
                         let matrix =
-                            ops::CoeffMatrix::<FiniteField<P, 1, Residue>>::from_source_major(
-                                nterms, nrows, &coeffs,
-                            );
+                            ops::CoeffMatrix::<Res<P>>::from_source_major(nterms, nrows, &coeffs);
                         for &ones in &[false, true] {
                             let sources: Vec<Vec<u8>> = (0..nterms)
                                 .map(|t| {
@@ -1114,19 +1101,9 @@ fn delayed_prepared_matrix_matches_u128_oracle() {
                             let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
                             let mut want = vec![0u8; nrows * row_len];
                             for j in 0..nrows {
-                                for (l, w) in want[j * row_len..(j + 1) * row_len]
-                                    .chunks_exact_mut(4)
-                                    .enumerate()
-                                {
-                                    let mut acc: u128 = 0;
-                                    for (t, src) in sources.iter().enumerate() {
-                                        let x = u64::from(u32::from_le_bytes(
-                                            src[l * 4..l * 4 + 4].try_into().unwrap(),
-                                        )) % P;
-                                        acc += x as u128 * coeffs[t * nrows + j].to_raw() as u128;
-                                    }
-                                    w.copy_from_slice(&((acc % P as u128) as u32).to_le_bytes());
-                                }
+                                want[j * row_len..(j + 1) * row_len].copy_from_slice(
+                                    &dot_row::<P>(&sources, &coeffs, j, nrows, row_len),
+                                );
                             }
                             // Overwrite through dispatch, with guards.
                             let pad = offset + nrows * row_len + offset;
@@ -1137,9 +1114,7 @@ fn delayed_prepared_matrix_matches_u128_oracle() {
                                 for b in rows.iter_mut() {
                                     *b = b.wrapping_mul(3).wrapping_add(0x5a);
                                 }
-                                ops::mul_into_matrix_with::<FiniteField<P, 1, Residue>>(
-                                    rows, row_len, &matrix, &refs,
-                                );
+                                ops::mul_into_matrix_with::<Res<P>>(rows, row_len, &matrix, &refs);
                                 assert_eq!(
                                     rows, &want,
                                     "into P {P} terms {nterms} rows {nrows} lanes {lanes} ones {ones} off {offset}"
@@ -1151,50 +1126,39 @@ fn delayed_prepared_matrix_matches_u128_oracle() {
                                 &before[offset + nrows * row_len..],
                                 "into tail"
                             );
-                            // Accumulation through dispatch, with guards. The
-                            // portable composition applies one `mul_add` per
-                            // (term, row) pair, and a zero coefficient leaves
-                            // the row's bytes untouched — aliases included —
-                            // while every other coefficient stores canonical
-                            // lanes. Rows whose coefficients are all zero
-                            // therefore keep their incoming bytes exactly.
+                            // Accumulation through dispatch, with guards. A
+                            // row whose coefficients are all zero keeps its
+                            // incoming bytes exactly — aliases included —
+                            // while every other row stores the modular sum
+                            // of its raw lanes and the oracle row.
                             let mut backing = noise(pad, 0xe3 + P + nterms as u64);
-                            let mut want_add = backing[offset..offset + nrows * row_len].to_vec();
-                            for j in 0..nrows {
-                                if (0..nterms).all(|t| coeffs[t * nrows + j].is_zero()) {
-                                    continue;
-                                }
-                                for (l, w) in want_add[j * row_len..(j + 1) * row_len]
-                                    .chunks_exact_mut(4)
-                                    .enumerate()
-                                {
-                                    let d = u64::from(u32::from_le_bytes(
-                                        backing[offset + j * row_len + l * 4
-                                            ..offset + j * row_len + l * 4 + 4]
-                                            .try_into()
-                                            .unwrap(),
-                                    )) % P;
-                                    let r = u64::from(u32::from_le_bytes(
-                                        want[j * row_len + l * 4..j * row_len + l * 4 + 4]
-                                            .try_into()
-                                            .unwrap(),
-                                    ));
-                                    w.copy_from_slice(
-                                        &(((d as u128 + r as u128) % P as u128) as u32)
-                                            .to_le_bytes(),
-                                    );
-                                }
-                            }
+                            let region = backing[offset..offset + nrows * row_len].to_vec();
                             let before = backing.clone();
                             {
                                 let rows = &mut backing[offset..offset + nrows * row_len];
-                                ops::mul_add_matrix_with::<FiniteField<P, 1, Residue>>(
-                                    rows, row_len, &matrix, &refs,
-                                );
-                                assert_eq!(
-                                    rows, &want_add,
-                                    "add P {P} terms {nterms} rows {nrows} lanes {lanes} ones {ones} off {offset}"
-                                );
+                                ops::mul_add_matrix_with::<Res<P>>(rows, row_len, &matrix, &refs);
+                                for j in 0..nrows {
+                                    let seg = &rows[j * row_len..(j + 1) * row_len];
+                                    if (0..nterms).all(|t| coeffs[t * nrows + j].is_zero()) {
+                                        // An all-zero output row keeps its
+                                        // incoming bytes, aliases included.
+                                        assert_eq!(
+                                            seg,
+                                            &region[j * row_len..(j + 1) * row_len],
+                                            "zero row untouched P {P}"
+                                        );
+                                        continue;
+                                    }
+                                    let add = add_dot_mod::<P>(
+                                        &region[j * row_len..(j + 1) * row_len],
+                                        &want[j * row_len..(j + 1) * row_len],
+                                    );
+                                    assert_eq!(
+                                        seg,
+                                        &add[..],
+                                        "add P {P} terms {nterms} rows {nrows} lanes {lanes} ones {ones} off {offset}"
+                                    );
+                                }
                             }
                             assert_eq!(&backing[..offset], &before[..offset], "add head");
                             assert_eq!(
@@ -1223,6 +1187,55 @@ fn delayed_prepared_matrix_matches_u128_oracle() {
     check::<2_013_265_921>();
     check::<2_147_483_647>();
     check::<4_294_967_291>();
+
+    /// Four-output prepared matrices on both sides of the delayed route:
+    /// the `K == 1` row (never routed, depth below two), rows below the
+    /// routed depth floor, and deeper rows, at source counts below, at,
+    /// and above the routed source minimum, for overwrite and accumulation
+    /// over raw destinations.
+    fn boundaries<const P: u64>() {
+        let row_len = 64 * 4;
+        for &nterms in &[7usize, 8, 9] {
+            let coeffs: Vec<Elem<Res<P>>> = (0..nterms * 4)
+                .map(|i| Elem::<Res<P>>::from_raw([2, 3, 5][i % 3]))
+                .collect();
+            let matrix = ops::CoeffMatrix::<Res<P>>::from_source_major(nterms, 4, &coeffs);
+            let sources: Vec<Vec<u8>> = (0..nterms)
+                .map(|t| noise(row_len, 0xf1 + P + t as u64))
+                .collect();
+            let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+            let mut want = vec![0u8; 4 * row_len];
+            for j in 0..4 {
+                want[j * row_len..(j + 1) * row_len]
+                    .copy_from_slice(&dot_row::<P>(&sources, &coeffs, j, 4, row_len));
+            }
+            let mut got = noise(4 * row_len, 0xf2 + P + nterms as u64);
+            ops::mul_into_matrix_with::<Res<P>>(&mut got, row_len, &matrix, &refs);
+            assert_eq!(got, want, "into P {P} terms {nterms}");
+            let mut got = noise(4 * row_len, 0xf3 + P + nterms as u64);
+            let before = got.clone();
+            ops::mul_add_matrix_with::<Res<P>>(&mut got, row_len, &matrix, &refs);
+            for j in 0..4 {
+                let add = add_dot_mod::<P>(
+                    &before[j * row_len..(j + 1) * row_len],
+                    &want[j * row_len..(j + 1) * row_len],
+                );
+                assert_eq!(
+                    &got[j * row_len..(j + 1) * row_len],
+                    &add[..],
+                    "add P {P} terms {nterms}"
+                );
+            }
+        }
+    }
+    boundaries::<1_073_741_827>();
+    boundaries::<1_431_655_751>();
+    boundaries::<1_000_000_007>();
+    boundaries::<858_993_433>();
+    boundaries::<536_870_909>();
+    boundaries::<65_537>();
+    boundaries::<1_280_000_003>();
+    boundaries::<4_294_967_291>();
 }
 
 /// Routed residue results equal the portable per-pair composition byte for
@@ -1258,7 +1271,7 @@ fn routed_residue_matches_portable_composition_byte_for_byte() {
     }
 
     /// Portable `mul_add`: zero leaves destination bytes untouched, one
-    /// adds, other coefficients decode/multiply/add/encode.
+    /// adds, other coefficients compose the oracle multiply-add.
     fn portable_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
         assert_eq!(dst.len(), src.len());
         if coeff.is_zero() {
@@ -1268,16 +1281,11 @@ fn routed_residue_matches_portable_composition_byte_for_byte() {
             oracle_add_assign::<F>(dst, src);
             return;
         }
-        for (d, s) in dst
-            .chunks_exact_mut(F::BYTES)
-            .zip(src.chunks_exact(F::BYTES))
-        {
-            F::encode(d, F::decode(d).add(F::decode(s).mul(coeff)));
-        }
+        oracle_mul_add::<F>(dst, coeff, src);
     }
 
     /// Portable `mul_assign`: one leaves bytes untouched, zero fills
-    /// zeros, other coefficients decode/multiply/encode.
+    /// zeros, other coefficients compose the oracle scaling.
     fn portable_assign<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>) {
         if coeff.is_one() {
             return;
@@ -1286,9 +1294,7 @@ fn routed_residue_matches_portable_composition_byte_for_byte() {
             dst.fill(0);
             return;
         }
-        for d in dst.chunks_exact_mut(F::BYTES) {
-            F::encode(d, F::decode(d).mul(coeff));
-        }
+        oracle_mul_assign::<F>(dst, coeff);
     }
 
     fn check<F: FieldBuffer>(coeffs: &[Elem<F>]) {
@@ -1395,154 +1401,6 @@ fn routed_residue_matches_portable_composition_byte_for_byte() {
     ]);
 }
 
-/// Four-output prepared matrices on both sides of the delayed route,
-/// against the `u128` oracle: the `K == 1` row (never routed, depth below
-/// two), rows below the routed depth floor, and deeper rows, at source
-/// counts below, at, and above the routed source minimum, for overwrite
-/// and accumulation over raw destinations.
-#[cfg(feature = "alloc")]
-#[test]
-fn delayed_route_boundaries_match_u128_oracle() {
-    fn oracle<const P: u64>(
-        sources: &[Vec<u8>],
-        coeffs: &[Elem<FiniteField<P, 1, Residue>>],
-        row: usize,
-        nrows: usize,
-    ) -> Vec<u8> {
-        let row_len = sources[0].len();
-        let mut out = vec![0u8; row_len];
-        for (l, w) in out.chunks_exact_mut(4).enumerate() {
-            let mut acc: u128 = 0;
-            for (t, src) in sources.iter().enumerate() {
-                let x = u64::from(u32::from_le_bytes(
-                    src[l * 4..l * 4 + 4].try_into().unwrap(),
-                )) % P;
-                acc += x as u128 * coeffs[t * nrows + row].to_raw() as u128;
-            }
-            w.copy_from_slice(&((acc % P as u128) as u32).to_le_bytes());
-        }
-        out
-    }
-    fn check<const P: u64>() {
-        type R<const Q: u64> = FiniteField<Q, 1, Residue>;
-        let row_len = 64 * 4;
-        for &nterms in &[7usize, 8, 9] {
-            let coeffs: Vec<Elem<R<P>>> = (0..nterms * 4)
-                .map(|i| Elem::<R<P>>::from_raw([2, 3, 5][i % 3]))
-                .collect();
-            let matrix = ops::CoeffMatrix::<R<P>>::from_source_major(nterms, 4, &coeffs);
-            let sources: Vec<Vec<u8>> = (0..nterms)
-                .map(|t| noise(row_len, 0xf1 + P + t as u64))
-                .collect();
-            let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
-            let mut want = vec![0u8; 4 * row_len];
-            for j in 0..4 {
-                want[j * row_len..(j + 1) * row_len]
-                    .copy_from_slice(&oracle::<P>(&sources, &coeffs, j, 4));
-            }
-            let mut got = noise(4 * row_len, 0xf2 + P + nterms as u64);
-            ops::mul_into_matrix_with::<R<P>>(&mut got, row_len, &matrix, &refs);
-            assert_eq!(got, want, "into P {P} terms {nterms}");
-            let mut got = noise(4 * row_len, 0xf3 + P + nterms as u64);
-            let before = got.clone();
-            ops::mul_add_matrix_with::<R<P>>(&mut got, row_len, &matrix, &refs);
-            let mut want_add = before;
-            for j in 0..4 {
-                for (l, w) in want_add[j * row_len..(j + 1) * row_len]
-                    .chunks_exact_mut(4)
-                    .enumerate()
-                {
-                    let d = u64::from(u32::from_le_bytes(w.try_into().unwrap())) % P;
-                    let r = u64::from(u32::from_le_bytes(
-                        want[j * row_len + l * 4..j * row_len + l * 4 + 4]
-                            .try_into()
-                            .unwrap(),
-                    ));
-                    w.copy_from_slice(
-                        &(((d as u128 + r as u128) % P as u128) as u32).to_le_bytes(),
-                    );
-                }
-            }
-            assert_eq!(got, want_add, "add P {P} terms {nterms}");
-        }
-    }
-    check::<1_073_741_827>();
-    check::<1_431_655_751>();
-    check::<1_000_000_007>();
-    check::<858_993_433>();
-    check::<536_870_909>();
-    check::<65_537>();
-    check::<1_280_000_003>();
-    check::<4_294_967_291>();
-}
-
-/// A four-output accumulate with one all-zero output row, over a
-/// destination holding noncanonical lanes, on a routed row and the
-/// unrouted (`K == 1`, depth below two) row: both agree byte-for-byte with
-/// the portable composition, leaving that row untouched and storing
-/// canonical sums elsewhere.
-#[cfg(feature = "alloc")]
-#[test]
-fn matrix_accumulate_all_zero_row_matches_portable() {
-    fn check<const P: u64>() {
-        type Row<const Q: u64> = FiniteField<Q, 1, Residue>;
-        let row_len = 64 * 4;
-        let nterms = 16;
-        // Row 2 has all-zero coefficients; the other rows use nonzero values.
-        let coeffs: Vec<Elem<Row<P>>> = (0..nterms * 4)
-            .map(|i| {
-                if i % 4 == 2 {
-                    Elem::<Row<P>>::ZERO
-                } else {
-                    Elem::<Row<P>>::from_raw(2 + (i as u64 % 7))
-                }
-            })
-            .collect();
-        let matrix = ops::CoeffMatrix::<Row<P>>::from_source_major(nterms, 4, &coeffs);
-        let sources: Vec<Vec<u8>> = (0..nterms)
-            .map(|t| noise(row_len, 0xf8 + t as u64))
-            .collect();
-        let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
-        // Noncanonical destination lanes.
-        let mut dst: Vec<u8> = (0..4 * row_len)
-            .map(|i| (P + (i as u64 % (u64::from(u32::MAX) - P + 1))) as u32)
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        let before = dst.clone();
-        ops::mul_add_matrix_with::<Row<P>>(&mut dst, row_len, &matrix, &refs);
-        // Portable composition: one `mul_add` per (term, row) pair.
-        let mut want = before.clone();
-        for j in 0..4 {
-            for t in 0..nterms {
-                let c = coeffs[t * 4 + j];
-                if c.is_zero() {
-                    continue;
-                }
-                for (d, x) in want[j * row_len..(j + 1) * row_len]
-                    .chunks_exact_mut(4)
-                    .zip(sources[t].chunks_exact(4))
-                {
-                    let a = u64::from(u32::from_le_bytes(d.try_into().unwrap())) % P;
-                    let xv = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % P;
-                    d.copy_from_slice(
-                        &(((a as u128 + xv as u128 * c.to_raw() as u128) % P as u128) as u32)
-                            .to_le_bytes(),
-                    );
-                }
-            }
-        }
-        assert_eq!(dst, want, "all-zero row accumulate P {P}");
-        assert_eq!(
-            &dst[2 * row_len..3 * row_len],
-            &before[2 * row_len..3 * row_len],
-            "all-zero row untouched P {P}"
-        );
-    }
-    check::<1_000_000_007>();
-    check::<858_993_433>();
-    check::<4_294_967_291>();
-}
-
 /// Overwrite gathers ignore the prior destination and treat their
 /// degenerate coefficient lists - no sources, all zero, one source, and a
 /// zero, unit, or zero-alias leading term - as accumulation from zero, in
@@ -1553,11 +1411,7 @@ fn overwrite_gather_degenerate_coefficients_match_oracle() {
     fn check<F: FieldBuffer>(general: Elem<F>, alias: Elem<F>) {
         let row_len = 64 * F::BYTES;
         let srcs: Vec<Vec<u8>> = (0..3)
-            .map(|i| {
-                let mut s = noise(row_len, 0x700 + i);
-                canon::<F>(&mut s);
-                s
-            })
+            .map(|i| canon_noise::<F>(row_len, 0x700 + i))
             .collect();
         let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
         let (zero, one) = (Elem::<F>::ZERO, Elem::<F>::ONE);
@@ -1573,9 +1427,7 @@ fn overwrite_gather_degenerate_coefficients_match_oracle() {
         for (shape, coeffs) in shapes.iter().enumerate() {
             let sources = &refs[..coeffs.len()];
             let mut want = vec![0u8; row_len];
-            for (&c, s) in coeffs.iter().zip(sources) {
-                oracle_mul_add::<F>(&mut want, c, s);
-            }
+            accumulate_gather::<F>(&mut want, coeffs, sources);
 
             let mut got = noise(row_len, 0x7FF);
             ops::mul_into_gather::<F>(&mut got, coeffs, sources);
@@ -1641,7 +1493,6 @@ fn backend_report_matches_the_vectorized_width_classes() {
     check::<2>(Backend::Scalar);
 }
 
-/// Whether this host can serve the x86 vector tier at all.
 /// Byte primes above the lookup boundary stay on the portable path: the
 /// packed operations match the shortcut-modeling integer oracle on raw
 /// lanes at 131 and 251.

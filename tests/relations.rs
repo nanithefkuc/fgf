@@ -6,8 +6,7 @@
 //! Construction, image rejection, conjugates, and the boundary cases
 //! follow.
 
-use fgf::binary::RS;
-use fgf::binary::{AES, Polynomial};
+use fgf::binary::{AES, Polynomial, RS};
 use fgf::extension::{Components, Extension, ExtensionSpec, QuadMersenne31, Relation};
 use fgf::maps::{Embedding, ImageError, Isomorphism};
 use fgf::prime::{Mersenne31, Residue};
@@ -20,114 +19,141 @@ use fgf::{Elem, Field, FieldElem, FiniteField};
 type R3 = FiniteField<3, 1, Residue>;
 type R5 = FiniteField<5, 1, Residue>;
 type R7 = FiniteField<7, 1, Residue>;
-
-struct G9Spec;
-impl ExtensionSpec<2> for G9Spec {
-    type Base = R3;
-    type Storage = Components;
-    const NAME: &'static str = "GF(9) as x^2 + 2x + 2";
-    const RELATION: Relation = Relation::from_coordinates(&[2, 2]);
-}
-type G9 = FiniteField<3, 2, Extension<G9Spec, 2>>;
-
-struct G81QuarticSpec;
-impl ExtensionSpec<4> for G81QuarticSpec {
-    type Base = R3;
-    type Storage = Components;
-    const NAME: &'static str = "GF(81) as x^4 + 2x^3 + 2";
-    const RELATION: Relation = Relation::from_coordinates(&[2, 0, 2, 0]);
-}
-type G81Quartic = FiniteField<3, 4, Extension<G81QuarticSpec, 4>>;
-
-struct G9AltSpec;
-impl ExtensionSpec<2> for G9AltSpec {
-    type Base = R3;
-    type Storage = Components;
-    const NAME: &'static str = "GF(9) as a^2 + 1";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 0]);
-}
-type G9Alt = FiniteField<3, 2, Extension<G9AltSpec, 2>>;
-
-struct G81ExtSpec;
-impl ExtensionSpec<2> for G81ExtSpec {
-    type Base = G9Alt;
-    type Storage = Components;
-    const NAME: &'static str = "GF(81) as t^2 - (1 + a)";
-    // `-(1 + a)`: constant `2 + 2a`, linear zero.
-    const RELATION: Relation = Relation::from_coordinates(&[2, 2, 0, 0]);
-}
-type G81Ext = FiniteField<3, 4, Extension<G81ExtSpec, 2>>;
-
-struct G25Spec;
-impl ExtensionSpec<2> for G25Spec {
-    type Base = R5;
-    type Storage = Components;
-    const NAME: &'static str = "GF(25) as x^2 + 4x + 2";
-    const RELATION: Relation = Relation::from_coordinates(&[2, 4]);
-}
-type G25 = FiniteField<5, 2, Extension<G25Spec, 2>>;
-
-struct G625Spec;
-impl ExtensionSpec<4> for G625Spec {
-    type Base = R5;
-    type Storage = Components;
-    const NAME: &'static str = "GF(625) as x^4 + 4x^2 + 4x + 2";
-    const RELATION: Relation = Relation::from_coordinates(&[2, 4, 4, 0]);
-}
-type G625 = FiniteField<5, 4, Extension<G625Spec, 4>>;
-
-struct G49OddSpec;
-impl ExtensionSpec<2> for G49OddSpec {
-    type Base = R7;
-    type Storage = Components;
-    const NAME: &'static str = "GF(49) as x^2 - 3";
-    const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-}
-type G49Odd = FiniteField<7, 2, Extension<G49OddSpec, 2>>;
-
-struct G2401ExtSpec;
-impl ExtensionSpec<2> for G2401ExtSpec {
-    type Base = G49Odd;
-    type Storage = Components;
-    const NAME: &'static str = "GF(7^4) as t^2 - (1 + a)";
-    // `1 + a` is a non-square in GF(49): its norm is five, a non-square
-    // modulo seven. The constant is `-(1 + a)`, linear zero.
-    const RELATION: Relation = Relation::from_coordinates(&[6, 6, 0, 0]);
-}
-type G2401Ext = FiniteField<7, 4, Extension<G2401ExtSpec, 2>>;
-
-struct G343Spec;
-impl ExtensionSpec<3> for G343Spec {
-    type Base = R7;
-    type Storage = Components;
-    const NAME: &'static str = "GF(343) as x^3 - 2";
-    const RELATION: Relation = Relation::from_coordinates(&[5, 0, 0]);
-}
-type G343 = FiniteField<7, 3, Extension<G343Spec, 3>>;
-
 type Poly2 = FiniteField<2, 2, Polynomial<0x7>>;
 type Poly4 = FiniteField<2, 4, Polynomial<0x13>>;
 type Aes = FiniteField<2, 8, Polynomial<AES>>;
 
-struct G16ExtSpec;
-impl ExtensionSpec<2> for G16ExtSpec {
-    type Base = Poly2;
-    type Storage = Components;
-    const NAME: &'static str = "GF(16) tower over GF(4)";
-    // `t^2 + t + 2`: two has trace one over GF(2), so the relation is
-    // irreducible (constant one would split: `t = 2` is a root).
-    const RELATION: Relation = Relation::from_binary_words::<Poly2>(&[2, 1]);
+/// Declares one component-storage extension spec and its row alias. The
+/// relation is monic, constant coefficient first.
+macro_rules! spec {
+    ($spec:ident, $row:ident, $p:literal, $n:literal, $base:ty, $degree:literal,
+     $name:literal, $relation:expr) => {
+        struct $spec;
+        impl ExtensionSpec<$degree> for $spec {
+            type Base = $base;
+            type Storage = Components;
+            const NAME: &'static str = $name;
+            const RELATION: Relation = $relation;
+        }
+        type $row = FiniteField<$p, $n, Extension<$spec, $degree>>;
+    };
 }
-type G16Ext = FiniteField<2, 4, Extension<G16ExtSpec, 2>>;
 
-struct G4Spec;
-impl ExtensionSpec<2> for G4Spec {
-    type Base = FiniteField<2, 1, Polynomial<3>>;
-    type Storage = Components;
-    const NAME: &'static str = "GF(4)";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
-}
-type G4 = FiniteField<2, 2, Extension<G4Spec, 2>>;
+// GF(9) as `x^2 + 2x + 2` over GF(3).
+spec!(
+    G9Spec,
+    G9,
+    3,
+    2,
+    R3,
+    2,
+    "GF(9) as x^2 + 2x + 2",
+    Relation::from_coordinates(&[2, 2])
+);
+// GF(81) as `x^4 + 2x^3 + 2` over GF(3), the flat quartic presentation.
+spec!(
+    G81QuarticSpec,
+    G81Quartic,
+    3,
+    4,
+    R3,
+    4,
+    "GF(81) as x^4 + 2x^3 + 2",
+    Relation::from_coordinates(&[2, 0, 2, 0])
+);
+// GF(9) as `a^2 + 1`, and GF(81) as `t^2 - (1 + a)` above it: the tower
+// presentation. `-(1 + a)`: constant `2 + 2a`, linear zero.
+spec!(
+    G9AltSpec,
+    G9Alt,
+    3,
+    2,
+    R3,
+    2,
+    "GF(9) as a^2 + 1",
+    Relation::from_coordinates(&[1, 0])
+);
+spec!(
+    G81ExtSpec,
+    G81Ext,
+    3,
+    4,
+    G9Alt,
+    2,
+    "GF(81) as t^2 - (1 + a)",
+    Relation::from_coordinates(&[2, 2, 0, 0])
+);
+// GF(25) as `x^2 + 4x + 2`, and GF(625) as `x^4 + 4x^2 + 4x + 2` over GF(5).
+spec!(
+    G25Spec,
+    G25,
+    5,
+    2,
+    R5,
+    2,
+    "GF(25) as x^2 + 4x + 2",
+    Relation::from_coordinates(&[2, 4])
+);
+spec!(
+    G625Spec,
+    G625,
+    5,
+    4,
+    R5,
+    4,
+    "GF(625) as x^4 + 4x^2 + 4x + 2",
+    Relation::from_coordinates(&[2, 4, 4, 0])
+);
+// GF(49) as `x^2 - 3`, and GF(7^4) as `t^2 - (1 + a)` above it: `1 + a`
+// is a non-square in GF(49), its norm five being a non-square modulo
+// seven. The constant is `-(1 + a)`, linear zero.
+spec!(
+    G49OddSpec,
+    G49Odd,
+    7,
+    2,
+    R7,
+    2,
+    "GF(49) as x^2 - 3",
+    Relation::from_coordinates(&[4, 0])
+);
+spec!(
+    G2401ExtSpec,
+    G2401Ext,
+    7,
+    4,
+    G49Odd,
+    2,
+    "GF(7^4) as t^2 - (1 + a)",
+    Relation::from_coordinates(&[6, 6, 0, 0])
+);
+// GF(343) as `x^3 - 2` over GF(7).
+spec!(
+    G343Spec,
+    G343,
+    7,
+    3,
+    R7,
+    3,
+    "GF(343) as x^3 - 2",
+    Relation::from_coordinates(&[5, 0, 0])
+);
+// GF(16) tower over GF(4) as `t^2 + t + 2`: two has trace one over GF(2),
+// so the relation is irreducible (constant one would split: `t = 2` is a
+// root).
+spec!(
+    G16ExtSpec,
+    G16Ext,
+    2,
+    4,
+    Poly2,
+    2,
+    "GF(16) tower over GF(4)",
+    Relation::from_binary_words::<Poly2>(&[2, 1])
+);
+// GF(4) over the binary degree-one row.
+spec!(G4Spec, G4, 2, 2, FiniteField<2, 1, Polynomial<3>>, 2, "GF(4)",
+    Relation::from_coordinates(&[1, 1]));
 
 // ---------------------------------------------------------------------------
 // Enumeration helpers
@@ -446,24 +472,19 @@ fn image_sequences_reject_or_rebuild_across_both_constructors() {
 #[test]
 fn isomorphisms_are_total_and_invertible_on_small_fields() {
     let iso = Isomorphism::<G9Alt, G9Alt>::new();
+    let rebuilt = Isomorphism::<G9Alt, G9Alt>::from_images(iso.to_images()).unwrap();
+    let composed = iso.then(&Isomorphism::<G9Alt, G9Alt>::new());
+    assert_eq!(iso.inverse().inverse().to_images(), iso.to_images());
+    // Round trips, the rebuilt agreement, and composition equal to
+    // sequential application, over every element.
     for s in elements::<G9Alt>(9) {
         assert_eq!(iso.unapply(iso.apply(s)), s);
-    }
-    for t in elements::<G9Alt>(9) {
-        assert_eq!(iso.apply(iso.unapply(t)), t);
-    }
-    assert_eq!(iso.inverse().inverse().to_images(), iso.to_images());
-    // The rebuilt isomorphism from the forward images agrees on every
-    // element.
-    let rebuilt_iso = Isomorphism::<G9Alt, G9Alt>::from_images(iso.to_images()).unwrap();
-    for s in elements::<G9Alt>(9) {
-        assert_eq!(iso.apply(s), rebuilt_iso.apply(s));
-    }
-    // Composition equals sequential application.
-    let forth = Isomorphism::<G9Alt, G9Alt>::new();
-    let composed = iso.then(&forth);
-    for s in elements::<G9Alt>(9) {
-        assert_eq!(composed.apply(s), forth.apply(iso.apply(s)));
+        assert_eq!(iso.apply(iso.unapply(s)), s);
+        assert_eq!(iso.apply(s), rebuilt.apply(s));
+        assert_eq!(
+            composed.apply(s),
+            Isomorphism::<G9Alt, G9Alt>::new().apply(iso.apply(s))
+        );
     }
     // Unequal level counts across the flat and tower GF(81) rows: the
     // inverse image set rebuilds, and composition agrees sequentially.
@@ -553,16 +574,14 @@ fn trace_and_norm_match_independent_conjugates() {
             sum += power;
             product *= power;
         }
-        let expected_sum = elements::<G9Alt>(9)
-            .into_iter()
-            .find(|&s| e.embed(s) == sum)
-            .expect("a trace lies in the embedding image");
-        let expected_product = elements::<G9Alt>(9)
-            .into_iter()
-            .find(|&s| e.embed(s) == product)
-            .expect("a norm lies in the embedding image");
-        assert_eq!(e.trace(t), expected_sum);
-        assert_eq!(e.norm(t), expected_product);
+        let preimage = |image: Elem<G81Ext>| {
+            elements::<G9Alt>(9)
+                .into_iter()
+                .find(|&s| e.embed(s) == image)
+                .expect("a trace or norm lies in the embedding image")
+        };
+        assert_eq!(e.trace(t), preimage(sum));
+        assert_eq!(e.norm(t), preimage(product));
     }
     // QuadMersenne31 conjugate/norm over Mersenne31 equal the inherent
     // `const` methods, as does the conjugate against the relative
@@ -584,12 +603,10 @@ fn trace_and_norm_match_independent_conjugates() {
 fn gf9_conjugate_images_reach_gf81() {
     // Both roots of `a^2 + 1` over GF(3) embed GF(9) into the tower GF(81);
     // each choice validates, and the two maps differ.
-    let mut maps = Vec::new();
-    for a_image in elements::<G81Ext>(81) {
-        if let Ok(e) = Embedding::<G9Alt, G81Ext>::from_images(&[a_image]) {
-            maps.push(e);
-        }
-    }
+    let maps: std::vec::Vec<_> = elements::<G81Ext>(81)
+        .into_iter()
+        .filter_map(|a_image| Embedding::<G9Alt, G81Ext>::from_images(&[a_image]).ok())
+        .collect();
     assert_eq!(maps.len(), 2, "two conjugate images of GF(9)");
     let (first, second) = (maps[0], maps[1]);
     let a = Elem::<G9Alt>::from_raw([0, 1]);
@@ -608,8 +625,7 @@ fn non_identity_equal_degree_maps_return_preimages() {
     let conj =
         Isomorphism::<G9Alt, G9Alt>::from_images(&[Elem::<G9Alt>::from_raw([0, 2])]).unwrap();
     let a = Elem::<G9Alt>::from_raw([1, 1]);
-    let image = conj.apply(a);
-    assert_ne!(image, a);
+    assert_ne!(conj.apply(a), a);
     let inclusion = Embedding::<G9Alt, G81Ext>::new();
     let mixed = conj.then_embedding(&inclusion);
     for s in elements::<G9Alt>(9) {
@@ -629,8 +645,10 @@ fn prime_rows_embed_with_no_images() {
     let back = Isomorphism::<Bin1, Res2>::new();
     assert!(there.to_images().is_empty() && back.to_images().is_empty());
     for r in 0..2u64 {
-        let x = Elem::<Res2>::from_residue(r).unwrap();
-        let y = Elem::<Bin1>::from_residue(r).unwrap();
+        let (x, y) = (
+            Elem::<Res2>::from_residue(r).unwrap(),
+            Elem::<Bin1>::from_residue(r).unwrap(),
+        );
         assert_eq!(there.apply(x), y);
         assert_eq!(there.unapply(y), x);
         assert_eq!(back.apply(y), x);

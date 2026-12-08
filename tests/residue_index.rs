@@ -18,6 +18,19 @@ use fgf::extension::{
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
 use fgf::{Elem, Field, FieldElem, FiniteField, RangeError};
 
+/// Declares a `Components`-stored extension row over an explicit base.
+macro_rules! component_spec {
+    ($name:ident, $deg:literal, $base:ty, $text:literal, $coords:expr $(,)?) => {
+        struct $name;
+        impl ExtensionSpec<$deg> for $name {
+            type Base = $base;
+            type Storage = Components;
+            const NAME: &'static str = $text;
+            const RELATION: Relation = Relation::from_coordinates($coords);
+        }
+    };
+}
+
 /// Every index round-trips, and the order and `u128::MAX` are rejected.
 fn index_round_trip<F: Field>() {
     for index in 0..F::ORDER {
@@ -72,29 +85,25 @@ fn residue_rejects_aliases<F: Field>(values: &[u64]) {
 
 #[test]
 fn residue_rows_round_trip_indices_and_residues() {
-    index_round_trip::<FiniteField<2, 1, Residue>>();
-    index_round_trip::<FiniteField<3, 1, Residue>>();
-    index_round_trip::<FiniteField<5, 1, Residue>>();
-    index_round_trip::<FiniteField<7, 1, Residue>>();
-    residue_round_trip::<FiniteField<2, 1, Residue>>(2);
-    residue_round_trip::<FiniteField<3, 1, Residue>>(3);
-    residue_round_trip::<FiniteField<5, 1, Residue>>(5);
-    residue_round_trip::<FiniteField<7, 1, Residue>>(7);
-    residue_matches_repeated_addition::<FiniteField<2, 1, Residue>>(2);
-    residue_matches_repeated_addition::<FiniteField<3, 1, Residue>>(3);
-    residue_matches_repeated_addition::<FiniteField<5, 1, Residue>>(5);
-    residue_matches_repeated_addition::<FiniteField<7, 1, Residue>>(7);
+    macro_rules! small {
+        ($($p:literal),* $(,)?) => {$(
+            index_round_trip::<FiniteField<$p, 1, Residue>>();
+            residue_round_trip::<FiniteField<$p, 1, Residue>>($p);
+            residue_matches_repeated_addition::<FiniteField<$p, 1, Residue>>($p);
+        )*};
+    }
+    small!(2, 3, 5, 7);
     // On every degree-one row the index is the ordinary residue.
     for residue in 0..7u64 {
         assert_eq!(
-            Elem::<FiniteField<7, 1, Residue>>::from_index(residue as u128).unwrap(),
-            Elem::<FiniteField<7, 1, Residue>>::from_residue(residue).unwrap()
+            Elem::<FiniteField<7, 1, Residue>>::from_index(u128::from(residue)).unwrap(),
+            Elem::<FiniteField<7, 1, Residue>>::from_residue(residue).unwrap(),
         );
     }
     for residue in 0..2u64 {
         assert_eq!(
-            Elem::<FiniteField<2, 1, Polynomial<3>>>::from_index(residue as u128).unwrap(),
-            Elem::<FiniteField<2, 1, Polynomial<3>>>::from_residue(residue).unwrap()
+            Elem::<FiniteField<2, 1, Polynomial<3>>>::from_index(u128::from(residue)).unwrap(),
+            Elem::<FiniteField<2, 1, Polynomial<3>>>::from_residue(residue).unwrap(),
         );
     }
 }
@@ -118,66 +127,38 @@ fn binary_flat_rows_round_trip_every_index() {
 
 #[test]
 fn extension_rows_round_trip_every_index() {
-    struct Gf4Spec;
-    impl ExtensionSpec<2> for Gf4Spec {
-        type Base = FiniteField<2, 1, Polynomial<3>>;
-        type Storage = Components;
-        const NAME: &'static str = "GF(4)";
-        const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
+    component_spec!(Gf4Spec, 2, FiniteField<2, 1, Polynomial<3>>, "GF(4)", &[1, 1]);
+    component_spec!(Gf9Spec, 2, FiniteField<3, 1, Residue>, "GF(9)", &[1, 0]);
+    component_spec!(Gf25Spec, 2, FiniteField<5, 1, Residue>, "GF(25) as x^2 + 4x + 2", &[2, 4]);
+    component_spec!(Gf49Spec, 2, FiniteField<7, 1, Residue>, "GF(49) as x^2 - 3", &[4, 0]);
+    component_spec!(
+        Gf81QuarticSpec, 4, FiniteField<3, 1, Residue>,
+        "GF(81) as x^4 + 2x^2 + 2", &[2, 0, 2, 0],
+    );
+
+    macro_rules! rows {
+        ($($p:literal, $deg:literal, $spec:ident),* $(,)?) => {$(
+            index_round_trip::<FiniteField<$p, $deg, Extension<$spec, $deg>>>();
+            residue_round_trip::<FiniteField<$p, $deg, Extension<$spec, $deg>>>($p);
+        )*};
     }
-    struct Gf9Spec;
-    impl ExtensionSpec<2> for Gf9Spec {
-        type Base = FiniteField<3, 1, Residue>;
-        type Storage = Components;
-        const NAME: &'static str = "GF(9)";
-        const RELATION: Relation = Relation::from_coordinates(&[1, 0]);
-    }
-    struct Gf25Spec;
-    impl ExtensionSpec<2> for Gf25Spec {
-        type Base = FiniteField<5, 1, Residue>;
-        type Storage = Components;
-        const NAME: &'static str = "GF(25) as x^2 + 4x + 2";
-        const RELATION: Relation = Relation::from_coordinates(&[2, 4]);
-    }
-    struct Gf49Spec;
-    impl ExtensionSpec<2> for Gf49Spec {
-        type Base = FiniteField<7, 1, Residue>;
-        type Storage = Components;
-        const NAME: &'static str = "GF(49) as x^2 - 3";
-        const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-    }
-    struct Gf81QuarticSpec;
-    impl ExtensionSpec<4> for Gf81QuarticSpec {
-        type Base = FiniteField<3, 1, Residue>;
-        type Storage = Components;
-        const NAME: &'static str = "GF(81) as x^4 + 2x^2 + 2";
-        const RELATION: Relation = Relation::from_coordinates(&[2, 0, 2, 0]);
-    }
-    index_round_trip::<FiniteField<2, 2, Extension<Gf4Spec, 2>>>();
-    index_round_trip::<FiniteField<3, 2, Extension<Gf9Spec, 2>>>();
-    index_round_trip::<FiniteField<5, 2, Extension<Gf25Spec, 2>>>();
-    index_round_trip::<FiniteField<7, 2, Extension<Gf49Spec, 2>>>();
+    rows!(2, 2, Gf4Spec, 3, 2, Gf9Spec, 5, 2, Gf25Spec, 7, 2, Gf49Spec);
     index_round_trip::<FiniteField<3, 4, Extension<Gf81QuarticSpec, 4>>>();
-    residue_round_trip::<FiniteField<2, 2, Extension<Gf4Spec, 2>>>(2);
-    residue_round_trip::<FiniteField<3, 2, Extension<Gf9Spec, 2>>>(3);
-    residue_round_trip::<FiniteField<5, 2, Extension<Gf25Spec, 2>>>(5);
-    residue_round_trip::<FiniteField<7, 2, Extension<Gf49Spec, 2>>>(7);
     residue_matches_repeated_addition::<FiniteField<3, 2, Extension<Gf9Spec, 2>>>(3);
     residue_matches_repeated_addition::<FiniteField<5, 2, Extension<Gf25Spec, 2>>>(5);
+
     // Off the prime subfield the readout is `None`, counted across the
     // row: every non-constant index reads back `None`.
-    let off = Elem::<FiniteField<3, 2, Extension<Gf9Spec, 2>>>::from_index(4).unwrap();
-    assert_eq!(off.to_residue(), None);
-    let mut none_count = 0;
-    for index in 0..9u128 {
-        if Elem::<FiniteField<3, 2, Extension<Gf9Spec, 2>>>::from_index(index)
-            .unwrap()
-            .to_residue()
-            .is_none()
-        {
-            none_count += 1;
-        }
-    }
+    type Gf9 = FiniteField<3, 2, Extension<Gf9Spec, 2>>;
+    assert_eq!(Elem::<Gf9>::from_index(4).unwrap().to_residue(), None);
+    let none_count = (0..9u128)
+        .filter(|index| {
+            Elem::<Gf9>::from_index(*index)
+                .unwrap()
+                .to_residue()
+                .is_none()
+        })
+        .count();
     assert_eq!(none_count, 9 - 3);
 }
 
@@ -274,6 +255,7 @@ fn widest_prime_rows_agree_with_double_and_add() {
     // At degree one the index is the ordinary residue.
     assert_eq!(Elem::<Row>::from_residue(17).unwrap().to_index(), 17);
 }
+
 #[test]
 fn mersenne31_rejects_the_shifted_alias() {
     residue_rejects_aliases::<Mersenne31>(&[1 << 31, 1 << 32, u64::MAX]);
@@ -344,57 +326,53 @@ fn goldilocks_quadratic_indices_reach_the_order_edge() {
 // Index conversions at the total degree cap: GF(3^64)
 // ---------------------------------------------------------------------------
 
-struct G3e4Spec;
-impl ExtensionSpec<4> for G3e4Spec {
-    type Base = FiniteField<3, 1, Residue>;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^4) as x^4 + 2x^2 + 2";
-    const RELATION: Relation = Relation::from_coordinates(&[2, 0, 2, 0]);
+/// Coordinates naming one basis word at `pos`, zero elsewhere: the tower
+/// relations below are `t^2 - g^(2^k)` over the previous generator.
+const fn tower_coords<const N: usize>(pos: usize) -> [u64; N] {
+    let mut coords = [0u64; N];
+    coords[pos] = 1;
+    coords
 }
+
+component_spec!(
+    G3e4Spec, 4, FiniteField<3, 1, Residue>, "GF(3^4) as x^4 + 2x^2 + 2", &[2, 0, 2, 0],
+);
 type G3e4 = FiniteField<3, 4, Extension<G3e4Spec, 4>>;
 
-struct G3e8Spec;
-impl ExtensionSpec<2> for G3e8Spec {
-    type Base = G3e4;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^8) as t^2 - x";
-    const RELATION: Relation = Relation::from_coordinates(&[0, 1, 0, 0, 0, 0, 0, 0]);
-}
+component_spec!(
+    G3e8Spec,
+    2,
+    G3e4,
+    "GF(3^8) as t^2 - x",
+    &tower_coords::<8>(1)
+);
 type G3e8 = FiniteField<3, 8, Extension<G3e8Spec, 2>>;
 
-struct G3e16Spec;
-impl ExtensionSpec<2> for G3e16Spec {
-    type Base = G3e8;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^16) as t^2 - s^4";
-    const RELATION: Relation =
-        Relation::from_coordinates(&[0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-}
+component_spec!(
+    G3e16Spec,
+    2,
+    G3e8,
+    "GF(3^16) as t^2 - s^4",
+    &tower_coords::<16>(4)
+);
 type G3e16 = FiniteField<3, 16, Extension<G3e16Spec, 2>>;
 
-struct G3e32Spec;
-impl ExtensionSpec<2> for G3e32Spec {
-    type Base = G3e16;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^32) as t^2 - s^8";
-    const RELATION: Relation = Relation::from_coordinates(&[
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0,
-    ]);
-}
+component_spec!(
+    G3e32Spec,
+    2,
+    G3e16,
+    "GF(3^32) as t^2 - s^8",
+    &tower_coords::<32>(8)
+);
 type G3e32 = FiniteField<3, 32, Extension<G3e32Spec, 2>>;
 
-struct G3e64Spec;
-impl ExtensionSpec<2> for G3e64Spec {
-    type Base = G3e32;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^64) as t^2 - s^16";
-    const RELATION: Relation = Relation::from_coordinates(&[
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0,
-    ]);
-}
+component_spec!(
+    G3e64Spec,
+    2,
+    G3e32,
+    "GF(3^64) as t^2 - s^16",
+    &tower_coords::<64>(16)
+);
 type G3e64 = FiniteField<3, 64, Extension<G3e64Spec, 2>>;
 
 #[test]
@@ -636,76 +614,52 @@ fn binary_index_matches_the_coordinate_word_across_families() {
 
     // The Rijndael tower, from the AES byte field to degree 64.
     quadratic_binary_index_differential!(
-        FiniteField<2, 16, Extension<Rijndael16, 2>>,
-        FiniteField<2, 8, Polynomial<AES>>,
-        u8,
-        8
+        FiniteField<2, 16, Extension<Rijndael16, 2>>, FiniteField<2, 8, Polynomial<AES>>, u8, 8
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 32, Extension<Rijndael32, 2>>,
-        FiniteField<2, 16, Extension<Rijndael16, 2>>,
-        u16,
-        16
+        FiniteField<2, 16, Extension<Rijndael16, 2>>, u16, 16
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 64, Extension<Rijndael64, 2>>,
-        FiniteField<2, 32, Extension<Rijndael32, 2>>,
-        u32,
-        32
+        FiniteField<2, 32, Extension<Rijndael32, 2>>, u32, 32
     );
 
     // The Fan-Paar tower, from GF(2) to degree 64.
     quadratic_binary_index_differential!(
-        FiniteField<2, 2, Extension<FanPaar2, 2>>,
-        FiniteField<2, 1, Polynomial<3>>,
-        u8,
-        1
+        FiniteField<2, 2, Extension<FanPaar2, 2>>, FiniteField<2, 1, Polynomial<3>>, u8, 1
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 4, Extension<FanPaar4, 2>>,
-        FiniteField<2, 2, Extension<FanPaar2, 2>>,
-        u8,
-        2
+        FiniteField<2, 2, Extension<FanPaar2, 2>>, u8, 2
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 8, Extension<FanPaar8, 2>>,
-        FiniteField<2, 4, Extension<FanPaar4, 2>>,
-        u8,
-        4
+        FiniteField<2, 4, Extension<FanPaar4, 2>>, u8, 4
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 16, Extension<FanPaar16, 2>>,
-        FiniteField<2, 8, Extension<FanPaar8, 2>>,
-        u8,
-        8
+        FiniteField<2, 8, Extension<FanPaar8, 2>>, u8, 8
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 32, Extension<FanPaar32, 2>>,
-        FiniteField<2, 16, Extension<FanPaar16, 2>>,
-        u16,
-        16
+        FiniteField<2, 16, Extension<FanPaar16, 2>>, u16, 16
     );
     quadratic_binary_index_differential!(
         FiniteField<2, 64, Extension<FanPaar64, 2>>,
-        FiniteField<2, 32, Extension<FanPaar32, 2>>,
-        u32,
-        32
+        FiniteField<2, 32, Extension<FanPaar32, 2>>, u32, 32
     );
 
     // User-defined characteristic-two extensions: component storage at
     // relative degrees two and three, and padded packed storage.
     quadratic_binary_index_differential!(
         FiniteField<2, 16, Extension<Gf16CustomComponents, 2>>,
-        FiniteField<2, 8, Polynomial<AES>>,
-        u8,
-        8
+        FiniteField<2, 8, Polynomial<AES>>, u8, 8
     );
     cubic_binary_index_differential!(
-        FiniteField<2, 3, Extension<Gf3CubicComponents, 3>>,
-        FiniteField<2, 1, Polynomial<3>>
+        FiniteField<2, 3, Extension<Gf3CubicComponents, 3>>, FiniteField<2, 1, Polynomial<3>>
     );
     cubic_binary_index_differential!(
-        FiniteField<2, 3, Extension<Gf3CubicPacked, 3>>,
-        FiniteField<2, 1, Polynomial<3>>
+        FiniteField<2, 3, Extension<Gf3CubicPacked, 3>>, FiniteField<2, 1, Polynomial<3>>
     );
 }

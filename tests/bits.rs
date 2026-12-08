@@ -101,6 +101,43 @@ fn ranges(bits: usize) -> Vec<(usize, usize)> {
     pairs
 }
 
+/// Flip the oracle's bits `[from, to)` wherever `src` has a live one set:
+/// the XOR oracle shared by the flat, ranged, and gathered forms.
+fn xor_oracle(oracle: &mut [u8], src: &[u8], from: usize, to: usize) {
+    for i in from..to {
+        if bit(src, i) {
+            put(oracle, i, !bit(oracle, i));
+        }
+    }
+}
+
+/// Copy `len` bits from `src` at `src_from` into `oracle` at `dst_from`.
+fn copy_span(oracle: &mut [u8], dst_from: usize, src: &[u8], src_from: usize, len: usize) {
+    for j in 0..len {
+        put(oracle, dst_from + j, bit(src, src_from + j));
+    }
+}
+
+/// The `copy_range_into` call in one place, so each probe site stays short.
+fn copy_into(
+    dst: &mut [u8],
+    dst_bits: usize,
+    dst_from: usize,
+    len: usize,
+    src_bits: usize,
+    src_from: usize,
+    src: &[u8],
+) {
+    bits::copy_range_into(
+        dst,
+        dst_bits,
+        dst_from..dst_from + len,
+        src_bits,
+        src_from,
+        src,
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Frozen layout fixtures (the interop fingerprint)
 // ---------------------------------------------------------------------------
@@ -206,12 +243,7 @@ fn xor_matches_per_bit_oracle() {
             let src = live(bits_len, 0x100 + bits_len as u64, word_padded);
             let mut dst = live(bits_len, 0x200 + bits_len as u64, word_padded);
             let mut oracle = dst.clone();
-            for i in 0..bits_len {
-                if bit(&src, i) {
-                    let flipped = !bit(&oracle, i);
-                    put(&mut oracle, i, flipped);
-                }
-            }
+            xor_oracle(&mut oracle, &src, 0, bits_len);
             bits::xor_assign(&mut dst, &src);
             assert_eq!(dst, oracle, "xor over {bits_len} bits");
             assert_padding_zero(&dst, bits_len);
@@ -268,12 +300,7 @@ fn range_ops_match_per_bit_oracle() {
             // xor_range, and the split prepare/apply form of the same op
             let mut dst = base.clone();
             let mut oracle = base.clone();
-            for i in from..to {
-                if bit(&src, i) {
-                    let flipped = !bit(&oracle, i);
-                    put(&mut oracle, i, flipped);
-                }
-            }
+            xor_oracle(&mut oracle, &src, from, to);
             bits::xor_range(&mut dst, bits_len, from, to, &src);
             assert_eq!(dst, oracle, "xor_range {from}..{to} of {bits_len}");
             assert_padding_zero(&dst, bits_len);
@@ -292,39 +319,76 @@ fn range_ops_match_per_bit_oracle() {
             assert_eq!(split, dst, "repeated apply {from}..{to} of {bits_len}");
             assert_padding_zero(&split, bits_len);
 
-            // clear_range
+            // clear_range and set_range: the live bits outside `[from, to)`
+            // keep `base`, the span takes the operation's value.
             let mut dst = base.clone();
             bits::clear_range(&mut dst, bits_len, from, to);
-            for i in 0..bits_len {
-                let expected = if (from..to).contains(&i) {
-                    false
-                } else {
-                    bit(&base, i)
-                };
-                assert_eq!(bit(&dst, i), expected, "clear_range {from}..{to}/{i}");
-            }
-            assert_padding_zero(&dst, bits_len);
+            assert_range_applied(&base, &dst, bits_len, from, to, false, "clear_range");
 
-            // set_range
             let mut dst = base.clone();
             bits::set_range(&mut dst, bits_len, from, to);
-            for i in 0..bits_len {
-                let expected = if (from..to).contains(&i) {
-                    true
-                } else {
-                    bit(&base, i)
-                };
-                assert_eq!(bit(&dst, i), expected, "set_range {from}..{to}/{i}");
-            }
-            assert_padding_zero(&dst, bits_len);
+            assert_range_applied(&base, &dst, bits_len, from, to, true, "set_range");
         }
     }
+}
+
+/// Assert `dst` equals `base` with live bits `[from, to)` set to `value`,
+/// and the padding invariant still holds.
+fn assert_range_applied(
+    base: &[u8],
+    dst: &[u8],
+    bits_len: usize,
+    from: usize,
+    to: usize,
+    value: bool,
+    name: &str,
+) {
+    for i in 0..bits_len {
+        let expected = if (from..to).contains(&i) {
+            value
+        } else {
+            bit(base, i)
+        };
+        assert_eq!(bit(dst, i), expected, "{name} {from}..{to}/{i}");
+    }
+    assert_padding_zero(dst, bits_len);
 }
 
 /// Copy offsets worth probing: phase-equal pairs (the whole-byte fast
 /// path), phase-mismatched pairs, and bases at a byte edge, a word edge,
 /// and past a word edge, so the spans cross bytes and 64-bit words.
 const COPY_BASES: &[(usize, usize)] = &[(0, 0), (3, 5), (63, 61), (64, 64), (127, 129), (61, 66)];
+
+/// One copy geometry. Dirty live bits just past the copied source span must
+/// stay ignored, and the destination padding invariant must hold.
+fn copy_case(
+    base_dst: usize,
+    base_src: usize,
+    dp: usize,
+    sp: usize,
+    len: usize,
+    word_padded: bool,
+) {
+    let dst_from = base_dst + dp;
+    let src_from = base_src + sp;
+    let margin = 48;
+    let dst_bits = dst_from + len + margin;
+    let src_bits = src_from + len + margin;
+    let mut dst = live(dst_bits, 0xb00 + dst_bits as u64, word_padded);
+    let mut src = live(src_bits, 0xc00 + src_bits as u64, word_padded);
+    for i in 0..8 {
+        put(&mut src, src_from + len + i, true);
+    }
+
+    let mut oracle = dst.clone();
+    copy_span(&mut oracle, dst_from, &src, src_from, len);
+    copy_into(&mut dst, dst_bits, dst_from, len, src_bits, src_from, &src);
+    assert_eq!(
+        dst, oracle,
+        "copy_range_into {dst_from}+{len} from {src_from}"
+    );
+    assert_padding_zero(&dst, dst_bits);
+}
 
 #[test]
 fn copy_range_matches_per_bit_oracle() {
@@ -333,38 +397,7 @@ fn copy_range_matches_per_bit_oracle() {
             for sp in 0..8 {
                 for len in 0..=200 {
                     for &word_padded in &[false, true] {
-                        let dst_from = base_dst + dp;
-                        let src_from = base_src + sp;
-                        let margin = 48;
-                        let dst_bits = dst_from + len + margin;
-                        let src_bits = src_from + len + margin;
-                        let mut dst = live(dst_bits, 0xb00 + dst_bits as u64, word_padded);
-                        let mut src = live(src_bits, 0xc00 + src_bits as u64, word_padded);
-                        // Dirty live bits just past the copied source span:
-                        // they must stay ignored.
-                        for i in 0..8 {
-                            put(&mut src, src_from + len + i, true);
-                        }
-
-                        let mut oracle = dst.clone();
-                        for j in 0..len {
-                            put(&mut oracle, dst_from + j, bit(&src, src_from + j));
-                        }
-
-                        bits::copy_range_into(
-                            &mut dst,
-                            dst_bits,
-                            dst_from..dst_from + len,
-                            src_bits,
-                            src_from,
-                            &src,
-                        );
-                        assert_eq!(
-                            dst, oracle,
-                            "copy_range_into {dst_from}..{dst_from}+{len} from {src_from} \
-                             of {dst_bits}/{src_bits} bits"
-                        );
-                        assert_padding_zero(&dst, dst_bits);
+                        copy_case(base_dst, base_src, dp, sp, len, word_padded);
                     }
                 }
             }
@@ -388,21 +421,11 @@ fn copy_range_exact_end_reaches_the_last_physical_source_byte() {
         assert_eq!(src.len(), src_bits / 8, "no surplus source byte exists");
 
         let mut oracle = dst.clone();
-        for j in 0..len {
-            put(&mut oracle, dst_from + j, bit(&src, src_from + j));
-        }
-        bits::copy_range_into(
-            &mut dst,
-            dst_bits,
-            dst_from..dst_from + len,
-            src_bits,
-            src_from,
-            &src,
-        );
+        copy_span(&mut oracle, dst_from, &src, src_from, len);
+        copy_into(&mut dst, dst_bits, dst_from, len, src_bits, src_from, &src);
         assert_eq!(
             dst, oracle,
-            "copy_range_into exact end {dst_from}..{len} from {src_from} \
-             of {dst_bits}/{src_bits} bits"
+            "copy_range_into exact end {dst_from}+{len} from {src_from}"
         );
         assert_padding_zero(&dst, dst_bits);
     }
@@ -435,17 +458,8 @@ fn copy_range_leaves_dirty_padding_and_surplus_untouched() {
     }
 
     let mut oracle = dst.clone();
-    for j in 0..len {
-        put(&mut oracle, dst_from + j, bit(&src, src_from + j));
-    }
-    bits::copy_range_into(
-        &mut dst,
-        dst_bits,
-        dst_from..dst_from + len,
-        src_bits,
-        src_from,
-        &src,
-    );
+    copy_span(&mut oracle, dst_from, &src, src_from, len);
+    copy_into(&mut dst, dst_bits, dst_from, len, src_bits, src_from, &src);
     assert_eq!(
         dst, oracle,
         "dirty padding and surplus bytes survive outside the copied span"
@@ -591,12 +605,7 @@ fn xor_gather_matches_per_bit_oracle() {
             let mut oracle = dst.clone();
             for (index, src) in srcs.iter().enumerate() {
                 if selector >> index & 1 == 1 {
-                    for i in 0..bits_len {
-                        if bit(src, i) {
-                            let flipped = !bit(&oracle, i);
-                            put(&mut oracle, i, flipped);
-                        }
-                    }
+                    xor_oracle(&mut oracle, src, 0, bits_len);
                 }
             }
             bits::xor_gather(&mut dst, bits_len, selector, &refs);
@@ -794,31 +803,28 @@ fn rejects_unchanged(dst: &mut [u8], fragment: &str, op: impl FnOnce(&mut [u8]))
 fn xor_rejects_length_mismatch() {
     let mut dst = live(16, 0x1e01, false);
     rejects_unchanged(&mut dst, "bits::xor_assign:", |got| {
-        bits::xor_assign(got, &[0u8; 3]);
+        bits::xor_assign(got, &[0u8; 3])
     });
 }
 
 #[test]
-fn xor_range_rejects_length_mismatch() {
+fn xor_range_rejects_bad_geometry() {
+    let frag = "bits::xor_range:";
     let mut dst = live(16, 0x1e02, false);
-    rejects_unchanged(&mut dst, "bits::xor_range:", |got| {
-        bits::xor_range(got, 16, 0, 8, &[0u8; 3]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_range(got, 16, 0, 8, &[0u8; 3])
     });
-}
-
-#[test]
-fn xor_range_rejects_inverted_range() {
     let mut dst = live(16, 0x1e03, false);
-    rejects_unchanged(&mut dst, "bits::xor_range:", |got| {
-        bits::xor_range(got, 16, 9, 5, &[0u8; 2]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_range(got, 16, 9, 5, &[0u8; 2])
     });
-}
-
-#[test]
-fn xor_range_rejects_range_past_live_bits() {
     let mut dst = live(8, 0x1e04, false);
-    rejects_unchanged(&mut dst, "bits::xor_range:", |got| {
-        bits::xor_range(got, 8, 5, 13, &[0u8; 1]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_range(got, 8, 5, 13, &[0u8; 1])
+    });
+    let mut dst = live(8, 0x1e06, false);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_range(got, 13, 5, 13, &[0u8; 1])
     });
 }
 
@@ -844,26 +850,15 @@ fn xor_range_with_rejects_short_buffers() {
 }
 
 #[test]
-fn xor_range_rejects_short_buffer() {
-    let mut dst = live(8, 0x1e06, false);
-    rejects_unchanged(&mut dst, "bits::xor_range:", |got| {
-        bits::xor_range(got, 13, 5, 13, &[0u8; 1]);
-    });
-}
-
-#[test]
-fn and_into_rejects_dst_mismatch() {
+fn and_into_rejects_bad_geometry() {
+    let frag = "bits::and_into:";
     let mut dst = live(16, 0x1e07, false);
-    rejects_unchanged(&mut dst, "bits::and_into:", |got| {
-        bits::and_into(got, &[0u8; 3], &[0u8; 2]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::and_into(got, &[0u8; 3], &[0u8; 2])
     });
-}
-
-#[test]
-fn and_into_rejects_input_mismatch() {
     let mut dst = live(24, 0x1e08, false);
-    rejects_unchanged(&mut dst, "bits::and_into:", |got| {
-        bits::and_into(got, &[0u8; 3], &[0u8; 2]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::and_into(got, &[0u8; 3], &[0u8; 2])
     });
 }
 
@@ -871,7 +866,7 @@ fn and_into_rejects_input_mismatch() {
 fn and_assign_rejects_length_mismatch() {
     let mut dst = live(16, 0x1e09, false);
     rejects_unchanged(&mut dst, "bits::and_assign:", |got| {
-        bits::and_assign(got, &[0u8; 4]);
+        bits::and_assign(got, &[0u8; 4])
     });
 }
 
@@ -879,107 +874,62 @@ fn and_assign_rejects_length_mismatch() {
 fn andnot_assign_rejects_length_mismatch() {
     let mut dst = live(16, 0x1e0a, false);
     rejects_unchanged(&mut dst, "bits::andnot_assign:", |got| {
-        bits::andnot_assign(got, &[0u8; 1]);
+        bits::andnot_assign(got, &[0u8; 1])
     });
 }
 
 #[test]
-fn clear_range_rejects_inverted_range() {
+fn clear_range_rejects_bad_geometry() {
+    let frag = "bits::clear_range:";
     let mut dst = live(8, 0x1e0b, false);
-    rejects_unchanged(&mut dst, "bits::clear_range:", |got| {
-        bits::clear_range(got, 8, 7, 2);
-    });
-}
-
-#[test]
-fn clear_range_rejects_range_past_live_bits() {
+    rejects_unchanged(&mut dst, frag, |got| bits::clear_range(got, 8, 7, 2));
     let mut dst = live(8, 0x1e0c, false);
-    rejects_unchanged(&mut dst, "bits::clear_range:", |got| {
-        bits::clear_range(got, 8, 0, 9);
-    });
-}
-
-#[test]
-fn clear_range_rejects_short_buffer() {
+    rejects_unchanged(&mut dst, frag, |got| bits::clear_range(got, 8, 0, 9));
     let mut dst = live(8, 0x1e0d, false);
-    rejects_unchanged(&mut dst, "bits::clear_range:", |got| {
-        bits::clear_range(got, 9, 0, 9);
-    });
+    rejects_unchanged(&mut dst, frag, |got| bits::clear_range(got, 9, 0, 9));
 }
 
 #[test]
-fn set_range_rejects_inverted_range() {
+fn set_range_rejects_bad_geometry() {
+    let frag = "bits::set_range:";
     let mut dst = live(8, 0x1e0e, false);
-    rejects_unchanged(&mut dst, "bits::set_range:", |got| {
-        bits::set_range(got, 8, 4, 2);
-    });
-}
-
-#[test]
-fn set_range_rejects_range_past_live_bits() {
+    rejects_unchanged(&mut dst, frag, |got| bits::set_range(got, 8, 4, 2));
     let mut dst = live(11, 0x1e0f, false);
-    rejects_unchanged(&mut dst, "bits::set_range:", |got| {
-        bits::set_range(got, 11, 0, 12);
-    });
-}
-
-#[test]
-fn set_range_rejects_short_buffer() {
+    rejects_unchanged(&mut dst, frag, |got| bits::set_range(got, 11, 0, 12));
     // Two bytes hold 16 live bits, one short of the 17 the call claims.
     let mut dst = live(16, 0x1e10, false);
-    rejects_unchanged(&mut dst, "bits::set_range:", |got| {
-        bits::set_range(got, 17, 0, 17);
-    });
+    rejects_unchanged(&mut dst, frag, |got| bits::set_range(got, 17, 0, 17));
 }
 
 #[test]
-fn copy_range_rejects_short_dst() {
+fn copy_range_rejects_bad_geometry() {
+    let frag = "bits::copy_range_into:";
     let mut dst = live(8, 0x1e11, false);
-    rejects_unchanged(&mut dst, "bits::copy_range_into:", |got| {
-        bits::copy_range_into(got, 16, 0..8, 16, 0, &[0u8; 2]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::copy_range_into(got, 16, 0..8, 16, 0, &[0u8; 2])
     });
-}
-
-#[test]
-fn copy_range_rejects_short_src() {
     let mut dst = live(16, 0x1e12, false);
-    rejects_unchanged(&mut dst, "bits::copy_range_into:", |got| {
-        bits::copy_range_into(got, 16, 0..8, 16, 0, &[0u8; 1]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::copy_range_into(got, 16, 0..8, 16, 0, &[0u8; 1])
     });
-}
-
-#[test]
-fn copy_range_rejects_inverted_range() {
     // Bound at runtime so the literal `9..5` does not read as a
     // (clippy-denied) reversed range expression.
     let (start, end) = (9usize, 5usize);
     let mut dst = live(16, 0x1e13, false);
-    rejects_unchanged(&mut dst, "bits::copy_range_into:", |got| {
-        bits::copy_range_into(got, 16, start..end, 16, 0, &[0u8; 2]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::copy_range_into(got, 16, start..end, 16, 0, &[0u8; 2])
     });
-}
-
-#[test]
-fn copy_range_rejects_range_past_live_bits() {
     let mut dst = live(8, 0x1e14, false);
-    rejects_unchanged(&mut dst, "bits::copy_range_into:", |got| {
-        bits::copy_range_into(got, 8, 0..9, 16, 0, &[0u8; 2]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::copy_range_into(got, 8, 0..9, 16, 0, &[0u8; 2])
     });
-}
-
-#[test]
-fn copy_range_rejects_span_past_source_bits() {
     let mut dst = live(8, 0x1e15, false);
-    rejects_unchanged(&mut dst, "bits::copy_range_into:", |got| {
-        bits::copy_range_into(got, 8, 0..8, 8, 1, &[0u8; 1]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::copy_range_into(got, 8, 0..8, 8, 1, &[0u8; 1])
     });
-}
-
-#[test]
-fn copy_range_rejects_span_overflow() {
     let mut dst = live(8, 0x1e16, false);
-    rejects_unchanged(&mut dst, "bits::copy_range_into:", |got| {
-        bits::copy_range_into(got, 8, 0..8, 8, usize::MAX, &[0u8; 1]);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::copy_range_into(got, 8, 0..8, 8, usize::MAX, &[0u8; 1])
     });
 }
 
@@ -1008,65 +958,34 @@ fn dot_product_rejects_short_buffer() {
 }
 
 #[test]
-fn xor_gather_rejects_source_length_mismatch() {
+fn xor_gather_rejects_bad_geometry() {
+    let frag = "bits::xor_gather:";
     let srcs: [&[u8]; 2] = [&[0u8; 3], &[0u8; 2]];
     let mut dst = live(24, 0x1e17, false);
-    rejects_unchanged(&mut dst, "bits::xor_gather:", |got| {
-        bits::xor_gather(got, 24, 0b11, &srcs);
-    });
-}
-
-#[test]
-fn xor_gather_rejects_selector_past_sources() {
+    rejects_unchanged(&mut dst, frag, |got| bits::xor_gather(got, 24, 0b11, &srcs));
     let srcs: [&[u8]; 3] = [&[0u8; 1], &[0u8; 1], &[0u8; 1]];
     let mut dst = live(8, 0x1e18, false);
-    rejects_unchanged(&mut dst, "bits::xor_gather:", |got| {
-        bits::xor_gather(got, 8, 0b1000, &srcs);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_gather(got, 8, 0b1000, &srcs)
     });
-}
-
-#[test]
-fn xor_gather_rejects_short_dst() {
-    let srcs: [&[u8]; 1] = [&[0u8; 2]];
     // Two bytes hold 16 live bits, one short of the 17 the call claims.
+    let srcs: [&[u8]; 1] = [&[0u8; 2]];
     let mut dst = live(16, 0x1e19, false);
-    rejects_unchanged(&mut dst, "bits::xor_gather:", |got| {
-        bits::xor_gather(got, 17, 1, &srcs);
-    });
-}
-
-/// Asserts `body` panics with the operation's message fragment and leaves
-/// the nonzero sentinel bytes untouched, proving the rejection preceded
-/// every write.
-fn rejects_without_writing(sentinel: &[u8], fragment: &str, body: impl FnOnce(&mut [u8])) {
-    let mut got = sentinel.to_vec();
-    let outcome = catch_unwind(AssertUnwindSafe(|| body(&mut got)));
-    let err = outcome.expect_err("a short operand must panic");
-    let message = err
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| err.downcast_ref::<&str>().copied())
-        .unwrap_or_default();
-    assert!(
-        message.contains(fragment),
-        "panic message {message:?} lacks the {fragment:?} fragment"
-    );
-    assert_eq!(
-        got, sentinel,
-        "a rejected call must not write any destination byte"
-    );
+    rejects_unchanged(&mut dst, frag, |got| bits::xor_gather(got, 17, 1, &srcs));
 }
 
 #[test]
 fn pack_rejects_short_dst_without_writing() {
-    rejects_without_writing(&[0xA5u8; 1], "bits::pack_bytes_into:", |dst| {
-        bits::pack_bytes_into(dst, &[0u8; 9]);
-    });
+    let frag = "bits::pack_bytes_into:";
+    let mut dst = vec![0xA5u8; 1];
+    rejects_unchanged(&mut dst, frag, |got| bits::pack_bytes_into(got, &[0u8; 9]));
 }
 
 #[test]
 fn unpack_rejects_short_src_without_writing() {
-    rejects_without_writing(&[0xA5u8; 9], "bits::unpack_bytes_into:", |dst| {
-        bits::unpack_bytes_into(dst, &[0u8; 1]);
+    let frag = "bits::unpack_bytes_into:";
+    let mut dst = vec![0xA5u8; 9];
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::unpack_bytes_into(got, &[0u8; 1])
     });
 }

@@ -431,21 +431,28 @@ fn buffer_round_trip_is_canonical() {
 /// threshold, with characteristic two keeping its eight-byte lane.
 #[test]
 fn lane_widths_follow_the_characteristic_rule() {
-    fn widths<const P: u64>() -> (usize, u32) {
-        (
-            <Res<P> as FieldBuffer>::BYTES,
-            <Res<P> as FieldBuffer>::STORAGE_BITS,
-        )
+    macro_rules! widths {
+        ($($p:literal => ($bytes:literal, $bits:literal)),* $(,)?) => {$(
+            assert_eq!(
+                (
+                    <Res<$p> as FieldBuffer>::BYTES,
+                    <Res<$p> as FieldBuffer>::STORAGE_BITS,
+                ),
+                ($bytes, $bits),
+            );
+        )*};
     }
-    assert_eq!(widths::<2>(), (8, 64));
-    assert_eq!(widths::<3>(), (1, 8));
-    assert_eq!(widths::<251>(), (1, 8));
-    assert_eq!(widths::<257>(), (2, 16));
-    assert_eq!(widths::<65521>(), (2, 16));
-    assert_eq!(widths::<65537>(), (4, 32));
-    assert_eq!(widths::<4294967291>(), (4, 32));
-    assert_eq!(widths::<4294967311>(), (8, 64));
-    assert_eq!(widths::<18446744073709551557>(), (8, 64));
+    widths!(
+        2 => (8, 64),
+        3 => (1, 8),
+        251 => (1, 8),
+        257 => (2, 16),
+        65_521 => (2, 16),
+        65_537 => (4, 32),
+        4_294_967_291 => (4, 32),
+        4_294_967_311 => (8, 64),
+        18_446_744_073_709_551_557 => (8, 64),
+    );
 }
 
 /// Frozen lane fixtures: `encode` writes the canonical residue into the
@@ -457,43 +464,28 @@ fn encode_emits_the_frozen_lanes() {
         <Res<P> as FieldBuffer>::encode(&mut bytes, el::<P>(value));
         bytes
     }
-
-    assert_eq!(lane::<2>(0), [0u8; 8]);
-    assert_eq!(lane::<2>(1), [1, 0, 0, 0, 0, 0, 0, 0]);
-
-    assert_eq!(lane::<3>(0), [0]);
-    assert_eq!(lane::<3>(1), [1]);
-    assert_eq!(lane::<3>(2), [2]);
-
-    assert_eq!(lane::<251>(0), [0]);
-    assert_eq!(lane::<251>(1), [1]);
-    assert_eq!(lane::<251>(250), [0xFA]);
-
-    assert_eq!(lane::<257>(0), [0, 0]);
-    assert_eq!(lane::<257>(1), [1, 0]);
-    assert_eq!(lane::<257>(256), [0, 1]);
-
-    assert_eq!(lane::<65521>(0), [0, 0]);
-    assert_eq!(lane::<65521>(1), [1, 0]);
-    assert_eq!(lane::<65521>(65520), [0xF0, 0xFF]);
-
-    assert_eq!(lane::<65537>(0), [0, 0, 0, 0]);
-    assert_eq!(lane::<65537>(1), [1, 0, 0, 0]);
-    assert_eq!(lane::<65537>(65536), [0, 0, 1, 0]);
-
-    assert_eq!(lane::<4294967291>(0), [0, 0, 0, 0]);
-    assert_eq!(lane::<4294967291>(1), [1, 0, 0, 0]);
-    assert_eq!(lane::<4294967291>(4294967290), [0xFA, 0xFF, 0xFF, 0xFF]);
-
-    assert_eq!(lane::<4294967311>(0), [0u8; 8]);
-    assert_eq!(lane::<4294967311>(1), [1, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(lane::<4294967311>(4294967310), [0x0E, 0, 0, 0, 1, 0, 0, 0]);
-
-    assert_eq!(lane::<18446744073709551557>(0), [0u8; 8]);
-    assert_eq!(lane::<18446744073709551557>(1), [1, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(
-        lane::<18446744073709551557>(18446744073709551556),
-        [0xC4, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+    macro_rules! lanes {
+        (Res<$p:literal>, $($v:expr => $b:expr),* $(,)?) => {$(
+            assert_eq!(lane::<$p>($v), $b);
+        )*};
+    }
+    lanes!(Res<2>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0]);
+    lanes!(Res<3>, 0 => [0], 1 => [1], 2 => [2]);
+    lanes!(Res<251>, 0 => [0], 1 => [1], 250 => [0xFA]);
+    lanes!(Res<257>, 0 => [0, 0], 1 => [1, 0], 256 => [0, 1]);
+    lanes!(Res<65_521>, 0 => [0, 0], 1 => [1, 0], 65_520 => [0xF0, 0xFF]);
+    lanes!(Res<65_537>, 0 => [0, 0, 0, 0], 1 => [1, 0, 0, 0], 65_536 => [0, 0, 1, 0]);
+    lanes!(
+        Res<4_294_967_291>, 0 => [0, 0, 0, 0], 1 => [1, 0, 0, 0],
+        4_294_967_290 => [0xFA, 0xFF, 0xFF, 0xFF],
+    );
+    lanes!(
+        Res<4_294_967_311>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0],
+        4_294_967_310 => [0x0E, 0, 0, 0, 1, 0, 0, 0],
+    );
+    lanes!(
+        Res<18_446_744_073_709_551_557>, 0 => [0u8; 8], 1 => [1, 0, 0, 0, 0, 0, 0, 0],
+        18_446_744_073_709_551_556 => [0xC4, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
     );
 }
 
@@ -506,24 +498,16 @@ fn all_ones_lane_decodes_to_its_reduced_word() {
         let width = <Res<P> as FieldBuffer>::BYTES;
         <Res<P> as FieldBuffer>::decode(&bytes[..width]).to_raw()
     }
-    assert_eq!(u128::from(ones::<2>()), ((1u128 << 64) - 1) % 2);
-    assert_eq!(u128::from(ones::<3>()), ((1u128 << 8) - 1) % 3);
-    assert_eq!(u128::from(ones::<251>()), ((1u128 << 8) - 1) % 251);
-    assert_eq!(u128::from(ones::<257>()), ((1u128 << 16) - 1) % 257);
-    assert_eq!(u128::from(ones::<65521>()), ((1u128 << 16) - 1) % 65521);
-    assert_eq!(u128::from(ones::<65537>()), ((1u128 << 32) - 1) % 65537);
-    assert_eq!(
-        u128::from(ones::<4294967291>()),
-        ((1u128 << 32) - 1) % 4294967291
-    );
-    assert_eq!(
-        u128::from(ones::<4294967311>()),
-        ((1u128 << 64) - 1) % 4294967311
-    );
-    assert_eq!(
-        u128::from(ones::<18446744073709551557>()),
-        ((1u128 << 64) - 1) % 18446744073709551557
-    );
+    macro_rules! ones_reduced {
+        ($($p:literal),* $(,)?) => {$(
+            assert_eq!(
+                u128::from(ones::<$p>()),
+                ((1u128 << (8 * <Res<$p> as FieldBuffer>::BYTES)) - 1) % $p,
+            );
+        )*};
+    }
+    ones_reduced!(2, 3, 251, 257, 65_521, 65_537, 4_294_967_291, 4_294_967_311);
+    ones_reduced!(18_446_744_073_709_551_557);
 }
 
 /// Every residue of the one- and two-byte lanes round-trips through the
@@ -576,9 +560,7 @@ fn extension_components_over_a_one_byte_base_pack_tightly() {
     type SevenSquare = FiniteField<7, 2, Extension<SevenSquareSpec, 2>>;
 
     assert_eq!(<SevenSquare as FieldBuffer>::BYTES, 2);
-    let a = el::<7>(3);
-    let b = el::<7>(5);
-    let element = <SevenSquare as ExtensionField<2>>::from_components([a, b]);
+    let element = <SevenSquare as ExtensionField<2>>::from_components([el::<7>(3), el::<7>(5)]);
     let mut lane = [0u8; 2];
     <SevenSquare as FieldBuffer>::encode(&mut lane, element);
     assert_eq!(lane, [3, 5]);

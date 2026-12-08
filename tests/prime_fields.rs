@@ -77,7 +77,7 @@ fn factored_composite(n: u64, factors: &[u64]) -> bool {
 }
 
 #[test]
-fn is_prime_matches_trial_division_below_ten_thousand() {
+fn is_prime_matches_trial_division() {
     for n in 0..10_000u64 {
         assert_eq!(
             is_prime(black_box(n)),
@@ -85,10 +85,6 @@ fn is_prime_matches_trial_division_below_ten_thousand() {
             "is_prime({n})"
         );
     }
-}
-
-#[test]
-fn is_prime_matches_trial_division_above_two_to_the_32() {
     // Odd and even candidates past 2^32: every witness reduces without
     // vanishing and products need the full 128-bit intermediate.
     let start = 1u64 << 32;
@@ -221,16 +217,17 @@ fn mul(a: (u64, u64), b: (u64, u64)) -> (u64, u64) {
 }
 
 fn canonical_bytes(elems: &[(u64, u64)]) -> Vec<u8> {
-    let raw: Vec<(u32, u32)> = elems
-        .iter()
-        .map(|&(re, im)| {
-            (
-                u32::try_from(re).expect("canonical limb"),
-                u32::try_from(im).expect("canonical limb"),
-            )
-        })
-        .collect();
-    to_bytes(&raw)
+    to_bytes(
+        &elems
+            .iter()
+            .map(|&(re, im)| {
+                (
+                    u32::try_from(re).expect("canonical limb"),
+                    u32::try_from(im).expect("canonical limb"),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn elem(value: (u64, u64)) -> Elem<QuadMersenne31> {
@@ -241,8 +238,7 @@ fn elem(value: (u64, u64)) -> Elem<QuadMersenne31> {
 }
 
 fn map(a: &[(u32, u32)], f: impl Fn((u64, u64)) -> (u64, u64)) -> Vec<u8> {
-    let out: Vec<(u64, u64)> = a.iter().map(|&x| f(reduce(x))).collect();
-    canonical_bytes(&out)
+    canonical_bytes(&a.iter().map(|&x| f(reduce(x))).collect::<Vec<_>>())
 }
 
 fn zip(
@@ -250,12 +246,12 @@ fn zip(
     b: &[(u32, u32)],
     f: impl Fn((u64, u64), (u64, u64)) -> (u64, u64),
 ) -> Vec<u8> {
-    let out: Vec<(u64, u64)> = a
-        .iter()
-        .zip(b)
-        .map(|(&x, &y)| f(reduce(x), reduce(y)))
-        .collect();
-    canonical_bytes(&out)
+    canonical_bytes(
+        &a.iter()
+            .zip(b)
+            .map(|(&x, &y)| f(reduce(x), reduce(y)))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// Every bulk operation canonicalizes raw destination and source limbs,
@@ -302,23 +298,19 @@ fn quad_mersenne31_ops_canonicalize_raw_limbs() {
             assert_eq!(
                 got,
                 zip(&dst_raw, &src_raw, |d, s| add(d, mul(coeff, s))),
-                "mul_add len {len} coeff {coeff:?}"
+                "mul_add len {len}"
             );
 
             let mut got = vec![0xA5u8; len];
             ops::mul_into::<QuadMersenne31>(&mut got, c, &src);
-            assert_eq!(
-                got,
-                map(&src_raw, |s| mul(coeff, s)),
-                "mul_into len {len} coeff {coeff:?}"
-            );
+            assert_eq!(got, map(&src_raw, |s| mul(coeff, s)), "mul_into len {len}");
 
             let mut got = dst.clone();
             ops::mul_assign::<QuadMersenne31>(&mut got, c);
             assert_eq!(
                 got,
                 map(&dst_raw, |d| mul(coeff, d)),
-                "mul_assign len {len} coeff {coeff:?}"
+                "mul_assign len {len}"
             );
 
             let mut got = dst.clone();
@@ -326,7 +318,7 @@ fn quad_mersenne31_ops_canonicalize_raw_limbs() {
             assert_eq!(
                 got,
                 map(&dst_raw, |d| add(d, coeff)),
-                "add_assign_scalar len {len} coeff {coeff:?}"
+                "add_assign_scalar len {len}"
             );
 
             let mut got = dst.clone();
@@ -334,29 +326,12 @@ fn quad_mersenne31_ops_canonicalize_raw_limbs() {
             assert_eq!(
                 got,
                 map(&dst_raw, |d| sub(d, coeff)),
-                "sub_assign_scalar len {len} coeff {coeff:?}"
+                "sub_assign_scalar len {len}"
             );
         }
     }
 }
 
-/// The identity predicates read the canonical limbs: zero reports zero and
-/// not one, one reports one and not zero, and a general element reports
-/// neither, with `canonical` a fixed point on already-canonical storage.
-#[test]
-fn quad_mersenne31_identity_predicates_follow_the_limbs() {
-    let zero = Elem::<QuadMersenne31>::ZERO;
-    let one = Elem::<QuadMersenne31>::ONE;
-    let unit = Elem::<QuadMersenne31>::from_raw([2, 3]);
-    assert!(zero.is_zero());
-    assert!(!zero.is_one());
-    assert!(one.is_one());
-    assert!(!one.is_zero());
-    assert!(!unit.is_zero());
-    assert!(!unit.is_one());
-    assert_eq!(unit.canonical(), unit);
-    assert_eq!(zero.canonical(), zero);
-}
 #[test]
 fn quad_scalar_operations_accept_raw_aliases() {
     const MODULUS: u32 = 0x7FFF_FFFF;
@@ -399,7 +374,7 @@ fn quad_scalar_operations_accept_raw_aliases() {
             let a = Elem::<QuadMersenne31>::from_raw([a0, a1]);
             assert_eq!(
                 a.neg().to_raw(),
-                [word((wide - ar) % wide), word((wide - ai) % wide),],
+                [word((wide - ar) % wide), word((wide - ai) % wide)],
                 "neg [{a0:#x},{a1:#x}]"
             );
             let (re, im) = cmul((ar, ai), (ar, ai));
@@ -408,8 +383,11 @@ fn quad_scalar_operations_accept_raw_aliases() {
                 [word(re), word(im)],
                 "square [{a0:#x},{a1:#x}]"
             );
-            let norm = (ar * ar + ai * ai) % wide;
-            assert_eq!(a.norm().to_raw(), word(norm), "norm [{a0:#x},{a1:#x}]");
+            assert_eq!(
+                a.norm().to_raw(),
+                word((ar * ar + ai * ai) % wide),
+                "norm [{a0:#x},{a1:#x}]"
+            );
             // Inverse through the field law, not the Fermat spelling:
             // nonzero elements multiply with their inverse to one.
             if ar == 0 && ai == 0 {
@@ -435,19 +413,14 @@ fn quad_scalar_operations_accept_raw_aliases() {
 }
 
 /// `canonical` is the identity on canonical rows and re-applies the
-/// `from_raw` fold to non-canonical lanes, in `const` context too.
+/// `from_raw` fold to non-canonical lanes, in `const` context too; the
+/// identity predicates read the canonical limbs.
 #[test]
-fn prime_rows_canonical_matches_from_raw() {
+fn prime_rows_canonical_and_identity_predicates() {
     let m31_lane = u32::try_from(M31_P).expect("the Mersenne31 characteristic fits its lane");
-    let m31_raw: [u32; 6] = [0, 1, m31_lane - 1, m31_lane, m31_lane + 1, u32::MAX];
-    for raw in m31_raw {
+    for raw in [0, 1, m31_lane - 1, m31_lane, m31_lane + 1, u32::MAX] {
         let reduced = Elem::<Mersenne31>::from_raw(raw);
         assert_eq!(reduced.canonical(), reduced, "m31 canonical {raw:#x}");
-        assert_eq!(
-            Elem::<Mersenne31>::from_raw(raw).canonical(),
-            Elem::<Mersenne31>::from_raw(raw),
-            "m31 from_raw {raw:#x}"
-        );
     }
     assert_eq!(
         Elem::<Mersenne31>::from_raw(u32::MAX).to_raw(),
@@ -459,18 +432,12 @@ fn prime_rows_canonical_matches_from_raw() {
         0,
         "modulus folds to zero"
     );
-    let gld_raw: [u64; 6] = [0, 1, GLD_P - 1, GLD_P, GLD_P + 1, u64::MAX];
-    for raw in gld_raw {
+    for raw in [0, 1, GLD_P - 1, GLD_P, GLD_P + 1, u64::MAX] {
         let reduced = Elem::<Goldilocks>::from_raw(raw);
         assert_eq!(
             reduced.canonical(),
             reduced,
             "goldilocks canonical {raw:#x}"
-        );
-        assert_eq!(
-            Elem::<Goldilocks>::from_raw(raw).canonical(),
-            Elem::<Goldilocks>::from_raw(raw),
-            "goldilocks from_raw {raw:#x}"
         );
     }
     assert_eq!(
@@ -483,4 +450,16 @@ fn prime_rows_canonical_matches_from_raw() {
         Elem::<Goldilocks>::from_raw(u64::MAX).canonical().to_raw()
             == Elem::<Goldilocks>::from_raw(u64::MAX).to_raw()
     );
+
+    // Zero reports zero and not one, one reports one and not zero, and a
+    // general element reports neither, with `canonical` a fixed point on
+    // already-canonical storage.
+    let zero = Elem::<QuadMersenne31>::ZERO;
+    let one = Elem::<QuadMersenne31>::ONE;
+    let unit = Elem::<QuadMersenne31>::from_raw([2, 3]);
+    assert!(zero.is_zero() && !zero.is_one());
+    assert!(one.is_one() && !one.is_zero());
+    assert!(!unit.is_zero() && !unit.is_one());
+    assert_eq!(unit.canonical(), unit);
+    assert_eq!(zero.canonical(), zero);
 }
