@@ -1138,6 +1138,125 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
         Self::mul_add_matrix_plan(RawDispatch, rows, row_len, nrows, values, coeffs, srcs);
     }
 
+    #[cfg(feature = "alloc")]
+    fn mul_add_matrix_rows_plan(
+        _proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<FiniteField<2, 8, R>>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        let nrows = dsts.len();
+        if const { !R::DESCRIPTION.is_polynomial_root() } {
+            for (term, &src) in srcs.iter().enumerate() {
+                let start = term * nrows;
+                for (row, dst) in dsts.iter_mut().enumerate() {
+                    scalar::mul_add::<FiniteField<2, 8, R>>(dst, values[start + row], src);
+                }
+            }
+            return;
+        }
+        #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+        if row_strategy::<R>() == Gf8Strategy::Avx512 {
+            let prepared = crate::kernel::FlatMatrix {
+                coefficients: coeffs,
+                nrows,
+                sources: srcs,
+            };
+            return x86::gf8::mul_add_matrix_rows_avx512_with(
+                crate::kernel::x86_v4x_token(),
+                dsts,
+                &prepared,
+            );
+        }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if row_strategy::<R>() == Gf8Strategy::Gfni {
+            let terms = FlatResolved {
+                values,
+                nrows,
+                sources: srcs,
+            };
+            if R::AES_NATIVE {
+                return x86::gf8::mul_add_matrix_rows_gfni_with::<true, _>(
+                    crate::kernel::x86_v3_gfni_token(),
+                    dsts,
+                    &terms,
+                );
+            }
+            return x86::gf8::mul_add_matrix_rows_gfni_with::<false, _>(
+                crate::kernel::x86_v3_gfni_token(),
+                dsts,
+                &terms,
+            );
+        }
+        for (term, &src) in srcs.iter().enumerate() {
+            let start = term * nrows;
+            for (row, dst) in dsts.iter_mut().enumerate() {
+                Self::mul_add(RawDispatch, dst, &coeffs[start + row], src);
+            }
+        }
+    }
+
+    #[cfg(feature = "alloc")]
+    fn mul_into_matrix_rows_plan(
+        _proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<FiniteField<2, 8, R>>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        let nrows = dsts.len();
+        if const { !R::DESCRIPTION.is_polynomial_root() } {
+            for dst in dsts.iter_mut() {
+                dst.fill(0);
+            }
+            for (term, &src) in srcs.iter().enumerate() {
+                let start = term * nrows;
+                for (row, dst) in dsts.iter_mut().enumerate() {
+                    scalar::mul_add::<FiniteField<2, 8, R>>(dst, values[start + row], src);
+                }
+            }
+            return;
+        }
+        #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+        if row_strategy::<R>() == Gf8Strategy::Avx512 {
+            let prepared = crate::kernel::FlatMatrix {
+                coefficients: coeffs,
+                nrows,
+                sources: srcs,
+            };
+            return x86::gf8::mul_into_matrix_rows_avx512_with(
+                crate::kernel::x86_v4x_token(),
+                dsts,
+                &prepared,
+            );
+        }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if row_strategy::<R>() == Gf8Strategy::Gfni {
+            let terms = FlatResolved {
+                values,
+                nrows,
+                sources: srcs,
+            };
+            if R::AES_NATIVE {
+                return x86::gf8::mul_into_matrix_rows_gfni_with::<true, _>(
+                    crate::kernel::x86_v3_gfni_token(),
+                    dsts,
+                    &terms,
+                );
+            }
+            return x86::gf8::mul_into_matrix_rows_gfni_with::<false, _>(
+                crate::kernel::x86_v3_gfni_token(),
+                dsts,
+                &terms,
+            );
+        }
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        Self::mul_add_matrix_rows_plan(RawDispatch, dsts, values, coeffs, srcs);
+    }
+
     fn mul_add_matrix_at(
         _proof: RawDispatch,
         dst: &mut [u8],
@@ -1512,6 +1631,53 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 );
             }
             _ => scalar::mul_elementwise_assign::<Self>(dst, src),
+        }
+    }
+
+    fn horner_lanes_into(_proof: RawDispatch, dst: &mut [u8], points: &[u8], coeffs: &[u8]) {
+        if const { R::DESCRIPTION.is_polynomial_root() } {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                let use_gfni = match row_strategy::<R>() {
+                    Gf8Strategy::Gfni => true,
+                    #[cfg(feature = "simd512")]
+                    Gf8Strategy::Avx512 => true,
+                    _ => false,
+                };
+                if use_gfni {
+                    if R::AES_NATIVE {
+                        x86::gf8::horner_lanes_gfni::<true>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            aes_isomorphism::<R>(),
+                            dst,
+                            points,
+                            coeffs,
+                        );
+                    } else {
+                        x86::gf8::horner_lanes_gfni::<false>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            aes_isomorphism::<R>(),
+                            dst,
+                            points,
+                            coeffs,
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+        let count = coeffs.len();
+        if count == 0 {
+            dst.fill(0);
+            return;
+        }
+        let lead = Elem::<Self>::from_raw(coeffs[count - 1]);
+        dst.fill(0);
+        Self::add_assign_scalar(RawDispatch, dst, &Self::prepare(RawDispatch, lead));
+        for &byte in coeffs[..count - 1].iter().rev() {
+            let value = Elem::<Self>::from_raw(byte);
+            Self::mul_elementwise_assign(RawDispatch, dst, points);
+            Self::add_assign_scalar(RawDispatch, dst, &Self::prepare(RawDispatch, value));
         }
     }
 }

@@ -18,8 +18,10 @@ mod sse42;
 
 pub use avx2::{
     add_assign_avx2, add_assign_scalar_avx2, butterfly_dit_stage_avx2, canonicalize_assign_avx2,
-    is_equal_avx2, is_zero_avx2, mul_add_avx2, mul_assign_avx2, mul_elementwise_assign_avx2,
-    mul_elementwise_avx2, mul_into_avx2, sub_assign_avx2, sub_assign_scalar_avx2,
+    is_equal_avx2, is_zero_avx2, mul_add_avx2, mul_add_gather_avx2, mul_add_matrix_avx2,
+    mul_add_matrix_rows_avx2, mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2,
+    mul_into_avx2, mul_into_gather_avx2, mul_into_matrix_avx2, mul_into_matrix_rows_avx2,
+    sub_assign_avx2, sub_assign_scalar_avx2,
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{

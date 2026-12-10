@@ -664,45 +664,6 @@ pub mod gf16 {
         ]
     }
 
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    /// One base-field byte multiply of two varying bytes, by shift and reduce.
-    ///
-    /// The elementwise tails have no vector lane left and no fixed
-    /// coefficient to table, so the few remaining products reduce
-    /// carrylessly against the base reduction byte the entry receives.
-    #[inline]
-    pub(crate) const fn mul_reduce(mut a: u8, b: u8, reduction: u8) -> u8 {
-        let mut product = 0u8;
-        let mut i = 0;
-        while i < 8 {
-            if (b >> i) & 1 == 1 {
-                product ^= a;
-            }
-            let overflow = a & 0x80 != 0;
-            a <<= 1;
-            if overflow {
-                a ^= reduction;
-            }
-            i += 1;
-        }
-        product
-    }
-
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    /// The two components of one elementwise tail product under a unit
-    /// linear coefficient: `constant = a*c ^ B*(b*d)` and
-    /// `extension = a*d ^ b*c ^ b*d` for the interleaved bytes `[a, b]` and
-    /// `[c, d]`.
-    #[inline]
-    pub(crate) fn tail_product(x: [u8; 2], y: [u8; 2], b_raw: u8, reduction: u8) -> [u8; 2] {
-        let ac = mul_reduce(x[0], y[0], reduction);
-        let bd = mul_reduce(x[1], y[1], reduction);
-        let ad = mul_reduce(x[0], y[1], reduction);
-        let bc = mul_reduce(x[1], y[0], reduction);
-        let b_bd = mul_reduce(b_raw, bd, reduction);
-        [ac ^ b_bd, ad ^ bc ^ bd]
-    }
-
     /// `dst ^= coeff * src` over interleaved elements, one element at a time.
     ///
     /// The tail handler for the vector kernels.
@@ -1373,6 +1334,133 @@ pub mod gf16 {
             }
         }
 
+        #[cfg(feature = "alloc")]
+        fn mul_into_matrix_plan<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            rows: &mut [u8],
+            row_len: usize,
+            nrows: usize,
+            values: &[Elem<F>],
+            coeffs: &[Prepared],
+            srcs: &[&[u8]],
+        ) {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if rijndael16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FlatResolved::<F>::new(values, nrows, srcs);
+                        x86::gf16::mul_into_matrix_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FlatResolved::<F>::new(values, nrows, srcs);
+                        x86::gf16::mul_into_matrix_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            crate::kernel::fallback::mul_into_matrix_plan::<F>(
+                rows, row_len, nrows, values, coeffs, srcs,
+            );
+        }
+
+        #[cfg(feature = "alloc")]
+        fn mul_add_matrix_rows_plan<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dsts: &mut [&mut [u8]],
+            values: &[Elem<F>],
+            coeffs: &[Prepared],
+            srcs: &[&[u8]],
+        ) {
+            let nrows = dsts.len();
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if rijndael16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FlatResolved::<F>::new(values, nrows, srcs);
+                        x86::gf16::mul_add_matrix_rows_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FlatResolved::<F>::new(values, nrows, srcs);
+                        x86::gf16::mul_add_matrix_rows_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            let _ = values;
+            for (term, &src) in srcs.iter().enumerate() {
+                let start = term * nrows;
+                for (row, dst) in dsts.iter_mut().enumerate() {
+                    F::mul_add(RawDispatch, dst, &coeffs[start + row], src);
+                }
+            }
+        }
+
+        #[cfg(feature = "alloc")]
+        fn mul_into_matrix_rows_plan<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dsts: &mut [&mut [u8]],
+            values: &[Elem<F>],
+            coeffs: &[Prepared],
+            srcs: &[&[u8]],
+        ) {
+            let nrows = dsts.len();
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if rijndael16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FlatResolved::<F>::new(values, nrows, srcs);
+                        x86::gf16::mul_into_matrix_rows_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FlatResolved::<F>::new(values, nrows, srcs);
+                        x86::gf16::mul_into_matrix_rows_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            for dst in dsts.iter_mut() {
+                dst.fill(0);
+            }
+            Self::mul_add_matrix_rows_plan::<F>(RawDispatch, dsts, values, coeffs, srcs);
+        }
+
         // One dispatch body over every backend arm; the split keeps the
         // tier routing readable in one place.
         #[allow(clippy::too_many_lines)]
@@ -1504,9 +1592,58 @@ pub mod gf16 {
             }
         }
 
-        fallback_defaults!(
-            storage: add_assign_scalar, sub_assign_scalar, is_zero, is_equal,
-            canonicalize_assign, butterfly_dit_stage, butterfly_dit_stage_with,
+        fn horner_lanes_into<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            points: &[u8],
+            coeffs: &[u8],
+        ) {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if rijndael16::<F>() {
+                let use_gfni = match tower16_strategy() {
+                    Tower16Strategy::Gfni => true,
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => true,
+                    _ => false,
+                };
+                if use_gfni {
+                    x86::gf16::horner_lanes_gfni(
+                        crate::kernel::x86_v3_gfni_token(),
+                        dst,
+                        points,
+                        coeffs,
+                        RIJNDAEL16_B,
+                    );
+                    return;
+                }
+            }
+            let count = coeffs.len() / F::BYTES;
+            if count == 0 {
+                dst.fill(0);
+                return;
+            }
+            let lead = F::decode(&coeffs[(count - 1) * F::BYTES..]);
+            dst.fill(0);
+            Self::add_assign_scalar::<F>(RawDispatch, dst, &Self::prepare::<F>(RawDispatch, lead));
+            for index in (0..count - 1).rev() {
+                let value = F::decode(&coeffs[index * F::BYTES..(index + 1) * F::BYTES]);
+                Self::mul_elementwise_assign::<F>(RawDispatch, dst, points);
+                Self::add_assign_scalar::<F>(
+                    RawDispatch,
+                    dst,
+                    &Self::prepare::<F>(RawDispatch, value),
+                );
+            }
+        }
+
+        fallback_entries!(
+            storage: add_assign_rows, sub_assign_rows, sub_into, mul_into_scatter,
+            mul_into_gather, mul_add_scatter_with, mul_add_gather_with,
+            mul_into_gather_with, mul_into_gather_plan, mul_into_matrix,
+            mul_add_matrix_at, mul_add_matrix_at_rows, mul_add_matrix_at_plan,
+            mul_into_matrix_at, mul_into_matrix_at_plan, add_assign_scalar,
+            sub_assign_scalar, is_zero, is_equal, canonicalize_assign,
+            butterfly_dit_stage, butterfly_dit_stage_with,
         );
     }
 }

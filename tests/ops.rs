@@ -4392,3 +4392,98 @@ fn butterfly_dit_stage_rejects_geometry_without_writing() {
         },
     );
 }
+
+#[cfg(feature = "alloc")]
+fn check_matrix_rows_matches_contiguous<F: FieldBuffer>() {
+    for &(nsrcs, nrows, elems) in &[(4, 3, 17), (16, 4, 64), (32, 8, 97)] {
+        let row_len = elems * F::BYTES;
+        let srcs_owned: Vec<Vec<u8>> = (0..nsrcs)
+            .map(|s| noise(row_len, 0x9100 ^ (s as u64) ^ (nrows as u64) << 16))
+            .collect();
+        let srcs: Vec<&[u8]> = srcs_owned.iter().map(Vec::as_slice).collect();
+        let coeff_bytes = noise(nsrcs * nrows * F::BYTES, 0x9200 ^ (nsrcs as u64));
+        let coeffs: Vec<Elem<F>> = coeff_bytes.chunks_exact(F::BYTES).map(F::decode).collect();
+        let matrix = ops::CoeffMatrix::<F>::from_source_major(nsrcs, nrows, &coeffs);
+
+        let mut want_into = vec![0xA5u8; nrows * row_len];
+        ops::mul_into_matrix_with::<F>(&mut want_into, row_len, &matrix, &srcs);
+
+        let mut got_rows: Vec<Vec<u8>> = (0..nrows).map(|_| vec![0xA5u8; row_len]).collect();
+        {
+            let mut dsts: Vec<&mut [u8]> = got_rows.iter_mut().map(Vec::as_mut_slice).collect();
+            ops::mul_into_matrix_rows_with::<F>(&mut dsts, &matrix, &srcs);
+        }
+        for (r, row) in got_rows.iter().enumerate() {
+            assert!(
+                ops::is_equal::<F>(row, &want_into[r * row_len..(r + 1) * row_len]),
+                "{}: mul_into_matrix_rows_with mismatch at row {r} ({nsrcs}x{nrows}, {elems} elems)",
+                F::NAME
+            );
+        }
+
+        let mut want_add = noise(nrows * row_len, 0x9300 ^ (elems as u64));
+        let mut got_add_rows: Vec<Vec<u8>> =
+            want_add.chunks_exact(row_len).map(|c| c.to_vec()).collect();
+        ops::mul_add_matrix_with::<F>(&mut want_add, row_len, &matrix, &srcs);
+        {
+            let mut dsts: Vec<&mut [u8]> = got_add_rows.iter_mut().map(Vec::as_mut_slice).collect();
+            ops::mul_add_matrix_rows_with::<F>(&mut dsts, &matrix, &srcs);
+        }
+        for (r, row) in got_add_rows.iter().enumerate() {
+            assert!(
+                ops::is_equal::<F>(row, &want_add[r * row_len..(r + 1) * row_len]),
+                "{}: mul_add_matrix_rows_with mismatch at row {r} ({nsrcs}x{nrows}, {elems} elems)",
+                F::NAME
+            );
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn matrix_rows_with_matches_contiguous_across_families() {
+    check_matrix_rows_matches_contiguous::<FiniteField<2, 8, Polynomial<AES>>>();
+    check_matrix_rows_matches_contiguous::<FiniteField<2, 8, Polynomial<RS>>>();
+    check_matrix_rows_matches_contiguous::<FiniteField<2, 16, Extension<Rijndael16, 2>>>();
+    check_matrix_rows_matches_contiguous::<Mersenne31>();
+    check_matrix_rows_matches_contiguous::<Goldilocks>();
+}
+
+fn check_horner_lanes_matches_scalar<F: FieldBuffer>() {
+    for &npts in &[0usize, 1, 7, 16, 31, 32, 61, 64, 123, 255] {
+        for &ncoeffs in &[0usize, 1, 2, 17, 65] {
+            let pts_bytes = noise(npts * F::BYTES, 0xA100 ^ (npts as u64));
+            let coeff_bytes = noise(ncoeffs * F::BYTES, 0xA200 ^ (ncoeffs as u64));
+            let mut got = vec![0x5Au8; npts * F::BYTES];
+            ops::horner_lanes_into::<F>(&mut got, &pts_bytes, &coeff_bytes);
+
+            let coeffs: Vec<Elem<F>> = coeff_bytes.chunks_exact(F::BYTES).map(F::decode).collect();
+            for (i, (g_lane, p_lane)) in got
+                .chunks_exact(F::BYTES)
+                .zip(pts_bytes.chunks_exact(F::BYTES))
+                .enumerate()
+            {
+                let x = F::decode(p_lane);
+                let mut acc = Elem::<F>::ZERO;
+                for &c in coeffs.iter().rev() {
+                    acc = acc.mul(x).add(c);
+                }
+                assert_eq!(
+                    F::decode(g_lane),
+                    acc,
+                    "{}: horner_lanes_into mismatch at point {i} (npts={npts}, ncoeffs={ncoeffs})",
+                    F::NAME
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn horner_lanes_into_matches_scalar_across_families() {
+    check_horner_lanes_matches_scalar::<FiniteField<2, 8, Polynomial<AES>>>();
+    check_horner_lanes_matches_scalar::<FiniteField<2, 8, Polynomial<RS>>>();
+    check_horner_lanes_matches_scalar::<FiniteField<2, 16, Extension<Rijndael16, 2>>>();
+    check_horner_lanes_matches_scalar::<Mersenne31>();
+    check_horner_lanes_matches_scalar::<Goldilocks>();
+}
