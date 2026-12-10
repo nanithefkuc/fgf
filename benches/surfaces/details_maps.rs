@@ -96,6 +96,15 @@ const API_MATRIX_INTO_PREPARED: &[&str] = &[
     "fgf::ops::mul_into_matrix_with",
     "fgf::ops::CoeffMatrix::from_source_major",
 ];
+const API_MATRIX_ADD_ROWS_PREPARED: &[&str] = &[
+    "fgf::ops::mul_add_matrix_rows_with",
+    "fgf::ops::CoeffMatrix::from_source_major",
+];
+const API_MATRIX_INTO_ROWS_PREPARED: &[&str] = &[
+    "fgf::ops::mul_into_matrix_rows_with",
+    "fgf::ops::CoeffMatrix::from_source_major",
+];
+const API_HORNER_LANES: &[&str] = &["fgf::ops::horner_lanes_into"];
 const API_COEFF_VALUE: &[&str] = &["fgf::ops::Coeff::value", "fgf::ops::Coeff::new"];
 const API_COEFFVECREF_GET: &[&str] = &[
     "fgf::ops::CoeffVecRef::get",
@@ -237,6 +246,173 @@ fn register_matrix_into_prepared<F: FieldBuffer>(label: &'static str) {
                     black_box(&refs),
                 );
                 fixture::observe(rows.len());
+            });
+        },
+    });
+}
+
+fn register_matrix_add_rows_prepared<F: FieldBuffer>(label: &'static str) {
+    let row = row_bytes::<F>();
+    let lanes = row / F::BYTES;
+    registry::add(Case {
+        case: format!("details-maps/matrix-add-rows-prepared/{label}"),
+        api: API_MATRIX_ADD_ROWS_PREPARED,
+        field: label.to_string(),
+        operation: "matrix-add-rows-prepared".to_string(),
+        scope: Scope::Steady,
+        bytes: row * OUTPUTS,
+        lanes,
+        sources: SOURCES,
+        destinations: OUTPUTS,
+        control: false,
+        phase: None,
+        run: |case, ctx| {
+            let row = row_bytes::<F>();
+            let lanes = row / F::BYTES;
+            let mut seed = seed_for(&case.case);
+            let srcs: Vec<Vec<u8>> = (0..SOURCES)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            let coeff_sets: Vec<Vec<Elem<F>>> = (0..SOURCES)
+                .map(|t| nonzero_coeffs::<F>(&format!("{}/source{t}", case.case), OUTPUTS))
+                .collect();
+            let flat: Vec<Elem<F>> = coeff_sets.iter().flatten().copied().collect();
+            let matrix = CoeffMatrix::<F>::from_source_major(SOURCES, OUTPUTS, &flat);
+            let mut rows: Vec<Vec<u8>> = (0..OUTPUTS)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            {
+                let mut expected_flat = rows.iter().flatten().copied().collect::<Vec<u8>>();
+                ops::mul_add_matrix_with::<F>(&mut expected_flat, row, &matrix, &refs);
+                let mut fresh = rows.clone();
+                let mut fresh_refs: Vec<&mut [u8]> =
+                    fresh.iter_mut().map(Vec::as_mut_slice).collect();
+                ops::mul_add_matrix_rows_with::<F>(&mut fresh_refs, &matrix, &refs);
+                for (r, got) in fresh.iter().enumerate() {
+                    let want = &expected_flat[r * row..(r + 1) * row];
+                    fixture::assert_bytes_equal(&case.case, got, want);
+                }
+            }
+            let backend = fields::backend_name::<F>();
+            let mut row_refs: Vec<&mut [u8]> = rows.iter_mut().map(Vec::as_mut_slice).collect();
+            registry::time(case, ctx, &backend, || {
+                ops::mul_add_matrix_rows_with::<F>(
+                    black_box(&mut row_refs),
+                    &matrix,
+                    black_box(&refs),
+                );
+                fixture::observe(row_refs.len());
+            });
+        },
+    });
+}
+
+fn register_matrix_into_rows_prepared<F: FieldBuffer>(label: &'static str) {
+    let row = row_bytes::<F>();
+    let lanes = row / F::BYTES;
+    registry::add(Case {
+        case: format!("details-maps/matrix-into-rows-prepared/{label}"),
+        api: API_MATRIX_INTO_ROWS_PREPARED,
+        field: label.to_string(),
+        operation: "matrix-into-rows-prepared".to_string(),
+        scope: Scope::Steady,
+        bytes: row * OUTPUTS,
+        lanes,
+        sources: SOURCES,
+        destinations: OUTPUTS,
+        control: false,
+        phase: None,
+        run: |case, ctx| {
+            let row = row_bytes::<F>();
+            let lanes = row / F::BYTES;
+            let mut seed = seed_for(&case.case);
+            let srcs: Vec<Vec<u8>> = (0..SOURCES)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            let coeff_sets: Vec<Vec<Elem<F>>> = (0..SOURCES)
+                .map(|t| nonzero_coeffs::<F>(&format!("{}/source{t}", case.case), OUTPUTS))
+                .collect();
+            let flat: Vec<Elem<F>> = coeff_sets.iter().flatten().copied().collect();
+            let matrix = CoeffMatrix::<F>::from_source_major(SOURCES, OUTPUTS, &flat);
+            let mut rows: Vec<Vec<u8>> = (0..OUTPUTS)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            {
+                let expected = overwrite_oracle::<F>(OUTPUTS, lanes, &coeff_sets, &refs);
+                let mut fresh = rows.clone();
+                let mut fresh_refs: Vec<&mut [u8]> =
+                    fresh.iter_mut().map(Vec::as_mut_slice).collect();
+                ops::mul_into_matrix_rows_with::<F>(&mut fresh_refs, &matrix, &refs);
+                for (r, got) in fresh.iter().enumerate() {
+                    let want = &expected[r * row..(r + 1) * row];
+                    fixture::assert_bytes_equal(&case.case, got, want);
+                }
+            }
+            let backend = fields::backend_name::<F>();
+            let mut row_refs: Vec<&mut [u8]> = rows.iter_mut().map(Vec::as_mut_slice).collect();
+            registry::time(case, ctx, &backend, || {
+                ops::mul_into_matrix_rows_with::<F>(
+                    black_box(&mut row_refs),
+                    &matrix,
+                    black_box(&refs),
+                );
+                fixture::observe(row_refs.len());
+            });
+        },
+    });
+}
+
+fn register_horner_lanes<F: FieldBuffer>(label: &'static str) {
+    let row = row_bytes::<F>();
+    let lanes = row / F::BYTES;
+    const DEGREE: usize = 16;
+    registry::add(Case {
+        case: format!("details-maps/horner-lanes/{label}"),
+        api: API_HORNER_LANES,
+        field: label.to_string(),
+        operation: "horner-lanes".to_string(),
+        scope: Scope::Steady,
+        bytes: row,
+        lanes,
+        sources: 1,
+        destinations: 1,
+        control: false,
+        phase: None,
+        run: |case, ctx| {
+            let row = row_bytes::<F>();
+            let lanes = row / F::BYTES;
+            let mut seed = seed_for(&case.case);
+            let points = fixture::packed::<F>(lanes, fixture::lcg(&mut seed));
+            let coeff_elems = nonzero_coeffs::<F>(&format!("{}/coeffs", case.case), DEGREE);
+            let mut coeffs = vec![0u8; DEGREE * F::BYTES];
+            fixture::write_lanes::<F>(&mut coeffs, &coeff_elems);
+            let mut out = fixture::packed::<F>(lanes, fixture::lcg(&mut seed));
+            {
+                let mut expected_elems = vec![Elem::<F>::ZERO; lanes];
+                for (dst, pt) in expected_elems.iter_mut().zip(points.chunks_exact(F::BYTES)) {
+                    let x = F::decode(pt);
+                    let mut acc = Elem::<F>::ZERO;
+                    for &c in coeff_elems.iter().rev() {
+                        acc = acc * x + c;
+                    }
+                    *dst = acc;
+                }
+                let mut expected = vec![0u8; row];
+                fixture::write_lanes::<F>(&mut expected, &expected_elems);
+                let mut fresh = vec![0u8; row];
+                ops::horner_lanes_into::<F>(&mut fresh, &points, &coeffs);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::horner_lanes_into::<F>(
+                    black_box(&mut out),
+                    black_box(&points),
+                    black_box(&coeffs),
+                );
+                fixture::observe(out.len());
             });
         },
     });
@@ -573,6 +749,17 @@ pub fn register() {
         };
     }
     overwrite_fields!(overwrite);
+
+    register_matrix_add_rows_prepared::<Gf2p8Aes>("gf2p8-aes");
+    register_matrix_into_rows_prepared::<Gf2p8Aes>("gf2p8-aes");
+    register_horner_lanes::<Gf2p8Aes>("gf2p8-aes");
+    register_matrix_add_rows_prepared::<Gf2p16Rijndael>("gf2p16-rijndael");
+    register_matrix_into_rows_prepared::<Gf2p16Rijndael>("gf2p16-rijndael");
+    register_horner_lanes::<Gf2p16Rijndael>("gf2p16-rijndael");
+    register_matrix_add_rows_prepared::<fgf::prime::Mersenne31>("m31");
+    register_matrix_into_rows_prepared::<fgf::prime::Mersenne31>("m31");
+    register_matrix_add_rows_prepared::<fgf::prime::Goldilocks>("goldilocks");
+    register_matrix_into_rows_prepared::<fgf::prime::Goldilocks>("goldilocks");
 
     register_coeff_value::<Gf2p8Aes>("gf2p8-aes");
     register_coeffvecref_get::<Gf2p16Rijndael>("gf2p16-rijndael");

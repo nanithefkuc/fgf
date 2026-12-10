@@ -366,3 +366,154 @@ fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
         },
     );
 }
+
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn gf8_gfni_horner_and_matrix_rows_match_reference() {
+    let row_len = 79usize;
+    let nrows = 3usize;
+    let nsrcs = 4usize;
+    let srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| noise(row_len, 0x910 + s as u64))
+        .collect();
+    let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+    let coeffs_elem: Vec<Elem<FiniteField<2, 8, Polynomial<0x11B>>>> = (0..nsrcs * nrows)
+        .map(|i| {
+            Elem::<FiniteField<2, 8, Polynomial<0x11B>>>::from_raw(((i * 37 + 11) & 0xff) as u8)
+        })
+        .collect();
+    let coeffs_prep: Vec<Prepared> = coeffs_elem.iter().copied().map(Prepared::new).collect();
+    let matrix = crate::kernel::FlatMatrix {
+        coefficients: &coeffs_prep,
+        nrows,
+        sources: &src_refs,
+    };
+
+    let init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| noise(row_len, 0x940 + r as u64))
+        .collect();
+    let mut want_add = init.clone();
+    let mut want_into = vec![vec![0u8; row_len]; nrows];
+    for (t, src) in srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = coeffs_elem[t * nrows + r];
+            gf8_reference::<0x11B>(&mut want_add[r], c, src);
+            gf8_reference::<0x11B>(&mut want_into[r], c, src);
+        }
+    }
+    let want_into_flat: Vec<u8> = want_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_gfni_with::<true, crate::kernel::FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = noise(row_len * nrows, 0x950);
+            entry(token, &mut got, row_len, nrows, &matrix);
+            assert_eq!(got, want_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_add_matrix_rows_gfni_with::<true, crate::kernel::FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_rows_gfni_with::<true, crate::kernel::FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_into);
+        },
+    );
+    tier_gate::run_entry(x86::gf8::horner_lanes_gfni::<true>, |token, entry| {
+        let points = noise(row_len, 0x960);
+        let coeffs = noise(9, 0x961);
+        let mut want = vec![0u8; row_len];
+        for (dst, &x_raw) in want.iter_mut().zip(&points) {
+            let x = Elem::<FiniteField<2, 8, Polynomial<0x11B>>>::from_raw(x_raw);
+            let mut acc = Elem::<FiniteField<2, 8, Polynomial<0x11B>>>::ZERO;
+            for &c_raw in coeffs.iter().rev() {
+                acc = acc * x + Elem::<FiniteField<2, 8, Polynomial<0x11B>>>::from_raw(c_raw);
+            }
+            *dst = acc.to_raw();
+        }
+        let mut got = noise(row_len, 0x962);
+        entry(
+            token,
+            isomorphism_to_aes::<0x11B>(),
+            &mut got,
+            &points,
+            &coeffs,
+        );
+        assert_eq!(got, want);
+    });
+}
+
+#[cfg(feature = "simd512")]
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn gf8_avx512_matrix_into_and_rows_match_reference() {
+    let row_len = 143usize;
+    let nrows = 3usize;
+    let nsrcs = 4usize;
+    let srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| noise(row_len, 0x970 + s as u64))
+        .collect();
+    let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+    let coeffs_elem: Vec<Elem<FiniteField<2, 8, Polynomial<0x11B>>>> = (0..nsrcs * nrows)
+        .map(|i| {
+            Elem::<FiniteField<2, 8, Polynomial<0x11B>>>::from_raw(((i * 41 + 7) & 0xff) as u8)
+        })
+        .collect();
+    let coeffs_prep: Vec<Prepared> = coeffs_elem.iter().copied().map(Prepared::new).collect();
+    let matrix = crate::kernel::FlatMatrix {
+        coefficients: &coeffs_prep,
+        nrows,
+        sources: &src_refs,
+    };
+
+    let init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| noise(row_len, 0x980 + r as u64))
+        .collect();
+    let mut want_add = init.clone();
+    let mut want_into = vec![vec![0u8; row_len]; nrows];
+    for (t, src) in srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = coeffs_elem[t * nrows + r];
+            gf8_reference::<0x11B>(&mut want_add[r], c, src);
+            gf8_reference::<0x11B>(&mut want_into[r], c, src);
+        }
+    }
+    let want_into_flat: Vec<u8> = want_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_avx512_with::<crate::kernel::FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = noise(row_len * nrows, 0x990);
+            entry(token, &mut got, row_len, nrows, &matrix);
+            assert_eq!(got, want_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_add_matrix_rows_avx512_with::<crate::kernel::FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_rows_avx512_with::<crate::kernel::FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_into);
+        },
+    );
+}
