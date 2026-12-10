@@ -73,7 +73,7 @@ pub fn mul_add_matrix_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     nrows: usize,
     terms: &M,
 ) {
-    mul_matrix_contiguous_gfni::<false, M>(token, rows, row_len, nrows, terms);
+    mul_matrix_contiguous_gfni::<false, M>(rows, row_len, nrows, terms, token);
 }
 
 /// Overwrite counterpart of [`mul_add_matrix_gfni_with`]: seeds accumulators
@@ -91,17 +91,17 @@ pub fn mul_into_matrix_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     nrows: usize,
     terms: &M,
 ) {
-    mul_matrix_contiguous_gfni::<true, M>(token, rows, row_len, nrows, terms);
+    mul_matrix_contiguous_gfni::<true, M>(rows, row_len, nrows, terms, token);
 }
 
 #[allow(unsafe_code)]
 #[archmage::rite(v3_gfni_crypto)]
 fn mul_matrix_contiguous_gfni<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
-    token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
     row_len: usize,
     nrows: usize,
     terms: &M,
+    token: archmage::X64V3GfniCryptoToken,
 ) {
     check_elements("gf16::mul_matrix_gfni_with", row_len);
     if row_len == 0 || nrows == 0 || (!OVERWRITE && terms.len() == 0) {
@@ -193,7 +193,7 @@ pub fn mul_add_matrix_rows_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     dsts: &mut [&mut [u8]],
     terms: &M,
 ) {
-    mul_matrix_rows_gfni::<false, M>(token, dsts, terms);
+    mul_matrix_rows_gfni::<false, M>(dsts, terms, token);
 }
 
 /// Overwrite counterpart of [`mul_add_matrix_rows_gfni_with`].
@@ -207,15 +207,15 @@ pub fn mul_into_matrix_rows_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     dsts: &mut [&mut [u8]],
     terms: &M,
 ) {
-    mul_matrix_rows_gfni::<true, M>(token, dsts, terms);
+    mul_matrix_rows_gfni::<true, M>(dsts, terms, token);
 }
 
 #[allow(unsafe_code)]
 #[archmage::rite(v3_gfni_crypto)]
 fn mul_matrix_rows_gfni<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
-    token: archmage::X64V3GfniCryptoToken,
     dsts: &mut [&mut [u8]],
     terms: &M,
+    token: archmage::X64V3GfniCryptoToken,
 ) {
     if dsts.is_empty() {
         return;

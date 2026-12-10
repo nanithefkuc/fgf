@@ -1429,9 +1429,9 @@ pub mod gf16 {
             coeffs: &[Prepared],
             srcs: &[&[u8]],
         ) {
-            let nrows = dsts.len();
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             if rijndael16::<F>() {
+                let nrows = dsts.len();
                 match tower16_strategy() {
                     #[cfg(feature = "simd512")]
                     Tower16Strategy::Avx512 => {

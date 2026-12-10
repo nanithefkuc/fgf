@@ -327,7 +327,7 @@ pub fn mul_add_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     nrows: usize,
     terms: &M,
 ) {
-    mul_matrix_contiguous_avx512::<false, M>(token, rows, row_len, nrows, terms);
+    mul_matrix_contiguous_avx512::<false, M>(rows, row_len, nrows, terms, token);
 }
 
 /// Overwrite counterpart of [`mul_add_matrix_avx512_with`].
@@ -343,16 +343,16 @@ pub fn mul_into_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     nrows: usize,
     terms: &M,
 ) {
-    mul_matrix_contiguous_avx512::<true, M>(token, rows, row_len, nrows, terms);
+    mul_matrix_contiguous_avx512::<true, M>(rows, row_len, nrows, terms, token);
 }
 
 #[archmage::rite(v4x, import_intrinsics)]
 fn mul_matrix_contiguous_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
-    token: archmage::X64V4xToken,
     rows: &mut [u8],
     row_len: usize,
     nrows: usize,
     terms: &M,
+    token: archmage::X64V4xToken,
 ) {
     check_elements("gf16::mul_matrix_avx512_with", row_len);
     if row_len == 0 || nrows == 0 || (!OVERWRITE && terms.len() == 0) {
@@ -422,7 +422,7 @@ pub fn mul_add_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     dsts: &mut [&mut [u8]],
     terms: &M,
 ) {
-    mul_matrix_rows_avx512::<false, M>(token, dsts, terms);
+    mul_matrix_rows_avx512::<false, M>(dsts, terms, token);
 }
 
 /// Overwrite counterpart of [`mul_add_matrix_rows_avx512_with`].
@@ -436,14 +436,14 @@ pub fn mul_into_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     dsts: &mut [&mut [u8]],
     terms: &M,
 ) {
-    mul_matrix_rows_avx512::<true, M>(token, dsts, terms);
+    mul_matrix_rows_avx512::<true, M>(dsts, terms, token);
 }
 
 #[archmage::rite(v4x, import_intrinsics)]
 fn mul_matrix_rows_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
-    token: archmage::X64V4xToken,
     dsts: &mut [&mut [u8]],
     terms: &M,
+    token: archmage::X64V4xToken,
 ) {
     if dsts.is_empty() {
         return;
