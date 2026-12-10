@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-10
+
+### Added
+
+- Disjoint row-slice prepared matrix kernels `ops::mul_add_matrix_rows_with`
+  and `ops::mul_into_matrix_rows_with`, operating directly over `&mut [&mut [u8]]`
+  destinations across GF(2^8), GF(2^16), Mersenne31, and Goldilocks without
+  staging into a flat buffer.
+  [#213](https://github.com/nanithefkuc/fgf/issues/213).
+- Fused register-resident lane-parallel Horner evaluation `ops::horner_lanes_into`,
+  with 2-lane GFNI kernels for GF(2^8) and GF(2^16) and a portable fallback
+  for all `FieldBuffer` types.
+  [#215](https://github.com/nanithefkuc/fgf/issues/215).
+- Safe, zero-allocation fused AVX2 gather and matrix kernels for `Mersenne31`
+  and `Goldilocks` (`mul_add_gather`, `mul_into_gather`, `mul_add_matrix`,
+  `mul_into_matrix`, `mul_add_matrix_rows`, `mul_into_matrix_rows`).
+  [#217](https://github.com/nanithefkuc/fgf/issues/217).
+
+### Changed
+
+- Replaced GF(2^16) scalar tail loops in `gf16/gfni/elementwise.rs` and
+  `gf16/ssse3.rs` with bounded SIMD remainders.
+  [#212](https://github.com/nanithefkuc/fgf/issues/212).
+- Rewrote GF(2^16) GFNI and AVX-512 matrix kernels with native overwrite
+  accumulation, enlarged term blocking, 2-lane unrolling, and load-only
+  factor broadcasts.
+  [#214](https://github.com/nanithefkuc/fgf/issues/214).
+- Unified GF(2^8) GFNI resolved factor broadcast on load-only `vpbroadcastq`.
+  [#216](https://github.com/nanithefkuc/fgf/issues/216).
+
 ## [4.3.2] - 2026-12-08
 
 ### Changed
