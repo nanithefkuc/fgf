@@ -55,13 +55,16 @@ pub use avx2::{
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    mul_add_avx512, mul_add_matrix_avx512, mul_add_matrix_avx512_with, mul_assign_avx512,
-    mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
+    mul_add_avx512, mul_add_matrix_avx512, mul_add_matrix_avx512_with,
+    mul_add_matrix_rows_avx512_with, mul_assign_avx512, mul_elementwise_assign_avx512,
+    mul_elementwise_avx512, mul_into_avx512, mul_into_matrix_avx512_with,
+    mul_into_matrix_rows_avx512_with,
 };
 pub use gfni::{
-    mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_gfni, mul_add_matrix_gfni_with,
-    mul_add_scatter_gfni, mul_assign_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni,
-    mul_into_gfni,
+    horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_gfni,
+    mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with, mul_add_scatter_gfni, mul_assign_gfni,
+    mul_elementwise_assign_gfni, mul_elementwise_gfni, mul_into_gfni, mul_into_matrix_gfni_with,
+    mul_into_matrix_rows_gfni_with,
 };
 pub use ssse3::{
     mul_add_gather_ssse3, mul_add_matrix_ssse3, mul_add_matrix_ssse3_with, mul_add_scatter_ssse3,

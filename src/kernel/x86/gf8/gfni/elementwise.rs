@@ -153,3 +153,125 @@ pub fn mul_elementwise_assign_gfni<const NATIVE: bool>(
         mul_elementwise_assign_ssse3(_token.v3().v2(), reduction, dst_rest, src_rest);
     }
 }
+
+/// Fused register-resident lane-Horner evaluation over `GF(2^8)` using GFNI.
+///
+/// For non-AES polynomials (`!NATIVE`), points are conjugated into `0x11B` once
+/// per lane, every Horner step runs in native `GF2P8MULB`, and the final
+/// accumulator is conjugated back once.
+///
+/// # Panics
+/// Panics unless `dst` and `points` have equal lengths.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn horner_lanes_gfni<const NATIVE: bool>(
+    _token: archmage::X64V3GfniCryptoToken,
+    iso: Isomorphism,
+    dst: &mut [u8],
+    points: &[u8],
+    coeffs: &[u8],
+) {
+    assert_eq!(
+        dst.len(),
+        points.len(),
+        "horner_lanes_gfni: dst and points differ in length"
+    );
+    if dst.is_empty() {
+        return;
+    }
+    if coeffs.is_empty() {
+        dst.fill(0);
+        return;
+    }
+    let fwd = _mm256_set1_epi64x(iso.forward.cast_signed());
+    let inv = _mm256_set1_epi64x(iso.inverse.cast_signed());
+    let (&lead, lower) = coeffs.split_last().expect("nonempty coeffs");
+    let lead_vec = {
+        let v = _mm256_set1_epi8(lead.cast_signed());
+        if NATIVE {
+            v
+        } else {
+            _mm256_gf2p8affine_epi64_epi8::<0>(v, fwd)
+        }
+    };
+
+    // Process 2 × 32-byte lanes (64 points) per pass to share coefficient
+    // broadcasts and hide `GF2P8MULB` latency.
+    let (dst64, dst_rem) = dst.as_chunks_mut::<64>();
+    let (pts64, pts_rem) = points.as_chunks::<64>();
+    for (d64, p64) in dst64.iter_mut().zip(pts64) {
+        let (p0, p1) = p64.split_at(32);
+        let p0: &[u8; 32] = p0.try_into().expect("32-byte half");
+        let p1: &[u8; 32] = p1.try_into().expect("32-byte half");
+        let mut py0 = _mm256_loadu_si256(p0);
+        let mut py1 = _mm256_loadu_si256(p1);
+        if !NATIVE {
+            py0 = _mm256_gf2p8affine_epi64_epi8::<0>(py0, fwd);
+            py1 = _mm256_gf2p8affine_epi64_epi8::<0>(py1, fwd);
+        }
+        let mut acc0 = lead_vec;
+        let mut acc1 = lead_vec;
+        for &c in lower.iter().rev() {
+            let mut pc = _mm256_set1_epi8(c.cast_signed());
+            if !NATIVE {
+                pc = _mm256_gf2p8affine_epi64_epi8::<0>(pc, fwd);
+            }
+            acc0 = _mm256_xor_si256(_mm256_gf2p8mul_epi8(acc0, py0), pc);
+            acc1 = _mm256_xor_si256(_mm256_gf2p8mul_epi8(acc1, py1), pc);
+        }
+        if !NATIVE {
+            acc0 = _mm256_gf2p8affine_epi64_epi8::<0>(acc0, inv);
+            acc1 = _mm256_gf2p8affine_epi64_epi8::<0>(acc1, inv);
+        }
+        let (d0, d1) = d64.split_at_mut(32);
+        let d0: &mut [u8; 32] = d0.try_into().expect("32-byte half");
+        let d1: &mut [u8; 32] = d1.try_into().expect("32-byte half");
+        _mm256_storeu_si256(d0, acc0);
+        _mm256_storeu_si256(d1, acc1);
+    }
+
+    let (dst32, dst_tail) = dst_rem.as_chunks_mut::<32>();
+    let (pts32, pts_tail) = pts_rem.as_chunks::<32>();
+    for (d32, p32) in dst32.iter_mut().zip(pts32) {
+        let mut py = _mm256_loadu_si256(p32);
+        if !NATIVE {
+            py = _mm256_gf2p8affine_epi64_epi8::<0>(py, fwd);
+        }
+        let mut acc = lead_vec;
+        for &c in lower.iter().rev() {
+            let mut pc = _mm256_set1_epi8(c.cast_signed());
+            if !NATIVE {
+                pc = _mm256_gf2p8affine_epi64_epi8::<0>(pc, fwd);
+            }
+            acc = _mm256_xor_si256(_mm256_gf2p8mul_epi8(acc, py), pc);
+        }
+        if !NATIVE {
+            acc = _mm256_gf2p8affine_epi64_epi8::<0>(acc, inv);
+        }
+        _mm256_storeu_si256(d32, acc);
+    }
+
+    if !dst_tail.is_empty() {
+        let len = dst_tail.len();
+        let mut p_buf = [0u8; 32];
+        let mut d_buf = [0u8; 32];
+        p_buf[..len].copy_from_slice(pts_tail);
+        let mut py = _mm256_loadu_si256(&p_buf);
+        if !NATIVE {
+            py = _mm256_gf2p8affine_epi64_epi8::<0>(py, fwd);
+        }
+        let mut acc = lead_vec;
+        for &c in lower.iter().rev() {
+            let mut pc = _mm256_set1_epi8(c.cast_signed());
+            if !NATIVE {
+                pc = _mm256_gf2p8affine_epi64_epi8::<0>(pc, fwd);
+            }
+            acc = _mm256_xor_si256(_mm256_gf2p8mul_epi8(acc, py), pc);
+        }
+        if !NATIVE {
+            acc = _mm256_gf2p8affine_epi64_epi8::<0>(acc, inv);
+        }
+        _mm256_storeu_si256(&mut d_buf, acc);
+        dst_tail.copy_from_slice(&d_buf[..len]);
+    }
+}

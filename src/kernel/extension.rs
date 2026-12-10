@@ -297,6 +297,34 @@ where
         );
     }
 
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn mul_add_matrix_rows_plan(
+        proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<Self>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_matrix_rows_plan::<Self>(
+            proof, dsts, values, coeffs, srcs,
+        );
+    }
+
+    #[cfg(feature = "alloc")]
+    #[inline]
+    fn mul_into_matrix_rows_plan(
+        proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<Self>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_matrix_rows_plan::<Self>(
+            proof, dsts, values, coeffs, srcs,
+        );
+    }
+
     #[inline]
     fn mul_add_matrix_at(
         proof: RawDispatch,
@@ -377,6 +405,13 @@ where
     fn mul_elementwise_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_elementwise_assign::<Self>(
             proof, dst, src,
+        );
+    }
+
+    #[inline]
+    fn horner_lanes_into(proof: RawDispatch, dst: &mut [u8], points: &[u8], coeffs: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::horner_lanes_into::<Self>(
+            proof, dst, points, coeffs,
         );
     }
 

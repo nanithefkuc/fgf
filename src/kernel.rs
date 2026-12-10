@@ -233,11 +233,217 @@ macro_rules! prime_dispatch {
             }
 
             fallback_defaults!(
-                row: add_gather_offsets, mul_add_scatter_plan, mul_add_gather_plan,
-                mul_into_gather, mul_into_gather_plan, mul_add_matrix_plan,
-                mul_into_matrix, mul_into_matrix_plan, mul_add_matrix_at,
+                row: add_gather_offsets, mul_add_scatter_plan,
+                mul_into_gather,
+                mul_into_matrix, mul_add_matrix_at,
                 mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan,
             );
+
+            #[cfg(feature = "alloc")]
+            fn mul_add_gather_plan(
+                _proof: $crate::field::dispatch::RawDispatch,
+                dst: &mut [u8],
+                _values: &[$crate::field::Elem<$field>],
+                coeffs: &[Self::Prepared],
+                srcs: &[&[u8]],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let use_avx2 = match $crate::kernel::prime_strategy() {
+                        $crate::kernel::PrimeStrategy::Avx2 => true,
+                        #[cfg(feature = "simd512")]
+                        $crate::kernel::PrimeStrategy::Avx512 => true,
+                        _ => false,
+                    };
+                    if use_avx2 {
+                        $crate::kernel::x86::$kernels::mul_add_gather_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                }
+                $crate::kernel::fallback::mul_add_gather_plan::<$field>(dst, _values, coeffs, srcs);
+            }
+
+            #[cfg(feature = "alloc")]
+            fn mul_into_gather_plan(
+                _proof: $crate::field::dispatch::RawDispatch,
+                dst: &mut [u8],
+                _values: &[$crate::field::Elem<$field>],
+                coeffs: &[Self::Prepared],
+                srcs: &[&[u8]],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let use_avx2 = match $crate::kernel::prime_strategy() {
+                        $crate::kernel::PrimeStrategy::Avx2 => true,
+                        #[cfg(feature = "simd512")]
+                        $crate::kernel::PrimeStrategy::Avx512 => true,
+                        _ => false,
+                    };
+                    if use_avx2 {
+                        $crate::kernel::x86::$kernels::mul_into_gather_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                }
+                $crate::kernel::fallback::mul_into_gather_plan::<$field>(dst, _values, coeffs, srcs);
+            }
+
+            #[cfg(feature = "alloc")]
+            fn mul_add_matrix_rows_plan(
+                _proof: $crate::field::dispatch::RawDispatch,
+                dsts: &mut [&mut [u8]],
+                _values: &[$crate::field::Elem<$field>],
+                coeffs: &[Self::Prepared],
+                srcs: &[&[u8]],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let use_avx2 = match $crate::kernel::prime_strategy() {
+                        $crate::kernel::PrimeStrategy::Avx2 => true,
+                        #[cfg(feature = "simd512")]
+                        $crate::kernel::PrimeStrategy::Avx512 => true,
+                        _ => false,
+                    };
+                    if use_avx2 {
+                        $crate::kernel::x86::$kernels::mul_add_matrix_rows_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dsts,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                }
+                let nrows = dsts.len();
+                for (term, &src) in srcs.iter().enumerate() {
+                    let start = term * nrows;
+                    for (row, dst) in dsts.iter_mut().enumerate() {
+                        <Self as $crate::field::dispatch::KernelDispatch>::mul_add(
+                            $crate::field::dispatch::RawDispatch,
+                            dst,
+                            &coeffs[start + row],
+                            src,
+                        );
+                    }
+                }
+            }
+
+            #[cfg(feature = "alloc")]
+            fn mul_into_matrix_rows_plan(
+                _proof: $crate::field::dispatch::RawDispatch,
+                dsts: &mut [&mut [u8]],
+                _values: &[$crate::field::Elem<$field>],
+                coeffs: &[Self::Prepared],
+                srcs: &[&[u8]],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let use_avx2 = match $crate::kernel::prime_strategy() {
+                        $crate::kernel::PrimeStrategy::Avx2 => true,
+                        #[cfg(feature = "simd512")]
+                        $crate::kernel::PrimeStrategy::Avx512 => true,
+                        _ => false,
+                    };
+                    if use_avx2 {
+                        $crate::kernel::x86::$kernels::mul_into_matrix_rows_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dsts,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                }
+                for dst in dsts.iter_mut() {
+                    dst.fill(0);
+                }
+                <Self as $crate::field::dispatch::KernelDispatch>::mul_add_matrix_rows_plan(
+                    $crate::field::dispatch::RawDispatch,
+                    dsts,
+                    _values,
+                    coeffs,
+                    srcs,
+                );
+            }
+
+            #[cfg(feature = "alloc")]
+            fn mul_add_matrix_plan(
+                _proof: $crate::field::dispatch::RawDispatch,
+                rows: &mut [u8],
+                row_len: usize,
+                nrows: usize,
+                values: &[$crate::field::Elem<$field>],
+                coeffs: &[Self::Prepared],
+                srcs: &[&[u8]],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let use_avx2 = match $crate::kernel::prime_strategy() {
+                        $crate::kernel::PrimeStrategy::Avx2 => true,
+                        #[cfg(feature = "simd512")]
+                        $crate::kernel::PrimeStrategy::Avx512 => true,
+                        _ => false,
+                    };
+                    if use_avx2 && nrows > 0 && row_len > 0 {
+                        $crate::kernel::x86::$kernels::mul_add_matrix_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                }
+                $crate::kernel::fallback::mul_add_matrix_plan::<$field>(
+                    rows, row_len, nrows, values, coeffs, srcs,
+                );
+            }
+
+            #[cfg(feature = "alloc")]
+            fn mul_into_matrix_plan(
+                _proof: $crate::field::dispatch::RawDispatch,
+                rows: &mut [u8],
+                row_len: usize,
+                nrows: usize,
+                values: &[$crate::field::Elem<$field>],
+                coeffs: &[Self::Prepared],
+                srcs: &[&[u8]],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let use_avx2 = match $crate::kernel::prime_strategy() {
+                        $crate::kernel::PrimeStrategy::Avx2 => true,
+                        #[cfg(feature = "simd512")]
+                        $crate::kernel::PrimeStrategy::Avx512 => true,
+                        _ => false,
+                    };
+                    if use_avx2 && nrows > 0 && row_len > 0 {
+                        $crate::kernel::x86::$kernels::mul_into_matrix_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                }
+                $crate::kernel::fallback::mul_into_matrix_plan::<$field>(
+                    rows, row_len, nrows, values, coeffs, srcs,
+                );
+            }
 
             prime_butterfly!($field, $stage);
 

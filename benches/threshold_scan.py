@@ -1691,16 +1691,16 @@ OVERRIDES: dict[str, dict] = {
     "src/kernel/x86/gf8/avx512/matrix.rs::fn matrix_block::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
-    "src/kernel/x86/gf16/avx512.rs::fn mul_add_matrix_avx512_with::cmp:2<=nrows:left": _override(
+    "src/kernel/x86/gf16/avx512.rs::fn mul_matrix_contiguous_avx512::cmp:2<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "two-row group <-> one-row group"
     ),
-    "src/kernel/x86/gf16/avx512.rs::fn mul_add_matrix_avx512_with::cmp:4<=nrows:left": _override(
+    "src/kernel/x86/gf16/avx512.rs::fn mul_matrix_contiguous_avx512::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
-    "src/kernel/x86/gf16/gfni/matrix.rs::fn mul_add_matrix_gfni_with::cmp:2<=nrows:left": _override(
+    "src/kernel/x86/gf16/gfni/matrix.rs::fn mul_matrix_contiguous_gfni::cmp:2<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "two-row group <-> one-row group"
     ),
-    "src/kernel/x86/gf16/gfni/matrix.rs::fn mul_add_matrix_gfni_with::cmp:4<=nrows:left": _override(
+    "src/kernel/x86/gf16/gfni/matrix.rs::fn mul_matrix_contiguous_gfni::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
     "src/kernel/x86/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==1:right": _override(

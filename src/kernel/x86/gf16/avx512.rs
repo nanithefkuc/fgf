@@ -327,17 +327,50 @@ pub fn mul_add_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     nrows: usize,
     terms: &M,
 ) {
-    check_elements("gf16::mul_add_matrix_avx512_with", row_len);
-    if row_len == 0 || nrows == 0 || terms.len() == 0 {
+    mul_matrix_contiguous_avx512::<false, M>(rows, row_len, nrows, terms, token);
+}
+
+/// Overwrite counterpart of [`mul_add_matrix_avx512_with`].
+///
+/// # Panics
+/// Panics if the row length contains a partial element or the requested row
+/// span overflows or exceeds `rows`.
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
+    token: archmage::X64V4xToken,
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    terms: &M,
+) {
+    mul_matrix_contiguous_avx512::<true, M>(rows, row_len, nrows, terms, token);
+}
+
+#[archmage::rite(v4x, import_intrinsics)]
+fn mul_matrix_contiguous_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    terms: &M,
+    token: archmage::X64V4xToken,
+) {
+    check_elements("gf16::mul_matrix_avx512_with", row_len);
+    if row_len == 0 || nrows == 0 || (!OVERWRITE && terms.len() == 0) {
         return;
     }
     let used = nrows
         .checked_mul(row_len)
-        .expect("gf16::mul_add_matrix_avx512_with: row geometry overflows");
+        .expect("gf16::mul_matrix_avx512_with: row geometry overflows");
     assert!(
         rows.len() >= used,
-        "gf16::mul_add_matrix_avx512_with: rows cannot hold requested rows"
+        "gf16::mul_matrix_avx512_with: rows cannot hold requested rows"
     );
+    if terms.len() == 0 {
+        if OVERWRITE {
+            rows[..used].fill(0);
+        }
+        return;
+    }
     let mut span = row_len;
     for term in 0..terms.len() {
         span = span.min(terms.source(term).len());
@@ -346,6 +379,15 @@ pub fn mul_add_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
         return;
     }
     if span < 64 {
+        if OVERWRITE {
+            return gfni::mul_into_matrix_gfni_with(
+                token.v3_gfni_crypto(),
+                rows,
+                row_len,
+                nrows,
+                terms,
+            );
+        }
         return gfni::mul_add_matrix_gfni_with(token.v3_gfni_crypto(), rows, row_len, nrows, terms);
     }
     let mut iter = rows[..used].chunks_exact_mut(row_len);
@@ -354,23 +396,111 @@ pub fn mul_add_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     while first + 4 <= nrows {
         let group: [&mut [u8]; 4] =
             core::array::from_fn(|_| iter.next().expect("checked row span"));
-        matrix_group(token, group, first, span, terms, swap);
+        matrix_group::<4, OVERWRITE, M>(token, group, first, span, terms, swap);
         first += 4;
     }
     if first + 2 <= nrows {
         let group: [&mut [u8]; 2] =
             core::array::from_fn(|_| iter.next().expect("checked row span"));
-        matrix_group(token, group, first, span, terms, swap);
+        matrix_group::<2, OVERWRITE, M>(token, group, first, span, terms, swap);
         first += 2;
     }
     if first < nrows {
         let group: [&mut [u8]; 1] = [iter.next().expect("checked row span")];
-        matrix_group(token, group, first, span, terms, swap);
+        matrix_group::<1, OVERWRITE, M>(token, group, first, span, terms, swap);
+    }
+}
+
+/// Many sources accumulated into independent mutable row slices, AVX-512.
+///
+/// # Panics
+/// Panics unless every destination and source slice shares the same even byte
+/// length.
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_add_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
+    token: archmage::X64V4xToken,
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+) {
+    mul_matrix_rows_avx512::<false, M>(dsts, terms, token);
+}
+
+/// Overwrite counterpart of [`mul_add_matrix_rows_avx512_with`].
+///
+/// # Panics
+/// Panics unless every destination and source slice shares the same even byte
+/// length.
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
+    token: archmage::X64V4xToken,
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+) {
+    mul_matrix_rows_avx512::<true, M>(dsts, terms, token);
+}
+
+#[archmage::rite(v4x, import_intrinsics)]
+fn mul_matrix_rows_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+    token: archmage::X64V4xToken,
+) {
+    if dsts.is_empty() {
+        return;
+    }
+    let row_len = dsts[0].len();
+    check_elements("gf16::mul_matrix_rows_avx512_with", row_len);
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for term in 0..terms.len() {
+        assert_eq!(terms.source(term).len(), row_len);
+    }
+    if row_len == 0 {
+        return;
+    }
+    if terms.len() == 0 {
+        if OVERWRITE {
+            for dst in dsts.iter_mut() {
+                dst.fill(0);
+            }
+        }
+        return;
+    }
+    if row_len < 64 {
+        if OVERWRITE {
+            return gfni::mul_into_matrix_rows_gfni_with(token.v3_gfni_crypto(), dsts, terms);
+        }
+        return gfni::mul_add_matrix_rows_gfni_with(token.v3_gfni_crypto(), dsts, terms);
+    }
+    let nrows = dsts.len();
+    let swap = swap_mask();
+    let mut rest: &mut [&mut [u8]] = dsts;
+    let mut first = 0;
+    while first + 4 <= nrows {
+        let (head, tail) = rest.split_at_mut(4);
+        let [r0, r1, r2, r3] = head else {
+            unreachable!()
+        };
+        matrix_group::<4, OVERWRITE, M>(token, [r0, r1, r2, r3], first, row_len, terms, swap);
+        rest = tail;
+        first += 4;
+    }
+    if first + 2 <= nrows {
+        let (head, tail) = rest.split_at_mut(2);
+        let [r0, r1] = head else { unreachable!() };
+        matrix_group::<2, OVERWRITE, M>(token, [r0, r1], first, row_len, terms, swap);
+        rest = tail;
+        first += 2;
+    }
+    if first < nrows {
+        let [r0] = rest else { unreachable!() };
+        matrix_group::<1, OVERWRITE, M>(token, [r0], first, row_len, terms, swap);
     }
 }
 
 #[archmage::rite(v4x, import_intrinsics)]
-fn matrix_group<const N: usize, M: Matrix<TowerCoeff> + ?Sized>(
+fn matrix_group<const N: usize, const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V4xToken,
     mut rows: [&mut [u8]; N],
     first: usize,
@@ -378,28 +508,78 @@ fn matrix_group<const N: usize, M: Matrix<TowerCoeff> + ?Sized>(
     terms: &M,
     swap: __m512i,
 ) {
-    const TERM_BLOCK: usize = 16;
+    const TERM_BLOCK: usize = 32;
     let full = span / 64 * 64;
+    let full2 = span / 128 * 128;
     for block in (0..terms.len()).step_by(TERM_BLOCK) {
         let count = (terms.len() - block).min(TERM_BLOCK);
+        let overwrite_block = OVERWRITE && block == 0;
         let mut factors: [[(__m512i, __m512i); N]; TERM_BLOCK] =
             core::array::from_fn(|_| [(_mm512_setzero_si512(), _mm512_setzero_si512()); N]);
         for (term, group) in factors.iter_mut().enumerate().take(count) {
             for (k, pair) in group.iter_mut().enumerate() {
                 let (same, cross) = broadcast_words(terms.coefficient(block + term, first + k));
-                // One broadcast per term and row for the whole block: the
-                // offset loop reuses these instead of re-issuing them for
-                // every 64-byte lane.
                 *pair = (_mm512_set1_epi16(same), _mm512_set1_epi16(cross));
             }
         }
-        for offset in (0..full).step_by(64) {
-            let mut acc: [__m512i; N] = core::array::from_fn(|k| {
-                let lane: &[u8; 64] = rows[k][offset..offset + 64]
+        for offset in (0..full2).step_by(128) {
+            let mut acc0: [__m512i; N] = if overwrite_block {
+                [_mm512_setzero_si512(); N]
+            } else {
+                core::array::from_fn(|k| {
+                    let lane: &[u8; 64] = rows[k][offset..offset + 64]
+                        .try_into()
+                        .expect("complete destination lane");
+                    _mm512_loadu_si512(lane)
+                })
+            };
+            let mut acc1: [__m512i; N] = if overwrite_block {
+                [_mm512_setzero_si512(); N]
+            } else {
+                core::array::from_fn(|k| {
+                    let lane: &[u8; 64] = rows[k][offset + 64..offset + 128]
+                        .try_into()
+                        .expect("complete destination lane");
+                    _mm512_loadu_si512(lane)
+                })
+            };
+            for (term, group) in factors.iter().enumerate().take(count) {
+                let src = terms.source(block + term);
+                let s0: &[u8; 64] = src[offset..offset + 64]
                     .try_into()
-                    .expect("complete destination lane");
-                _mm512_loadu_si512(lane)
-            });
+                    .expect("complete source lane");
+                let s1: &[u8; 64] = src[offset + 64..offset + 128]
+                    .try_into()
+                    .expect("complete source lane");
+                let x0 = _mm512_loadu_si512(s0);
+                let x1 = _mm512_loadu_si512(s1);
+                let sw0 = _mm512_shuffle_epi8(x0, swap);
+                let sw1 = _mm512_shuffle_epi8(x1, swap);
+                for k in 0..N {
+                    let (same, cross) = group[k];
+                    acc0[k] = _mm512_xor_si512(acc0[k], scale(x0, sw0, same, cross));
+                    acc1[k] = _mm512_xor_si512(acc1[k], scale(x1, sw1, same, cross));
+                }
+            }
+            for k in 0..N {
+                let (s0, s1) = rows[k][offset..offset + 128].split_at_mut(64);
+                let l0: &mut [u8; 64] = s0.try_into().expect("complete destination lane");
+                let l1: &mut [u8; 64] = s1.try_into().expect("complete destination lane");
+                _mm512_storeu_si512(l0, acc0[k]);
+                _mm512_storeu_si512(l1, acc1[k]);
+            }
+        }
+        for offset in (full2..full).step_by(64) {
+            let mut acc: [__m512i; N] = if overwrite_block {
+                [_mm512_setzero_si512(); N]
+            } else {
+                core::array::from_fn(|k| {
+                    let lane: &[u8; 64] = rows[k][offset..offset + 64]
+                        .try_into()
+                        .expect("complete destination lane");
+                    _mm512_loadu_si512(lane)
+                })
+            };
             for (term, group) in factors.iter().enumerate().take(count) {
                 let source: &[u8; 64] = terms.source(block + term)[offset..offset + 64]
                     .try_into()
@@ -417,14 +597,19 @@ fn matrix_group<const N: usize, M: Matrix<TowerCoeff> + ?Sized>(
                 _mm512_storeu_si512(lane, value);
             }
         }
-        for (k, row) in rows.iter_mut().enumerate() {
-            for term in block..block + count {
-                gfni::mul_add_gfni(
-                    token.v3_gfni_crypto(),
-                    &mut row[full..span],
-                    terms.coefficient(term, first + k),
-                    &terms.source(term)[full..span],
-                );
+        if full < span {
+            for (k, row) in rows.iter_mut().enumerate() {
+                if overwrite_block {
+                    row[full..span].fill(0);
+                }
+                for term in block..block + count {
+                    gfni::mul_add_gfni(
+                        token.v3_gfni_crypto(),
+                        &mut row[full..span],
+                        terms.coefficient(term, first + k),
+                        &terms.source(term)[full..span],
+                    );
+                }
             }
         }
     }

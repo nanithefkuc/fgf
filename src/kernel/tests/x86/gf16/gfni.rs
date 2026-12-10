@@ -241,3 +241,83 @@ fn kernels_gfni_wrappers_tolerate_degenerate_geometry() {
     x86::gf16::mul_add_matrix_gfni_with(token, &mut rows, 8, 0, &empty);
     assert_eq!(rows, [0; 8]);
 }
+
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn gf16_gfni_horner_and_matrix_rows_match_reference() {
+    let row_len = 94usize;
+    let nrows = 3usize;
+    let nsrcs = 4usize;
+    let srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| noise(row_len, 0x9a0 + s as u64))
+        .collect();
+    let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+    let coeffs_elem: Vec<Elem<Rijndael16Field>> = (0..nsrcs * nrows)
+        .map(|i| Elem::<Rijndael16Field>::from_raw(((i * 0x1337 + 0x25) & 0xffff) as u16))
+        .collect();
+    let coeffs_tower: Vec<TowerCoeff> = coeffs_elem.iter().copied().map(TowerCoeff::new).collect();
+    let matrix = crate::kernel::FlatMatrix {
+        coefficients: &coeffs_tower,
+        nrows,
+        sources: &src_refs,
+    };
+
+    let init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| noise(row_len, 0x9b0 + r as u64))
+        .collect();
+    let mut want_add = init.clone();
+    let mut want_into = vec![vec![0u8; row_len]; nrows];
+    for (t, src) in srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = coeffs_elem[t * nrows + r];
+            gf16_reference(&mut want_add[r], c, src);
+            gf16_reference(&mut want_into[r], c, src);
+        }
+    }
+    let want_into_flat: Vec<u8> = want_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(
+        x86::gf16::mul_into_matrix_gfni_with::<crate::kernel::FlatMatrix<'_, TowerCoeff>>,
+        |token, entry| {
+            let mut got = noise(row_len * nrows, 0x9c0);
+            entry(token, &mut got, row_len, nrows, &matrix);
+            assert_eq!(got, want_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf16::mul_add_matrix_rows_gfni_with::<crate::kernel::FlatMatrix<'_, TowerCoeff>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf16::mul_into_matrix_rows_gfni_with::<crate::kernel::FlatMatrix<'_, TowerCoeff>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_into);
+        },
+    );
+    tier_gate::run_entry(x86::gf16::horner_lanes_gfni, |token, entry| {
+        let points = noise(row_len, 0x9d0);
+        let coeffs = noise(14, 0x9d1);
+        let mut want = vec![0u8; row_len];
+        for (dst, pt) in want.chunks_exact_mut(2).zip(points.chunks_exact(2)) {
+            let x = Elem::<Rijndael16Field>::from_raw(u16::from_le_bytes([pt[0], pt[1]]));
+            let mut acc = Elem::<Rijndael16Field>::ZERO;
+            for c_bytes in coeffs.chunks_exact(2).rev() {
+                let c =
+                    Elem::<Rijndael16Field>::from_raw(u16::from_le_bytes([c_bytes[0], c_bytes[1]]));
+                acc = acc * x + c;
+            }
+            dst.copy_from_slice(&acc.to_raw().to_le_bytes());
+        }
+        let mut got = noise(row_len, 0x9d2);
+        entry(token, &mut got, &points, &coeffs, DELTA_BYTE);
+        assert_eq!(got, want);
+    });
+}

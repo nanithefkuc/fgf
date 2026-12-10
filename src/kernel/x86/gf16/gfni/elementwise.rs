@@ -4,7 +4,6 @@
 //! field multiplies directly with `GF2P8MULB`.
 
 use super::super::{check_elements, swap_mask_avx2};
-use crate::kernel::gf16::tail_product;
 
 /// `dst[i] = a[i] * b[i]` over interleaved tower elements using GFNI.
 ///
@@ -18,7 +17,7 @@ pub fn mul_elementwise_gfni(
     a: &[u8],
     b: &[u8],
     b_raw: u8,
-    reduction: u8,
+    _reduction: u8,
 ) {
     check_elements("gf16::mul_elementwise_gfni", dst.len());
     assert_eq!(
@@ -59,11 +58,27 @@ pub fn mul_elementwise_gfni(
         );
         _mm256_storeu_si256(dst_lane, product);
     }
-    for (d, (x, y)) in dst_rest
-        .chunks_exact_mut(2)
-        .zip(a_rest.chunks_exact(2).zip(b_rest.chunks_exact(2)))
-    {
-        d.copy_from_slice(&tail_product([x[0], x[1]], [y[0], y[1]], b_raw, reduction));
+    if !dst_rest.is_empty() {
+        let len = dst_rest.len();
+        let mut x_buf = [0u8; 32];
+        let mut y_buf = [0u8; 32];
+        let mut out_buf = [0u8; 32];
+        x_buf[..len].copy_from_slice(a_rest);
+        y_buf[..len].copy_from_slice(b_rest);
+        let x = _mm256_loadu_si256(&x_buf);
+        let y = _mm256_loadu_si256(&y_buf);
+        let direct = _mm256_gf2p8mul_epi8(x, y);
+        let crossed = _mm256_gf2p8mul_epi8(x, _mm256_shuffle_epi8(y, swap));
+        let delta_bd = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct, swap), delta_even);
+        let constant = _mm256_xor_si256(direct, delta_bd);
+        let cross_sum = _mm256_xor_si256(crossed, _mm256_shuffle_epi8(crossed, swap));
+        let extension = _mm256_xor_si256(cross_sum, direct);
+        let product = _mm256_xor_si256(
+            _mm256_and_si256(constant, even),
+            _mm256_andnot_si256(even, extension),
+        );
+        _mm256_storeu_si256(&mut out_buf, product);
+        dst_rest.copy_from_slice(&out_buf[..len]);
     }
 }
 
@@ -78,7 +93,7 @@ pub fn mul_elementwise_assign_gfni(
     dst: &mut [u8],
     src: &[u8],
     b_raw: u8,
-    reduction: u8,
+    _reduction: u8,
 ) {
     check_elements("gf16::mul_elementwise_assign_gfni", dst.len());
     assert_eq!(
@@ -108,8 +123,164 @@ pub fn mul_elementwise_assign_gfni(
         );
         _mm256_storeu_si256(dst_lane, product);
     }
-    for (d, y) in dst_rest.chunks_exact_mut(2).zip(src_rest.chunks_exact(2)) {
-        let product = tail_product([d[0], d[1]], [y[0], y[1]], b_raw, reduction);
-        d.copy_from_slice(&product);
+    if !dst_rest.is_empty() {
+        let len = dst_rest.len();
+        let mut x_buf = [0u8; 32];
+        let mut y_buf = [0u8; 32];
+        let mut out_buf = [0u8; 32];
+        x_buf[..len].copy_from_slice(dst_rest);
+        y_buf[..len].copy_from_slice(src_rest);
+        let x = _mm256_loadu_si256(&x_buf);
+        let y = _mm256_loadu_si256(&y_buf);
+        let direct = _mm256_gf2p8mul_epi8(x, y);
+        let crossed = _mm256_gf2p8mul_epi8(x, _mm256_shuffle_epi8(y, swap));
+        let delta_bd = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct, swap), delta_even);
+        let constant = _mm256_xor_si256(direct, delta_bd);
+        let cross_sum = _mm256_xor_si256(crossed, _mm256_shuffle_epi8(crossed, swap));
+        let extension = _mm256_xor_si256(cross_sum, direct);
+        let product = _mm256_xor_si256(
+            _mm256_and_si256(constant, even),
+            _mm256_andnot_si256(even, extension),
+        );
+        _mm256_storeu_si256(&mut out_buf, product);
+        dst_rest.copy_from_slice(&out_buf[..len]);
+    }
+}
+
+/// Fused register-resident lane-Horner evaluation over interleaved `GF(2^16)`
+/// tower elements using GFNI.
+///
+/// Keeps point vectors, swapped point vectors, and accumulators in registers
+/// across all Horner steps, processing two 32-byte lanes (32 elements) per
+/// pass and handling trailing elements via a bounded 32-byte stack buffer.
+///
+/// # Panics
+/// Panics unless `dst` and `points` have equal even byte lengths and `coeffs`
+/// has an even byte length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn horner_lanes_gfni(
+    _token: archmage::X64V3GfniCryptoToken,
+    dst: &mut [u8],
+    points: &[u8],
+    coeffs: &[u8],
+    b_raw: u8,
+) {
+    check_elements("gf16::horner_lanes_gfni", dst.len());
+    check_elements("gf16::horner_lanes_gfni", coeffs.len());
+    assert_eq!(
+        dst.len(),
+        points.len(),
+        "gf16::horner_lanes_gfni: dst is {} bytes but points is {} bytes",
+        dst.len(),
+        points.len(),
+    );
+    if dst.is_empty() {
+        return;
+    }
+    if coeffs.is_empty() {
+        dst.fill(0);
+        return;
+    }
+    let swap = swap_mask_avx2();
+    let even = _mm256_set1_epi16(0x00ff);
+    let delta_even = _mm256_set1_epi16(i16::from_ne_bytes([b_raw, 0]));
+    let (lower, lead_bytes) = coeffs.split_at(coeffs.len() - 2);
+    let lead_word = i16::from_le_bytes([lead_bytes[0], lead_bytes[1]]);
+    let lead_vec = _mm256_set1_epi16(lead_word);
+
+    let (dst64, dst_rem) = dst.as_chunks_mut::<64>();
+    let (pts64, pts_rem) = points.as_chunks::<64>();
+    for (d64, p64) in dst64.iter_mut().zip(pts64) {
+        let (p0, p1) = p64.split_at(32);
+        let p0: &[u8; 32] = p0.try_into().expect("32-byte half");
+        let p1: &[u8; 32] = p1.try_into().expect("32-byte half");
+        let y0 = _mm256_loadu_si256(p0);
+        let y1 = _mm256_loadu_si256(p1);
+        let ysw0 = _mm256_shuffle_epi8(y0, swap);
+        let ysw1 = _mm256_shuffle_epi8(y1, swap);
+        let mut acc0 = lead_vec;
+        let mut acc1 = lead_vec;
+        for c_bytes in lower.chunks_exact(2).rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes([c_bytes[0], c_bytes[1]]));
+
+            let direct0 = _mm256_gf2p8mul_epi8(acc0, y0);
+            let crossed0 = _mm256_gf2p8mul_epi8(acc0, ysw0);
+            let delta_bd0 = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct0, swap), delta_even);
+            let constant0 = _mm256_xor_si256(direct0, delta_bd0);
+            let cross_sum0 = _mm256_xor_si256(crossed0, _mm256_shuffle_epi8(crossed0, swap));
+            let extension0 = _mm256_xor_si256(cross_sum0, direct0);
+            let prod0 = _mm256_xor_si256(
+                _mm256_and_si256(constant0, even),
+                _mm256_andnot_si256(even, extension0),
+            );
+            acc0 = _mm256_xor_si256(prod0, c_vec);
+
+            let direct1 = _mm256_gf2p8mul_epi8(acc1, y1);
+            let crossed1 = _mm256_gf2p8mul_epi8(acc1, ysw1);
+            let delta_bd1 = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct1, swap), delta_even);
+            let constant1 = _mm256_xor_si256(direct1, delta_bd1);
+            let cross_sum1 = _mm256_xor_si256(crossed1, _mm256_shuffle_epi8(crossed1, swap));
+            let extension1 = _mm256_xor_si256(cross_sum1, direct1);
+            let prod1 = _mm256_xor_si256(
+                _mm256_and_si256(constant1, even),
+                _mm256_andnot_si256(even, extension1),
+            );
+            acc1 = _mm256_xor_si256(prod1, c_vec);
+        }
+        let (d0, d1) = d64.split_at_mut(32);
+        let d0: &mut [u8; 32] = d0.try_into().expect("32-byte half");
+        let d1: &mut [u8; 32] = d1.try_into().expect("32-byte half");
+        _mm256_storeu_si256(d0, acc0);
+        _mm256_storeu_si256(d1, acc1);
+    }
+
+    let (dst32, dst_tail) = dst_rem.as_chunks_mut::<32>();
+    let (pts32, pts_tail) = pts_rem.as_chunks::<32>();
+    for (d32, p32) in dst32.iter_mut().zip(pts32) {
+        let y = _mm256_loadu_si256(p32);
+        let ysw = _mm256_shuffle_epi8(y, swap);
+        let mut acc = lead_vec;
+        for c_bytes in lower.chunks_exact(2).rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes([c_bytes[0], c_bytes[1]]));
+            let direct = _mm256_gf2p8mul_epi8(acc, y);
+            let crossed = _mm256_gf2p8mul_epi8(acc, ysw);
+            let delta_bd = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct, swap), delta_even);
+            let constant = _mm256_xor_si256(direct, delta_bd);
+            let cross_sum = _mm256_xor_si256(crossed, _mm256_shuffle_epi8(crossed, swap));
+            let extension = _mm256_xor_si256(cross_sum, direct);
+            let prod = _mm256_xor_si256(
+                _mm256_and_si256(constant, even),
+                _mm256_andnot_si256(even, extension),
+            );
+            acc = _mm256_xor_si256(prod, c_vec);
+        }
+        _mm256_storeu_si256(d32, acc);
+    }
+
+    if !dst_tail.is_empty() {
+        let len = dst_tail.len();
+        let mut p_buf = [0u8; 32];
+        let mut d_buf = [0u8; 32];
+        p_buf[..len].copy_from_slice(pts_tail);
+        let y = _mm256_loadu_si256(&p_buf);
+        let ysw = _mm256_shuffle_epi8(y, swap);
+        let mut acc = lead_vec;
+        for c_bytes in lower.chunks_exact(2).rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes([c_bytes[0], c_bytes[1]]));
+            let direct = _mm256_gf2p8mul_epi8(acc, y);
+            let crossed = _mm256_gf2p8mul_epi8(acc, ysw);
+            let delta_bd = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct, swap), delta_even);
+            let constant = _mm256_xor_si256(direct, delta_bd);
+            let cross_sum = _mm256_xor_si256(crossed, _mm256_shuffle_epi8(crossed, swap));
+            let extension = _mm256_xor_si256(cross_sum, direct);
+            let prod = _mm256_xor_si256(
+                _mm256_and_si256(constant, even),
+                _mm256_andnot_si256(even, extension),
+            );
+            acc = _mm256_xor_si256(prod, c_vec);
+        }
+        _mm256_storeu_si256(&mut d_buf, acc);
+        dst_tail.copy_from_slice(&d_buf[..len]);
     }
 }

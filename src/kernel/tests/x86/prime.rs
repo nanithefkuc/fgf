@@ -2411,3 +2411,205 @@ fn mersenne_kernels_avx512_screen_reaches_every_lane() {
         }
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+fn prime_avx2_gather_and_matrix_entries_match_scalar() {
+    let nsrcs = 4usize;
+    let nrows = 3usize;
+
+    // Mersenne31 (4 bytes/lane; 76 bytes = 19 lanes = 2 AVX2 vectors + 3 scalar tail)
+    let m31_row = 76usize;
+    let m31_srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| {
+            (0..m31_row / 4)
+                .flat_map(|i| {
+                    (((i * 1_234_567 + s * 99991 + 17) as u32) % 0x7fff_ffff).to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let m31_src_refs: Vec<&[u8]> = m31_srcs.iter().map(Vec::as_slice).collect();
+    let m31_gather_coeffs: Vec<Elem<Mersenne31>> = (0..nsrcs)
+        .map(|s| Elem::<Mersenne31>::from_raw(((s * 77773 + 5) as u32) % 0x7fff_ffff))
+        .collect();
+    let m31_mat_coeffs: Vec<Elem<Mersenne31>> = (0..nsrcs * nrows)
+        .map(|i| Elem::<Mersenne31>::from_raw(((i * 55553 + 13) as u32) % 0x7fff_ffff))
+        .collect();
+    let m31_init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| {
+            (0..m31_row / 4)
+                .flat_map(|i| (((i * 314_159 + r * 27182 + 3) as u32) % 0x7fff_ffff).to_le_bytes())
+                .collect()
+        })
+        .collect();
+
+    let mut m31_want_gather_add = m31_init[0].clone();
+    let mut m31_want_gather_into = vec![0u8; m31_row];
+    for (c, src) in m31_gather_coeffs.iter().zip(&m31_srcs) {
+        prime::mul_add::<Mersenne31>(&mut m31_want_gather_add, *c, src);
+        prime::mul_add::<Mersenne31>(&mut m31_want_gather_into, *c, src);
+    }
+    let mut m31_want_mat_add = m31_init.clone();
+    let mut m31_want_mat_into = vec![vec![0u8; m31_row]; nrows];
+    for (t, src) in m31_srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = m31_mat_coeffs[t * nrows + r];
+            prime::mul_add::<Mersenne31>(&mut m31_want_mat_add[r], c, src);
+            prime::mul_add::<Mersenne31>(&mut m31_want_mat_into[r], c, src);
+        }
+    }
+    let m31_want_mat_add_flat: Vec<u8> = m31_want_mat_add.iter().flatten().copied().collect();
+    let m31_want_mat_into_flat: Vec<u8> = m31_want_mat_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(x86::mersenne31::mul_add_gather_avx2, |token, entry| {
+        let mut got = m31_init[0].clone();
+        entry(token, &mut got, &m31_gather_coeffs, &m31_src_refs);
+        assert_eq!(got, m31_want_gather_add);
+    });
+    tier_gate::run_entry(x86::mersenne31::mul_into_gather_avx2, |token, entry| {
+        let mut got = m31_init[0].clone();
+        entry(token, &mut got, &m31_gather_coeffs, &m31_src_refs);
+        assert_eq!(got, m31_want_gather_into);
+    });
+    tier_gate::run_entry(x86::mersenne31::mul_add_matrix_avx2, |token, entry| {
+        let mut got: Vec<u8> = m31_init.iter().flatten().copied().collect();
+        entry(
+            token,
+            &mut got,
+            m31_row,
+            nrows,
+            &m31_mat_coeffs,
+            &m31_src_refs,
+        );
+        assert_eq!(got, m31_want_mat_add_flat);
+    });
+    tier_gate::run_entry(x86::mersenne31::mul_into_matrix_avx2, |token, entry| {
+        let mut got: Vec<u8> = m31_init.iter().flatten().copied().collect();
+        entry(
+            token,
+            &mut got,
+            m31_row,
+            nrows,
+            &m31_mat_coeffs,
+            &m31_src_refs,
+        );
+        assert_eq!(got, m31_want_mat_into_flat);
+    });
+    tier_gate::run_entry(x86::mersenne31::mul_add_matrix_rows_avx2, |token, entry| {
+        let mut got = m31_init.clone();
+        let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+        entry(token, &mut refs, &m31_mat_coeffs, &m31_src_refs);
+        assert_eq!(got, m31_want_mat_add);
+    });
+    tier_gate::run_entry(
+        x86::mersenne31::mul_into_matrix_rows_avx2,
+        |token, entry| {
+            let mut got = m31_init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &m31_mat_coeffs, &m31_src_refs);
+            assert_eq!(got, m31_want_mat_into);
+        },
+    );
+
+    // Goldilocks (8 bytes/lane; 88 bytes = 11 lanes = 2 AVX2 vectors + 3 scalar tail)
+    let gld_row = 88usize;
+    let gld_p = crate::field::goldilocks::MODULUS;
+    let gld_srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| {
+            (0..gld_row / 8)
+                .flat_map(|i| {
+                    (((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ ((s as u64 + 1) * 0x1000_0000_0001))
+                        % gld_p)
+                        .to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let gld_src_refs: Vec<&[u8]> = gld_srcs.iter().map(Vec::as_slice).collect();
+    let gld_gather_coeffs: Vec<Elem<Goldilocks>> = (0..nsrcs)
+        .map(|s| Elem::<Goldilocks>::from_raw(((s as u64 + 1) * 0x1234_5678_9abc) % gld_p))
+        .collect();
+    let gld_mat_coeffs: Vec<Elem<Goldilocks>> = (0..nsrcs * nrows)
+        .map(|i| Elem::<Goldilocks>::from_raw(((i as u64 + 1) * 0xfedc_ba98_7654) % gld_p))
+        .collect();
+    let gld_init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| {
+            (0..gld_row / 8)
+                .flat_map(|i| {
+                    (((i as u64).wrapping_mul(0x517c_c1b7_2722_0a95) + (r as u64 + 3) * 19) % gld_p)
+                        .to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut gld_want_gather_add = gld_init[0].clone();
+    let mut gld_want_gather_into = vec![0u8; gld_row];
+    for (c, src) in gld_gather_coeffs.iter().zip(&gld_srcs) {
+        prime::mul_add::<Goldilocks>(&mut gld_want_gather_add, *c, src);
+        prime::mul_add::<Goldilocks>(&mut gld_want_gather_into, *c, src);
+    }
+    let mut gld_want_mat_add = gld_init.clone();
+    let mut gld_want_mat_into = vec![vec![0u8; gld_row]; nrows];
+    for (t, src) in gld_srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = gld_mat_coeffs[t * nrows + r];
+            prime::mul_add::<Goldilocks>(&mut gld_want_mat_add[r], c, src);
+            prime::mul_add::<Goldilocks>(&mut gld_want_mat_into[r], c, src);
+        }
+    }
+    let gld_want_mat_add_flat: Vec<u8> = gld_want_mat_add.iter().flatten().copied().collect();
+    let gld_want_mat_into_flat: Vec<u8> = gld_want_mat_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(x86::goldilocks::mul_add_gather_avx2, |token, entry| {
+        let mut got = gld_init[0].clone();
+        entry(token, &mut got, &gld_gather_coeffs, &gld_src_refs);
+        assert_eq!(got, gld_want_gather_add);
+    });
+    tier_gate::run_entry(x86::goldilocks::mul_into_gather_avx2, |token, entry| {
+        let mut got = gld_init[0].clone();
+        entry(token, &mut got, &gld_gather_coeffs, &gld_src_refs);
+        assert_eq!(got, gld_want_gather_into);
+    });
+    tier_gate::run_entry(x86::goldilocks::mul_add_matrix_avx2, |token, entry| {
+        let mut got: Vec<u8> = gld_init.iter().flatten().copied().collect();
+        entry(
+            token,
+            &mut got,
+            gld_row,
+            nrows,
+            &gld_mat_coeffs,
+            &gld_src_refs,
+        );
+        assert_eq!(got, gld_want_mat_add_flat);
+    });
+    tier_gate::run_entry(x86::goldilocks::mul_into_matrix_avx2, |token, entry| {
+        let mut got: Vec<u8> = gld_init.iter().flatten().copied().collect();
+        entry(
+            token,
+            &mut got,
+            gld_row,
+            nrows,
+            &gld_mat_coeffs,
+            &gld_src_refs,
+        );
+        assert_eq!(got, gld_want_mat_into_flat);
+    });
+    tier_gate::run_entry(x86::goldilocks::mul_add_matrix_rows_avx2, |token, entry| {
+        let mut got = gld_init.clone();
+        let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+        entry(token, &mut refs, &gld_mat_coeffs, &gld_src_refs);
+        assert_eq!(got, gld_want_mat_add);
+    });
+    tier_gate::run_entry(
+        x86::goldilocks::mul_into_matrix_rows_avx2,
+        |token, entry| {
+            let mut got = gld_init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &gld_mat_coeffs, &gld_src_refs);
+            assert_eq!(got, gld_want_mat_into);
+        },
+    );
+}

@@ -112,9 +112,9 @@ pub use recip::{
 };
 pub use scatter::{mul_add_scatter, mul_into_scatter};
 pub use single::{
-    add_assign, add_assign_rows, add_assign_scalar, mul_add, mul_add_with, mul_assign,
-    mul_assign_with, mul_elementwise_assign, mul_elementwise_into, mul_into, mul_into_with,
-    sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
+    add_assign, add_assign_rows, add_assign_scalar, horner_lanes_into, mul_add, mul_add_with,
+    mul_assign, mul_assign_with, mul_elementwise_assign, mul_elementwise_into, mul_into,
+    mul_into_with, sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
 };
 
 #[cfg(feature = "alloc")]
@@ -125,7 +125,8 @@ pub use coefficient::{CoeffMatrix, CoeffRef, CoeffVec, CoeffVecRef};
 pub use gather::{mul_add_gather_with, mul_into_gather_with};
 #[cfg(feature = "alloc")]
 pub use matrix::{
-    mul_add_matrix_at_with, mul_add_matrix_with, mul_into_matrix_at_with, mul_into_matrix_with,
+    mul_add_matrix_at_with, mul_add_matrix_rows_with, mul_add_matrix_with, mul_into_matrix_at_with,
+    mul_into_matrix_rows_with, mul_into_matrix_with,
 };
 #[cfg(feature = "alloc")]
 pub use packing::{pack_to_vec, unpack_to_vec};

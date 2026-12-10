@@ -234,6 +234,147 @@ pub fn mul_into_matrix_with<F: FieldBuffer>(
     );
 }
 
+/// Applies many sources to independent mutable destination row slices using a
+/// prepared source-major coefficient matrix:
+/// `dsts[j] += sum_t coeffs[t][j] * srcs[t]`.
+///
+/// Unlike [`mul_add_matrix_with`] (contiguous slab) and
+/// [`mul_add_matrix_at_with`] (offsets into one buffer), the borrow checker
+/// guarantees pairwise disjointness of `dsts`, so no runtime overlap check or
+/// staging buffer copy is required.
+///
+/// # Panics
+/// Panics unless `dsts.len() == coeffs.output_count()`,
+/// `coeffs.source_count() == srcs.len()`, every destination and source slice
+/// shares the same whole-element byte length.
+#[cfg(feature = "alloc")]
+pub fn mul_add_matrix_rows_with<F: FieldBuffer>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &CoeffMatrix<F>,
+    srcs: &[&[u8]],
+) {
+    let nrows = coeffs.output_count();
+    assert_eq!(
+        dsts.len(),
+        nrows,
+        "mul_add_matrix_rows_with: matrix has {nrows} outputs but there are {} destinations",
+        dsts.len(),
+    );
+    assert_eq!(
+        coeffs.source_count(),
+        srcs.len(),
+        "mul_add_matrix_rows_with: matrix holds coefficients for {} sources but there are {}",
+        coeffs.source_count(),
+        srcs.len(),
+    );
+    let row_len = if let Some(first) = dsts.first() {
+        first.len()
+    } else if let Some(first) = srcs.first() {
+        first.len()
+    } else {
+        0
+    };
+    check_width::<F>("mul_add_matrix_rows_with", "row_len", row_len);
+    for (index, dst) in dsts.iter().enumerate() {
+        assert_eq!(
+            dst.len(),
+            row_len,
+            "mul_add_matrix_rows_with: destination {index} is {} bytes, expected {row_len}",
+            dst.len(),
+        );
+    }
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            src.len(),
+            row_len,
+            "mul_add_matrix_rows_with: source {index} is {} bytes, expected {row_len}",
+            src.len(),
+        );
+    }
+    if nrows == 0 || row_len == 0 || srcs.is_empty() {
+        return;
+    }
+    F::mul_add_matrix_rows_plan(
+        RawDispatch,
+        dsts,
+        coeffs.values.as_ref(),
+        coeffs.prepared.as_ref(),
+        srcs,
+    );
+}
+
+/// Overwrites independent mutable destination row slices with field dot
+/// products using a prepared source-major coefficient matrix:
+/// `dsts[j] = sum_t coeffs[t][j] * srcs[t]`.
+///
+/// The overwrite counterpart of [`mul_add_matrix_rows_with`].
+///
+/// # Panics
+/// Panics unless `dsts.len() == coeffs.output_count()`,
+/// `coeffs.source_count() == srcs.len()`, and every destination and source
+/// slice shares the same whole-element byte length.
+#[cfg(feature = "alloc")]
+pub fn mul_into_matrix_rows_with<F: FieldBuffer>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &CoeffMatrix<F>,
+    srcs: &[&[u8]],
+) {
+    let nrows = coeffs.output_count();
+    assert_eq!(
+        dsts.len(),
+        nrows,
+        "mul_into_matrix_rows_with: matrix has {nrows} outputs but there are {} destinations",
+        dsts.len(),
+    );
+    assert_eq!(
+        coeffs.source_count(),
+        srcs.len(),
+        "mul_into_matrix_rows_with: matrix holds coefficients for {} sources but there are {}",
+        coeffs.source_count(),
+        srcs.len(),
+    );
+    let row_len = if let Some(first) = dsts.first() {
+        first.len()
+    } else if let Some(first) = srcs.first() {
+        first.len()
+    } else {
+        0
+    };
+    check_width::<F>("mul_into_matrix_rows_with", "row_len", row_len);
+    for (index, dst) in dsts.iter().enumerate() {
+        assert_eq!(
+            dst.len(),
+            row_len,
+            "mul_into_matrix_rows_with: destination {index} is {} bytes, expected {row_len}",
+            dst.len(),
+        );
+    }
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            src.len(),
+            row_len,
+            "mul_into_matrix_rows_with: source {index} is {} bytes, expected {row_len}",
+            src.len(),
+        );
+    }
+    if nrows == 0 || row_len == 0 {
+        return;
+    }
+    if srcs.is_empty() {
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        return;
+    }
+    F::mul_into_matrix_rows_plan(
+        RawDispatch,
+        dsts,
+        coeffs.values.as_ref(),
+        coeffs.prepared.as_ref(),
+        srcs,
+    );
+}
+
 /// Applies many sources to many disjoint rows scattered through `dst`: for each
 /// `(coeffs, src)` term, `dst[row_starts[j]..][..row_len] += coeffs[j] * src`
 /// for every `j` in `0..row_starts.len()`.
