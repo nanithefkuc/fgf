@@ -311,6 +311,44 @@ pub(crate) trait KernelDispatch: Field {
         srcs: &[&[u8]],
     );
 
+    /// Prepared-plan matrix accumulation into independent mutable destination
+    /// row slices: for each output row `j`,
+    /// `dsts[j] += sum_t coeffs[t][j] * srcs[t]`.
+    #[cfg(feature = "alloc")]
+    fn mul_add_matrix_rows_plan(
+        _proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<Self>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        let nrows = dsts.len();
+        let _ = values;
+        for (term, &src) in srcs.iter().enumerate() {
+            let start = term * nrows;
+            for (row, dst) in dsts.iter_mut().enumerate() {
+                Self::mul_add(RawDispatch, dst, &coeffs[start + row], src);
+            }
+        }
+    }
+
+    /// Prepared-plan matrix overwrite into independent mutable destination
+    /// row slices: for each output row `j`,
+    /// `dsts[j] = sum_t coeffs[t][j] * srcs[t]`.
+    #[cfg(feature = "alloc")]
+    fn mul_into_matrix_rows_plan(
+        _proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<Self>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        Self::mul_add_matrix_rows_plan(RawDispatch, dsts, values, coeffs, srcs);
+    }
+
     /// Many sources into many disjoint rows scattered through `dst`: for
     /// each `(coeffs, src)` term, `dst[row_starts[j]..][..row_len] +=
     /// coeffs[j] * src` for every `j`.
@@ -401,6 +439,28 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst[i] *= src[i]`, elementwise, in place.
     fn mul_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]);
+
+    /// Fused lane-parallel Horner evaluation: evaluates the polynomial with
+    /// packed little-endian coefficients `coeffs` (low-degree first) at every
+    /// packed point in `points`, writing the canonical results into `dst`.
+    fn horner_lanes_into(_proof: RawDispatch, dst: &mut [u8], points: &[u8], coeffs: &[u8])
+    where
+        Self: crate::field::FieldBuffer,
+    {
+        let count = coeffs.len() / Self::BYTES;
+        if count == 0 {
+            dst.fill(0);
+            return;
+        }
+        let lead = Self::decode(&coeffs[(count - 1) * Self::BYTES..]);
+        dst.fill(0);
+        Self::add_assign_scalar(RawDispatch, dst, &Self::prepare(RawDispatch, lead));
+        for index in (0..count - 1).rev() {
+            let value = Self::decode(&coeffs[index * Self::BYTES..(index + 1) * Self::BYTES]);
+            Self::mul_elementwise_assign(RawDispatch, dst, points);
+            Self::add_assign_scalar(RawDispatch, dst, &Self::prepare(RawDispatch, value));
+        }
+    }
 
     /// `dst[i] += value`, one field element broadcast across every lane.
     fn add_assign_scalar(_proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared);

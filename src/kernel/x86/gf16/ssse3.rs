@@ -17,9 +17,7 @@
 use super::{TERM_TILE, check_elements, swap_mask_ssse3};
 use crate::field::binary::byte::ScaleTable;
 use crate::kernel::Matrix;
-use crate::kernel::gf16::{
-    Coeffs, mul_add_scalar, mul_assign_scalar, mul_into_scalar, tail_product,
-};
+use crate::kernel::gf16::{Coeffs, mul_add_scalar, mul_assign_scalar, mul_into_scalar};
 use crate::kernel::proven_checks::check_terms;
 use crate::kernel::tables::{NibbleFactors, TowerTables};
 use crate::kernel::x86::gf8;
@@ -609,16 +607,27 @@ pub fn mul_elementwise_ssse3(
         );
         _mm_storeu_si128(dst_lane, product);
     }
-    for (d, (x, y)) in dst_rest
-        .chunks_exact_mut(2)
-        .zip(a_rest.chunks_exact(2).zip(b_rest.chunks_exact(2)))
-    {
-        d.copy_from_slice(&tail_product(
-            [x[0], x[1]],
-            [y[0], y[1]],
-            delta.coeff,
-            reduction,
-        ));
+    if !dst_rest.is_empty() {
+        let len = dst_rest.len();
+        let mut x_buf = [0u8; 16];
+        let mut y_buf = [0u8; 16];
+        let mut out_buf = [0u8; 16];
+        x_buf[..len].copy_from_slice(a_rest);
+        y_buf[..len].copy_from_slice(b_rest);
+        let x = _mm_loadu_si128(&x_buf);
+        let y = _mm_loadu_si128(&y_buf);
+        let direct = gf8::multiply_vectors_ssse3(x, y, reduction);
+        let crossed = gf8::multiply_vectors_ssse3(x, _mm_shuffle_epi8(y, swap), reduction);
+        let delta_bd = scale_delta(_mm_shuffle_epi8(direct, swap), delta_lo, delta_hi, nibble);
+        let constant = _mm_xor_si128(direct, delta_bd);
+        let cross_sum = _mm_xor_si128(crossed, _mm_shuffle_epi8(crossed, swap));
+        let extension = _mm_xor_si128(cross_sum, direct);
+        let product = _mm_xor_si128(
+            _mm_and_si128(constant, even),
+            _mm_andnot_si128(even, extension),
+        );
+        _mm_storeu_si128(&mut out_buf, product);
+        dst_rest.copy_from_slice(&out_buf[..len]);
     }
 }
 
@@ -664,8 +673,26 @@ pub fn mul_elementwise_assign_ssse3(
         );
         _mm_storeu_si128(dst_lane, product);
     }
-    for (d, y) in dst_rest.chunks_exact_mut(2).zip(src_rest.chunks_exact(2)) {
-        let product = tail_product([d[0], d[1]], [y[0], y[1]], delta.coeff, reduction);
-        d.copy_from_slice(&product);
+    if !dst_rest.is_empty() {
+        let len = dst_rest.len();
+        let mut x_buf = [0u8; 16];
+        let mut y_buf = [0u8; 16];
+        let mut out_buf = [0u8; 16];
+        x_buf[..len].copy_from_slice(dst_rest);
+        y_buf[..len].copy_from_slice(src_rest);
+        let x = _mm_loadu_si128(&x_buf);
+        let y = _mm_loadu_si128(&y_buf);
+        let direct = gf8::multiply_vectors_ssse3(x, y, reduction);
+        let crossed = gf8::multiply_vectors_ssse3(x, _mm_shuffle_epi8(y, swap), reduction);
+        let delta_bd = scale_delta(_mm_shuffle_epi8(direct, swap), delta_lo, delta_hi, nibble);
+        let constant = _mm_xor_si128(direct, delta_bd);
+        let cross_sum = _mm_xor_si128(crossed, _mm_shuffle_epi8(crossed, swap));
+        let extension = _mm_xor_si128(cross_sum, direct);
+        let product = _mm_xor_si128(
+            _mm_and_si128(constant, even),
+            _mm_andnot_si128(even, extension),
+        );
+        _mm_storeu_si128(&mut out_buf, product);
+        dst_rest.copy_from_slice(&out_buf[..len]);
     }
 }

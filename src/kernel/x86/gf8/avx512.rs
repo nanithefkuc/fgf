@@ -21,8 +21,8 @@ mod single;
 pub use elementwise::{mul_elementwise_assign_avx512, mul_elementwise_avx512};
 pub use gather::mul_add_gather_avx512;
 pub use matrix::{
-    mul_add_matrix_at_avx512_with, mul_add_matrix_avx512_with, mul_into_matrix_at_avx512_with,
-    mul_into_matrix_avx512_with,
+    mul_add_matrix_at_avx512_with, mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with,
+    mul_into_matrix_at_avx512_with, mul_into_matrix_avx512_with, mul_into_matrix_rows_avx512_with,
 };
 pub use scatter::mul_add_scatter_avx512;
 pub use single::{mul_add_avx512, mul_assign_avx512, mul_into_avx512};

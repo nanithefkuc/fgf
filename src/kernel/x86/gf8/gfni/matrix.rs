@@ -306,3 +306,120 @@ fn matrix_at_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERW
         g += width;
     }
 }
+
+/// [`mul_add_matrix_gfni_with`] into independent mutable row slices.
+///
+/// The borrow checker guarantees pairwise disjointness of `dsts`, so no
+/// runtime overlap check or staging copy is needed.
+///
+/// # Panics
+/// Panics unless every destination and source slice has equal length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_add_matrix_rows_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
+    _token: archmage::X64V3GfniCryptoToken,
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+) {
+    if dsts.is_empty() || terms.len() == 0 {
+        return;
+    }
+    let row_len = dsts[0].len();
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for term in 0..terms.len() {
+        assert_eq!(terms.source(term).len(), row_len);
+    }
+    if row_len == 0 {
+        return;
+    }
+    mul_matrix_rows_impl::<NATIVE, M, false>(dsts, row_len, terms);
+}
+
+/// Overwrite counterpart of [`mul_add_matrix_rows_gfni_with`].
+///
+/// # Panics
+/// Panics unless every destination and source slice has equal length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_matrix_rows_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
+    _token: archmage::X64V3GfniCryptoToken,
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+) {
+    if dsts.is_empty() {
+        return;
+    }
+    let row_len = dsts[0].len();
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for term in 0..terms.len() {
+        assert_eq!(terms.source(term).len(), row_len);
+    }
+    if row_len == 0 {
+        return;
+    }
+    if terms.len() == 0 {
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        return;
+    }
+    mul_matrix_rows_impl::<NATIVE, M, true>(dsts, row_len, terms);
+}
+
+#[archmage::rite(v3_gfni_crypto)]
+fn mul_matrix_rows_impl<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
+    dsts: &mut [&mut [u8]],
+    row_len: usize,
+    terms: &M,
+) {
+    if !gfni_column_blocked(dsts.len(), row_len, terms.len()) {
+        matrix_rows_block::<NATIVE, M, OVERWRITE>(dsts, row_len, 0, row_len, terms);
+        return;
+    }
+    for (start, len) in column_blocks(row_len, 0) {
+        let window = ColumnWindow::new(terms, start, len);
+        matrix_rows_block::<NATIVE, _, OVERWRITE>(dsts, row_len, start, len, &window);
+    }
+}
+
+/// Independent-slice row-group walk over one column block.
+///
+/// Residue: stages raw `*mut u8` pointers for each group's slices into the
+/// shared `matrix_group` body.
+#[allow(unsafe_code)]
+#[archmage::rite(v3_gfni_crypto)]
+fn matrix_rows_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
+    dsts: &mut [&mut [u8]],
+    row_len: usize,
+    block_start: usize,
+    block_len: usize,
+    terms: &M,
+) {
+    debug_assert!(block_start + block_len <= row_len);
+    let nrows = dsts.len();
+    let mut g = 0;
+    while g < nrows {
+        let width = group_rows(nrows, g, terms.len());
+        let mut ptrs = [core::ptr::null_mut::<u8>(); MAX_GROUP_ROWS];
+        for (j, slot) in ptrs[..width].iter_mut().enumerate() {
+            // SAFETY:
+            // MEMORY VALIDITY
+            // SINCE: `dsts[g + j].len() == row_len` was asserted by the entry
+            //        and `block_start + block_len <= row_len`.
+            // THUS: the staged pointer addresses an in-bounds, whole block of
+            //       its destination slice.
+            //
+            // ALIASING
+            // SINCE: `dsts` is `&mut [&mut [u8]]`, so Rust's borrow checker
+            //        guarantees all slices are pairwise disjoint.
+            // THUS: no row's store conflicts with another row's window.
+            *slot = unsafe { dsts[g + j].as_mut_ptr().add(block_start) };
+        }
+        matrix_group::<NATIVE, M, OVERWRITE>(&ptrs[..width], block_len, g, terms);
+        g += width;
+    }
+}

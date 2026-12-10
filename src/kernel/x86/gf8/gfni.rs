@@ -26,11 +26,11 @@ mod matrix;
 mod scatter;
 mod single;
 
-pub use elementwise::{mul_elementwise_assign_gfni, mul_elementwise_gfni};
+pub use elementwise::{horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni};
 pub use gather::mul_add_gather_gfni;
 pub use matrix::{
-    mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_into_matrix_at_gfni_with,
-    mul_into_matrix_gfni_with,
+    mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
+    mul_into_matrix_at_gfni_with, mul_into_matrix_gfni_with, mul_into_matrix_rows_gfni_with,
 };
 pub use scatter::mul_add_scatter_gfni;
 pub use single::{mul_add_gfni, mul_assign_gfni, mul_into_gfni};
@@ -105,7 +105,7 @@ pub(super) fn brem_gfni<const NATIVE: bool>(dst: &mut [u8], coeff: Prepared, src
 #[inline]
 pub(super) fn factor_word_gfni<const NATIVE: bool>(coeff: Prepared) -> u64 {
     if NATIVE {
-        u64::from(coeff.byte())
+        u64::from_ne_bytes([coeff.byte(); 8])
     } else {
         coeff.affine
     }
@@ -115,10 +115,6 @@ pub(super) fn factor_word_gfni<const NATIVE: bool>(coeff: Prepared) -> u64 {
 #[inline]
 #[archmage::rite(v3_gfni_crypto)]
 pub(super) fn wfactor_gfni<const NATIVE: bool>(word: u64) -> __m256i {
-    if NATIVE {
-        // The byte fields park the coefficient in the word's low byte.
-        _mm256_set1_epi8(word.to_le_bytes()[0].cast_signed())
-    } else {
-        _mm256_set1_epi64x(word.cast_signed())
-    }
+    let _ = NATIVE;
+    _mm256_set1_epi64x(word.cast_signed())
 }

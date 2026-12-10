@@ -309,3 +309,32 @@ pub fn sub_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     check_width::<F>("sub_assign_scalar", "dst", dst.len());
     F::sub_assign_scalar(RawDispatch, dst, &F::prepare(RawDispatch, value));
 }
+
+/// Fused lane-parallel Horner evaluation: evaluates the polynomial with packed
+/// little-endian coefficients `coeffs` (low-degree first,
+/// `c_0 + c_1*x + ... + c_{d}*x^d`) at every packed point in `points`, writing
+/// the results into `dst`.
+///
+/// Equivalent to repeated `dst = dst * points + c_i` from high degree to low
+/// degree, fused so point vectors and accumulators remain register-resident
+/// across Horner steps. An empty `coeffs` slice writes canonical zero lanes;
+/// empty `dst`/`points` slices are a no-op.
+///
+/// # Panics
+/// Panics unless `dst` and `points` have equal whole-element byte lengths and
+/// `coeffs` has a whole-element byte length.
+#[inline]
+pub fn horner_lanes_into<F: FieldBuffer>(dst: &mut [u8], points: &[u8], coeffs: &[u8]) {
+    check_pair::<F>(
+        "horner_lanes_into",
+        "dst",
+        dst.len(),
+        "points",
+        points.len(),
+    );
+    check_width::<F>("horner_lanes_into", "coeffs", coeffs.len());
+    if dst.is_empty() {
+        return;
+    }
+    F::horner_lanes_into(RawDispatch, dst, points, coeffs);
+}

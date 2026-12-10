@@ -545,3 +545,347 @@ pub fn canonicalize_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8]) {
     }
     super::sse42::canonicalize_assign_sse42(_token.v2(), tail);
 }
+
+/// Fused gather accumulation: `dst += sum_t coeffs[t] * srcs[t] (mod p)`, AVX2.
+///
+/// # Panics
+/// Panics unless `coeffs.len() == srcs.len()` and every slice has equal
+/// whole-element length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_add_gather_avx2(
+    _token: archmage::X64V3Token,
+    dst: &mut [u8],
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    gather_impl_avx2::<false>(dst, coeffs, srcs);
+}
+
+/// Fused gather overwrite: `dst = sum_t coeffs[t] * srcs[t] (mod p)`, AVX2.
+///
+/// # Panics
+/// Panics unless `coeffs.len() == srcs.len()` and every slice has equal
+/// whole-element length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_gather_avx2(
+    _token: archmage::X64V3Token,
+    dst: &mut [u8],
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    gather_impl_avx2::<true>(dst, coeffs, srcs);
+}
+
+#[archmage::rite(v3, import_intrinsics)]
+fn gather_impl_avx2<const OVERWRITE: bool>(
+    dst: &mut [u8],
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    check_elem_multiple("mersenne31::gather_avx2", dst.len(), 4);
+    assert_eq!(coeffs.len(), srcs.len());
+    for &src in srcs {
+        assert_eq!(src.len(), dst.len());
+    }
+    if dst.is_empty() {
+        return;
+    }
+    if srcs.is_empty() {
+        if OVERWRITE {
+            dst.fill(0);
+        }
+        return;
+    }
+    if !OVERWRITE && coeffs.iter().all(|c| c.to_raw() == 0) {
+        return;
+    }
+    let p = _mm256_set1_epi32(P);
+    let full = dst.len() / 32 * 32;
+    for offset in (0..full).step_by(32) {
+        let mut acc = if OVERWRITE {
+            _mm256_setzero_si256()
+        } else {
+            let lane: &[u8; 32] = dst[offset..offset + 32].try_into().expect("32-byte lane");
+            min_chain_avx2(_mm256_loadu_si256(lane), p)
+        };
+        for (&coeff, &src) in coeffs.iter().zip(srcs) {
+            let raw = coeff.to_raw();
+            if raw == 0 {
+                continue;
+            }
+            let lane: &[u8; 32] = src[offset..offset + 32].try_into().expect("32-byte lane");
+            let x = mul_input(_mm256_loadu_si256(lane), p);
+            let prod = if raw == 1 {
+                min_chain_avx2(x, p)
+            } else {
+                mulmod_avx2(x, _mm256_set1_epi32(raw.cast_signed()), p)
+            };
+            let sum = _mm256_add_epi32(acc, prod);
+            acc = _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p));
+        }
+        let lane: &mut [u8; 32] = (&mut dst[offset..offset + 32])
+            .try_into()
+            .expect("32-byte lane");
+        _mm256_storeu_si256(lane, acc);
+    }
+    if full < dst.len() {
+        let tail = &mut dst[full..];
+        if OVERWRITE {
+            tail.fill(0);
+        }
+        for (&coeff, &src) in coeffs.iter().zip(srcs) {
+            prime::mul_add::<Mersenne31>(tail, coeff, &src[full..]);
+        }
+    }
+}
+
+/// Fused matrix accumulation into contiguous rows:
+/// `rows[j] += sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX2.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_add_matrix_avx2(
+    _token: archmage::X64V3Token,
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    matrix_contiguous_impl_avx2::<false>(rows, row_len, nrows, coeffs, srcs);
+}
+
+/// Fused matrix overwrite into contiguous rows:
+/// `rows[j] = sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX2.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_matrix_avx2(
+    _token: archmage::X64V3Token,
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    matrix_contiguous_impl_avx2::<true>(rows, row_len, nrows, coeffs, srcs);
+}
+
+#[archmage::rite(v3, import_intrinsics)]
+fn matrix_contiguous_impl_avx2<const OVERWRITE: bool>(
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    check_elem_multiple("mersenne31::matrix_avx2", row_len, 4);
+    let used = nrows
+        .checked_mul(row_len)
+        .expect("mersenne31::matrix_avx2: row geometry overflows");
+    assert!(rows.len() >= used);
+    for &src in srcs {
+        assert_eq!(src.len(), row_len);
+    }
+    assert_eq!(coeffs.len(), srcs.len() * nrows);
+    if nrows == 0 || row_len == 0 {
+        return;
+    }
+    if srcs.is_empty() {
+        if OVERWRITE {
+            rows[..used].fill(0);
+        }
+        return;
+    }
+    let p = _mm256_set1_epi32(P);
+    let mut iter = rows[..used].chunks_exact_mut(row_len);
+    let mut first = 0;
+    while first + 4 <= nrows {
+        let group: [&mut [u8]; 4] = core::array::from_fn(|_| iter.next().expect("checked rows"));
+        matrix_group_avx2::<4, OVERWRITE>(group, first, nrows, row_len, coeffs, srcs, p);
+        first += 4;
+    }
+    if first + 2 <= nrows {
+        let group: [&mut [u8]; 2] = core::array::from_fn(|_| iter.next().expect("checked rows"));
+        matrix_group_avx2::<2, OVERWRITE>(group, first, nrows, row_len, coeffs, srcs, p);
+        first += 2;
+    }
+    if first < nrows {
+        let group: [&mut [u8]; 1] = [iter.next().expect("checked rows")];
+        matrix_group_avx2::<1, OVERWRITE>(group, first, nrows, row_len, coeffs, srcs, p);
+    }
+}
+
+/// Fused matrix accumulation into independent row slices:
+/// `dsts[j] += sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX2.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_add_matrix_rows_avx2(
+    _token: archmage::X64V3Token,
+    dsts: &mut [&mut [u8]],
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    matrix_rows_impl_avx2::<false>(dsts, coeffs, srcs);
+}
+
+/// Fused matrix overwrite into independent row slices:
+/// `dsts[j] = sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX2.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_matrix_rows_avx2(
+    _token: archmage::X64V3Token,
+    dsts: &mut [&mut [u8]],
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    matrix_rows_impl_avx2::<true>(dsts, coeffs, srcs);
+}
+
+#[archmage::rite(v3, import_intrinsics)]
+fn matrix_rows_impl_avx2<const OVERWRITE: bool>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+) {
+    let nrows = dsts.len();
+    if nrows == 0 {
+        return;
+    }
+    let row_len = dsts[0].len();
+    check_elem_multiple("mersenne31::matrix_rows_avx2", row_len, 4);
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for &src in srcs {
+        assert_eq!(src.len(), row_len);
+    }
+    assert_eq!(coeffs.len(), srcs.len() * nrows);
+    if row_len == 0 {
+        return;
+    }
+    if srcs.is_empty() {
+        if OVERWRITE {
+            for dst in dsts.iter_mut() {
+                dst.fill(0);
+            }
+        }
+        return;
+    }
+    let p = _mm256_set1_epi32(P);
+    let mut rest: &mut [&mut [u8]] = dsts;
+    let mut first = 0;
+    while first + 4 <= nrows {
+        let (head, tail) = rest.split_at_mut(4);
+        let [r0, r1, r2, r3] = head else {
+            unreachable!()
+        };
+        matrix_group_avx2::<4, OVERWRITE>([r0, r1, r2, r3], first, nrows, row_len, coeffs, srcs, p);
+        rest = tail;
+        first += 4;
+    }
+    if first + 2 <= nrows {
+        let (head, tail) = rest.split_at_mut(2);
+        let [r0, r1] = head else { unreachable!() };
+        matrix_group_avx2::<2, OVERWRITE>([r0, r1], first, nrows, row_len, coeffs, srcs, p);
+        rest = tail;
+        first += 2;
+    }
+    if first < nrows {
+        let [r0] = rest else { unreachable!() };
+        matrix_group_avx2::<1, OVERWRITE>([r0], first, nrows, row_len, coeffs, srcs, p);
+    }
+}
+
+#[archmage::rite(v3, import_intrinsics)]
+fn matrix_group_avx2<const N: usize, const OVERWRITE: bool>(
+    mut rows: [&mut [u8]; N],
+    first: usize,
+    nrows: usize,
+    row_len: usize,
+    coeffs: &[Elem<Mersenne31>],
+    srcs: &[&[u8]],
+    p: __m256i,
+) {
+    let full = row_len / 32 * 32;
+    let active: [bool; N] = if OVERWRITE {
+        [true; N]
+    } else {
+        core::array::from_fn(|k| {
+            (0..srcs.len()).any(|t| coeffs[t * nrows + first + k].to_raw() != 0)
+        })
+    };
+    if !OVERWRITE && !active.iter().any(|&a| a) {
+        return;
+    }
+    for offset in (0..full).step_by(32) {
+        let mut acc: [__m256i; N] = if OVERWRITE {
+            [_mm256_setzero_si256(); N]
+        } else {
+            core::array::from_fn(|k| {
+                if !active[k] {
+                    return _mm256_setzero_si256();
+                }
+                let lane: &[u8; 32] = rows[k][offset..offset + 32]
+                    .try_into()
+                    .expect("32-byte lane");
+                min_chain_avx2(_mm256_loadu_si256(lane), p)
+            })
+        };
+        for (term, &src) in srcs.iter().enumerate() {
+            let lane: &[u8; 32] = src[offset..offset + 32].try_into().expect("32-byte lane");
+            let x = mul_input(_mm256_loadu_si256(lane), p);
+            let base = term * nrows + first;
+            for (k, a) in acc.iter_mut().enumerate() {
+                let raw = coeffs[base + k].to_raw();
+                if raw == 0 {
+                    continue;
+                }
+                let prod = if raw == 1 {
+                    min_chain_avx2(x, p)
+                } else {
+                    mulmod_avx2(x, _mm256_set1_epi32(raw.cast_signed()), p)
+                };
+                let sum = _mm256_add_epi32(*a, prod);
+                *a = _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p));
+            }
+        }
+        for (k, (row, value)) in rows.iter_mut().zip(acc).enumerate() {
+            if !active[k] {
+                continue;
+            }
+            let lane: &mut [u8; 32] = (&mut row[offset..offset + 32])
+                .try_into()
+                .expect("32-byte lane");
+            _mm256_storeu_si256(lane, value);
+        }
+    }
+    if full < row_len {
+        for (k, row) in rows.iter_mut().enumerate() {
+            let tail = &mut row[full..];
+            if OVERWRITE {
+                tail.fill(0);
+            }
+            for (term, &src) in srcs.iter().enumerate() {
+                let coeff = coeffs[term * nrows + first + k];
+                prime::mul_add::<Mersenne31>(tail, coeff, &src[full..]);
+            }
+        }
+    }
+}

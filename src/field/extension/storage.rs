@@ -392,6 +392,39 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         srcs: &[&[u8]],
     );
 
+    /// `KernelDispatch::mul_add_matrix_rows_plan`.
+    #[cfg(feature = "alloc")]
+    fn mul_add_matrix_rows_plan<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        _values: &[Elem<F>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        let nrows = dsts.len();
+        for (term, &src) in srcs.iter().enumerate() {
+            let start = term * nrows;
+            for (row, dst) in dsts.iter_mut().enumerate() {
+                Self::mul_add::<F>(RawDispatch, dst, &coeffs[start + row], src);
+            }
+        }
+    }
+
+    /// `KernelDispatch::mul_into_matrix_rows_plan`.
+    #[cfg(feature = "alloc")]
+    fn mul_into_matrix_rows_plan<F: StorageRow<B, D, Self>>(
+        proof: RawDispatch,
+        dsts: &mut [&mut [u8]],
+        values: &[Elem<F>],
+        coeffs: &[Self::Prepared],
+        srcs: &[&[u8]],
+    ) {
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        Self::mul_add_matrix_rows_plan::<F>(proof, dsts, values, coeffs, srcs);
+    }
+
     /// `KernelDispatch::mul_add_matrix_at`.
     fn mul_add_matrix_at<F: StorageRow<B, D, Self>>(
         proof: RawDispatch,
@@ -457,6 +490,28 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         dst: &mut [u8],
         src: &[u8],
     );
+
+    /// `KernelDispatch::horner_lanes_into`.
+    fn horner_lanes_into<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        points: &[u8],
+        coeffs: &[u8],
+    ) {
+        let count = coeffs.len() / F::BYTES;
+        if count == 0 {
+            dst.fill(0);
+            return;
+        }
+        let lead = F::decode(&coeffs[(count - 1) * F::BYTES..]);
+        dst.fill(0);
+        Self::add_assign_scalar::<F>(RawDispatch, dst, &Self::prepare::<F>(RawDispatch, lead));
+        for index in (0..count - 1).rev() {
+            let value = F::decode(&coeffs[index * F::BYTES..(index + 1) * F::BYTES]);
+            Self::mul_elementwise_assign::<F>(RawDispatch, dst, points);
+            Self::add_assign_scalar::<F>(RawDispatch, dst, &Self::prepare::<F>(RawDispatch, value));
+        }
+    }
 
     /// `KernelDispatch::add_assign_scalar`.
     fn add_assign_scalar<F: StorageRow<B, D, Self>>(

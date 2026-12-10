@@ -1162,3 +1162,152 @@ fn matrix_at_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DI
         matrix_rows1::<M, OVERWRITE, DIRECT>(ptr, block_len, g, terms);
     }
 }
+
+/// [`mul_add_matrix_avx512_with`] into independent mutable row slices.
+///
+/// # Panics
+/// Panics unless every destination and source slice has equal length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_add_matrix_rows_avx512_with<M: Matrix<Prepared> + ?Sized>(
+    _token: archmage::X64V4xToken,
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+) {
+    if dsts.is_empty() || terms.len() == 0 {
+        return;
+    }
+    let row_len = dsts[0].len();
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for term in 0..terms.len() {
+        assert_eq!(terms.source(term).len(), row_len);
+    }
+    if row_len == 0 {
+        return;
+    }
+    mul_matrix_rows_impl::<M, false>(dsts, row_len, terms);
+}
+
+/// Overwrite counterpart of [`mul_add_matrix_rows_avx512_with`].
+///
+/// # Panics
+/// Panics unless every destination and source slice has equal length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub fn mul_into_matrix_rows_avx512_with<M: Matrix<Prepared> + ?Sized>(
+    _token: archmage::X64V4xToken,
+    dsts: &mut [&mut [u8]],
+    terms: &M,
+) {
+    if dsts.is_empty() {
+        return;
+    }
+    let row_len = dsts[0].len();
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for term in 0..terms.len() {
+        assert_eq!(terms.source(term).len(), row_len);
+    }
+    if row_len == 0 {
+        return;
+    }
+    if terms.len() == 0 {
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        return;
+    }
+    mul_matrix_rows_impl::<M, true>(dsts, row_len, terms);
+}
+
+#[archmage::rite(v4x, import_intrinsics)]
+fn mul_matrix_rows_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
+    dsts: &mut [&mut [u8]],
+    row_len: usize,
+    terms: &M,
+) {
+    if row_len < MATRIX_RESOLVE_MIN {
+        matrix_rows_block::<M, OVERWRITE, true>(dsts, row_len, 0, row_len, terms);
+        return;
+    }
+    if !column_blocked(dsts.len(), row_len) {
+        matrix_rows_block::<M, OVERWRITE, false>(dsts, row_len, 0, row_len, terms);
+        return;
+    }
+    let head = aligned_head(dsts[0].as_ptr(), row_len);
+    for (start, len) in column_blocks(row_len, head) {
+        let window = ColumnWindow::new(terms, start, len);
+        matrix_rows_block::<_, OVERWRITE, false>(dsts, row_len, start, len, &window);
+    }
+}
+
+/// Independent-slice row-group walk over one column block.
+///
+/// Residue: stages raw `*mut u8` pointers for each group's slices into the
+/// shared `matrix_rows4`/`matrix_rows2`/`matrix_rows1` bodies.
+#[allow(unsafe_code)]
+#[archmage::rite(v4x, import_intrinsics)]
+fn matrix_rows_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
+    dsts: &mut [&mut [u8]],
+    row_len: usize,
+    block_start: usize,
+    block_len: usize,
+    terms: &M,
+) {
+    debug_assert!(block_start + block_len <= row_len);
+    let nrows = dsts.len();
+    let mut g = 0;
+    while g + 4 <= nrows {
+        // SAFETY:
+        // MEMORY VALIDITY
+        // SINCE: `dsts[g..g + 4]` each have length `row_len` (asserted by the
+        //        entry) and `block_start + block_len <= row_len`.
+        // THUS: each staged pointer addresses an in-bounds, whole block of its
+        //       destination slice.
+        //
+        // ALIASING
+        // SINCE: `dsts` is `&mut [&mut [u8]]`, so Rust's borrow checker
+        //        guarantees all slices are pairwise disjoint.
+        // THUS: no row's store conflicts with another row's window.
+        let ptrs = unsafe {
+            [
+                dsts[g].as_mut_ptr().add(block_start),
+                dsts[g + 1].as_mut_ptr().add(block_start),
+                dsts[g + 2].as_mut_ptr().add(block_start),
+                dsts[g + 3].as_mut_ptr().add(block_start),
+            ]
+        };
+        matrix_rows4::<M, OVERWRITE, DIRECT>(ptrs, block_len, g, terms);
+        g += 4;
+    }
+    if g + 2 <= nrows {
+        // SAFETY:
+        // MEMORY VALIDITY
+        // SINCE: as for the four-row group above, `dsts[g]` and `dsts[g + 1]`
+        //        each have length `row_len >= block_start + block_len`.
+        // THUS: each staged pointer addresses an in-bounds, whole block.
+        //
+        // ALIASING
+        // SINCE: `dsts` is `&mut [&mut [u8]]`, so the two slices are disjoint.
+        // THUS: no row's store conflicts with the other row's window.
+        let ptrs = unsafe {
+            [
+                dsts[g].as_mut_ptr().add(block_start),
+                dsts[g + 1].as_mut_ptr().add(block_start),
+            ]
+        };
+        matrix_rows2::<M, OVERWRITE, DIRECT>(ptrs, block_len, g, terms);
+        g += 2;
+    }
+    if g < nrows {
+        // SAFETY:
+        // MEMORY VALIDITY
+        // SINCE: `dsts[g].len() == row_len >= block_start + block_len`.
+        // THUS: the staged pointer addresses an in-bounds, whole block.
+        let ptr = unsafe { dsts[g].as_mut_ptr().add(block_start) };
+        matrix_rows1::<M, OVERWRITE, DIRECT>(ptr, block_len, g, terms);
+    }
+}
