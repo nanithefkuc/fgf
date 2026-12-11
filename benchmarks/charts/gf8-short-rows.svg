@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="858" viewBox="0 0 900 858">
+<title>GF(2^8) mul_add, 128-byte rows, unprepared; latency in ns/op, lower is better</title>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" font-size="12" fill="#111">
+<text x="15" y="20">Willow Cove: GF(2^8) mul_add, 128-byte rows, unprepared; lower ns/op is better</text>
+<rect x="180" y="32" width="12" height="12" fill="#64748b"/>
+<text x="198" y="43">before</text>
+<rect x="350" y="32" width="12" height="12" fill="#2563eb"/>
+<text x="368" y="43">after</text>
+<rect x="520" y="32" width="12" height="12" fill="#d97706"/>
+<text x="538" y="43">gfni</text>
+<path d="M160.00 62V843" stroke="#e2e8f0"/>
+<text x="160.00" y="58">0.0</text>
+<path d="M290.00 62V843" stroke="#e2e8f0"/>
+<text x="290.00" y="58">5.8</text>
+<path d="M420.00 62V843" stroke="#e2e8f0"/>
+<text x="420.00" y="58">11.5</text>
+<path d="M550.00 62V843" stroke="#e2e8f0"/>
+<text x="550.00" y="58">17.3</text>
+<path d="M680.00 62V843" stroke="#e2e8f0"/>
+<text x="680.00" y="58">23.0</text>
+<path d="M810.00 62V843" stroke="#e2e8f0"/>
+<text x="810.00" y="58">28.8</text>
+<text x="10" y="98">gf8-aes aligned</text>
+<rect x="160" y="72" width="200.60" height="12" fill="#64748b"/>
+<rect x="160" y="88" width="189.68" height="12" fill="#2563eb"/>
+<rect x="160" y="104" width="196.64" height="12" fill="#d97706"/>
+<text x="10" y="162">gf8-aes offset1</text>
+<rect x="160" y="136" width="543.39" height="12" fill="#64748b"/>
+<rect x="160" y="152" width="194.16" height="12" fill="#2563eb"/>
+<rect x="160" y="168" width="197.34" height="12" fill="#d97706"/>
+<text x="10" y="226">gf8-aes offset16</text>
+<rect x="160" y="200" width="246.35" height="12" fill="#64748b"/>
+<rect x="160" y="216" width="189.66" height="12" fill="#2563eb"/>
+<rect x="160" y="232" width="196.69" height="12" fill="#d97706"/>
+<text x="10" y="290">gf8-aes offset32</text>
+<rect x="160" y="264" width="232.92" height="12" fill="#64748b"/>
+<rect x="160" y="280" width="189.63" height="12" fill="#2563eb"/>
+<rect x="160" y="296" width="196.65" height="12" fill="#d97706"/>
+<text x="10" y="354">gf8-aes offset48</text>
+<rect x="160" y="328" width="248.66" height="12" fill="#64748b"/>
+<rect x="160" y="344" width="189.68" height="12" fill="#2563eb"/>
+<rect x="160" y="360" width="196.64" height="12" fill="#d97706"/>
+<text x="10" y="418">gf8-aes offset63</text>
+<rect x="160" y="392" width="565.22" height="12" fill="#64748b"/>
+<rect x="160" y="408" width="189.74" height="12" fill="#2563eb"/>
+<rect x="160" y="424" width="196.77" height="12" fill="#d97706"/>
+<text x="10" y="482">gf8-rs aligned</text>
+<rect x="160" y="456" width="200.68" height="12" fill="#64748b"/>
+<rect x="160" y="472" width="197.67" height="12" fill="#2563eb"/>
+<rect x="160" y="488" width="204.55" height="12" fill="#d97706"/>
+<text x="10" y="546">gf8-rs offset1</text>
+<rect x="160" y="520" width="543.69" height="12" fill="#64748b"/>
+<rect x="160" y="536" width="197.77" height="12" fill="#2563eb"/>
+<rect x="160" y="552" width="204.31" height="12" fill="#d97706"/>
+<text x="10" y="610">gf8-rs offset16</text>
+<rect x="160" y="584" width="246.38" height="12" fill="#64748b"/>
+<rect x="160" y="600" width="196.61" height="12" fill="#2563eb"/>
+<rect x="160" y="616" width="204.10" height="12" fill="#d97706"/>
+<text x="10" y="674">gf8-rs offset32</text>
+<rect x="160" y="648" width="229.66" height="12" fill="#64748b"/>
+<rect x="160" y="664" width="196.63" height="12" fill="#2563eb"/>
+<rect x="160" y="680" width="205.08" height="12" fill="#d97706"/>
+<text x="10" y="738">gf8-rs offset48</text>
+<rect x="160" y="712" width="249.26" height="12" fill="#64748b"/>
+<rect x="160" y="728" width="197.18" height="12" fill="#2563eb"/>
+<rect x="160" y="744" width="204.86" height="12" fill="#d97706"/>
+<text x="10" y="802">gf8-rs offset63</text>
+<rect x="160" y="776" width="565.00" height="12" fill="#64748b"/>
+<rect x="160" y="792" width="196.76" height="12" fill="#2563eb"/>
+<rect x="160" y="808" width="204.54" height="12" fill="#d97706"/>
+</g>
+</svg>

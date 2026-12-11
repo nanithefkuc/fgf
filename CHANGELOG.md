@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep short GF(2^8) `mul_add` rows on the GFNI kernel when `simd512` is
+  enabled, avoiding the AVX-512 alignment peel and setup on short inputs.
+  [#220](https://github.com/nanithefkuc/fgf/issues/220).
+
 ## [4.4.0] - 2026-12-10
 
 ### Added
