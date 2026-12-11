@@ -2,6 +2,7 @@
 //! destination rows or windows.
 
 use crate::kernel::gf1;
+use crate::ops::geometry::check_windows;
 
 /// `rows[j] ^= src` for every destination row: the systematic-parity shape
 /// of bit-packed GF(2) accumulation.
@@ -53,18 +54,23 @@ pub fn xor_scatter_rows(rows: &mut [&mut [u8]], src: &[u8]) {
 ///
 /// The offset-addressed scatter: destinations are windows of a single packed
 /// row addressed by their start offsets, so a caller updates scattered slots
-/// of one buffer without staging slices. The windows must be pairwise
-/// disjoint and fully inside `rows`; disjointness is checked here, before
-/// dispatch, because the kernel writes each window through the shared
-/// buffer. Repeated offsets overlap and are rejected for any nonzero source.
+/// of one buffer without staging slices. Offsets are `usize` byte offsets —
+/// the destination side mirrors the byte-lane `_at` convention — while
+/// source-side gathers such as [`xor_gather_offsets`](super::xor_gather_offsets)
+/// keep `u32` region offsets. The windows must lie fully inside `rows` and be
+/// pairwise disjoint: overlapping windows would XOR the same source bytes
+/// into shared slots twice, so the API rejects overlaps — contract
+/// enforcement checked before dispatch, not a memory-safety rule. Repeated
+/// offsets are rejected for any non-empty source; a zero-length source writes
+/// nothing and may repeat offsets.
 ///
 /// XOR of zero padding stays zero, so no bit count is needed; dirty padding
 /// stays dirty. `src` must not alias `rows`.
 ///
 /// # Panics
 /// Panics if any window plus `src.len()` falls outside `rows` (checked with
-/// overflow-safe arithmetic) or if any two windows overlap. Every window is
-/// validated before any destination byte is written.
+/// overflow-safe arithmetic) or if any two non-empty windows overlap. Every
+/// window is validated before any destination byte is written.
 ///
 /// ```
 /// use fgf::ops::bits;
@@ -73,35 +79,13 @@ pub fn xor_scatter_rows(rows: &mut [&mut [u8]], src: &[u8]) {
 /// bits::xor_scatter_at(&mut rows, &[0, 2], &[0b0000_0011]);
 /// assert_eq!(rows, [0xA9, 0x00, 0xB8]);
 /// ```
-pub fn xor_scatter_at(rows: &mut [u8], offsets: &[u32], src: &[u8]) {
+pub fn xor_scatter_at(rows: &mut [u8], offsets: &[usize], src: &[u8]) {
     let live = src.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("bits::xor_scatter_at: offset + length overflows");
-        assert!(
-            end <= rows.len(),
-            "bits::xor_scatter_at: window {index} spans {start}..{end} but rows is {} bytes",
-            rows.len(),
-        );
-    }
-    // Pairwise disjointness. O(r^2) in the window count, allocation-free,
-    // and paid per call like the `_at` matrix geometry checks; overlap is a
-    // caller error the kernel cannot tolerate.
-    for (a, &sa) in offsets.iter().enumerate() {
-        for &sb in &offsets[a + 1..] {
-            let (lo, hi) = if sa <= sb { (sa, sb) } else { (sb, sa) };
-            assert!(
-                (hi - lo) as usize >= live,
-                "bits::xor_scatter_at: windows at {sa} and {sb} overlap for {live}-byte sources",
-            );
-        }
-    }
+    check_windows("bits::xor_scatter_at", rows.len(), live, offsets);
     if offsets.is_empty() || live == 0 {
         return;
     }
     for &start in offsets {
-        gf1::xor(&mut rows[start as usize..start as usize + live], src);
+        gf1::xor(&mut rows[start..start + live], src);
     }
 }
