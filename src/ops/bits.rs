@@ -38,6 +38,11 @@
 //! [`Elem`](crate::Elem) over GF(2) as
 //! [`FiniteField<2, 1, Polynomial<3>>`](crate::FiniteField).
 //!
+//! The XOR gather comes in three addressings: [`xor_gather`] selects rows
+//! with a `u64` bit mask, [`xor_gather_offsets`] folds offset-addressed rows
+//! of one backing region, and [`xor_gather_slices`] folds slice-addressed
+//! sources with no mask and no cap on the source count.
+//!
 //! ```
 //! use fgf::ops::bits;
 //! use fgf::FieldElem;
@@ -66,7 +71,7 @@ mod pack;
 mod range;
 
 pub use count::{dot_product, is_zero, weight};
-pub use gather::xor_gather;
+pub use gather::{xor_gather, xor_gather_offsets, xor_gather_slices};
 pub use geometry::bytes_for;
 pub use logic::{and_assign, and_into, andnot_assign, xor_assign};
 pub use pack::{pack_bytes_into, unpack_bytes_into};
