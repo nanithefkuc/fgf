@@ -78,7 +78,7 @@ pub fn xor_gather_offsets(dst: &mut [u8], offsets: &[u32], region: &[u8]) {
             region.len(),
         );
     }
-    crate::kernel::xor_gather(region, dst, offsets);
+    crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
 }
 
 /// `dst ^= sum(srcs[i])` — XOR gather over slice-addressed sources.
