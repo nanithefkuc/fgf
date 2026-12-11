@@ -140,7 +140,7 @@ fn coeffs_distinct_after_edges<F: FieldBuffer>(count: usize, seed: u64) -> Vec<E
         if value.is_zero() || value.is_one() {
             continue;
         }
-        if !coeffs.iter().any(|existing| *existing == value) {
+        if !coeffs.contains(&value) {
             coeffs.push(value);
         }
     }
