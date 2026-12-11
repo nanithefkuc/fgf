@@ -989,6 +989,203 @@ fn empty_and_zero_mul_into_gathers_zero_the_destination() {
     assert!(zero_coefficients.iter().all(|&value| value == 0));
 }
 
+// Unit-coefficient gathers: add_gather, sub_gather, and sub_gather_offsets,
+// folded over the same geometry as the offset-addressed add_gather_offsets.
+
+/// 70 sources: more than the 64 a `u64` selector can name, so the fold is
+/// exercised past the `bits::xor_gather` selector cap.
+const UNIT_GATHER_SRCS: usize = 70;
+
+fn oracle_add_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
+    for &src in srcs {
+        oracle_add_assign::<F>(dst, src);
+    }
+}
+
+fn oracle_sub_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
+    for &src in srcs {
+        oracle_sub_assign::<F>(dst, src);
+    }
+}
+
+fn oracle_sub_gather_offsets<F: FieldBuffer>(dst: &mut [u8], region: &[u8], offsets: &[u32]) {
+    let live = dst.len();
+    for &start in offsets {
+        let start = start as usize;
+        for (de, se) in dst
+            .chunks_exact_mut(F::BYTES)
+            .zip(region[start..start + live].chunks_exact(F::BYTES))
+        {
+            F::encode(de, F::decode(de).sub(F::decode(se)));
+        }
+    }
+}
+
+fn check_unit_gathers<F: FieldBuffer>(len: usize, seed: u64) {
+    let len = (len / F::BYTES) * F::BYTES;
+    let s = seed_for::<F>(seed);
+    let sources: Vec<Vec<u8>> = (0..UNIT_GATHER_SRCS)
+        .map(|i| {
+            let mut src = noise(len, s + 0x700 + i as u64);
+            canon::<F>(&mut src);
+            src
+        })
+        .collect();
+    // Repeated sources are valid: fold the first half a second time.
+    let mut refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+    refs.extend_from_within(..UNIT_GATHER_SRCS / 2);
+
+    // Slice-addressed forms: add_gather and sub_gather in source order.
+    let mut got = noise(len, s.wrapping_add(1));
+    canon::<F>(&mut got);
+    let mut want = got.clone();
+    ops::add_gather::<F>(&mut got, &refs);
+    oracle_add_gather::<F>(&mut want, &refs);
+    assert_eq!(got, want, "add_gather len={len}");
+
+    let mut got = noise(len, s.wrapping_add(2));
+    canon::<F>(&mut got);
+    let mut want = got.clone();
+    ops::sub_gather::<F>(&mut got, &refs);
+    oracle_sub_gather::<F>(&mut want, &refs);
+    assert_eq!(got, want, "sub_gather len={len}");
+
+    // Offset-addressed forms over one region: the same rows at their
+    // starts, duplicate offsets included.
+    let region: Vec<u8> = sources.concat();
+    let mut offsets: Vec<u32> = (0..UNIT_GATHER_SRCS).map(|i| (i * len) as u32).collect();
+    offsets.extend((0..UNIT_GATHER_SRCS / 2).map(|i| (i * len) as u32));
+
+    let mut got = noise(len, s.wrapping_add(3));
+    canon::<F>(&mut got);
+    let mut want = got.clone();
+    ops::add_gather_offsets::<F>(&mut got, &offsets, &region);
+    oracle_add_gather_offsets::<F>(&mut want, &region, &offsets);
+    assert_eq!(got, want, "add_gather_offsets len={len}");
+
+    let mut got = noise(len, s.wrapping_add(4));
+    canon::<F>(&mut got);
+    let mut want = got.clone();
+    ops::sub_gather_offsets::<F>(&mut got, &offsets, &region);
+    oracle_sub_gather_offsets::<F>(&mut want, &region, &offsets);
+    assert_eq!(got, want, "sub_gather_offsets len={len}");
+
+    // The slice and offset forms agree on the same rows.
+    let mut slice_sum = vec![0u8; len];
+    ops::add_gather::<F>(&mut slice_sum, &refs);
+    let mut offset_sum = vec![0u8; len];
+    ops::add_gather_offsets::<F>(&mut offset_sum, &offsets, &region);
+    assert_eq!(slice_sum, offset_sum, "slice/offset add_gather len={len}");
+    let mut slice_diff = vec![0u8; len];
+    ops::sub_gather::<F>(&mut slice_diff, &refs);
+    let mut offset_diff = vec![0u8; len];
+    ops::sub_gather_offsets::<F>(&mut offset_diff, &offsets, &region);
+    assert_eq!(slice_diff, offset_diff, "slice/offset sub_gather len={len}");
+}
+
+#[test]
+fn unit_gathers_match_oracles_on_every_field() {
+    fn gf8<const POLY: u128>() {
+        check_unit_gathers::<FiniteField<2, 8, Polynomial<POLY>>>(320, 0x2c01);
+    }
+    every_gf8_field!(gf8);
+    check_unit_gathers::<Gf16>(320, 0x2c02);
+    check_unit_gathers::<Gf32>(320, 0x2c03);
+    check_unit_gathers::<Gf64>(320, 0x2c04);
+    check_unit_gathers::<FanPaar64Field>(320, 0x2c05);
+    check_unit_gathers::<Mersenne31>(320, 0x2c06);
+    check_unit_gathers::<Goldilocks>(320, 0x2c07);
+    check_unit_gathers::<QuadMersenne31>(320, 0x2c08);
+    check_unit_gathers::<ResidueU64>(320, 0x2c09);
+    // Wide lanes: 16-byte rows over a Components-storage extension.
+    check_unit_gathers::<GoldilocksSquared>(320, 0x2c0a);
+}
+
+#[test]
+fn unit_gathers_cover_empty_ragged_and_over_vector_width_rows() {
+    // 0 (no-op), 16, 320 (past the 256-byte wide-XOR threshold), and 322
+    // (ragged: rounded down per lane width, odd against 64-byte tiles).
+    for &len in &[0usize, 16, 320, 322] {
+        check_unit_gathers::<FiniteField<2, 8, Polynomial<AES>>>(len, 0x2c10 + len as u64);
+        check_unit_gathers::<Goldilocks>(len, 0x2c20 + len as u64);
+        check_unit_gathers::<GoldilocksSquared>(len, 0x2c30 + len as u64);
+        check_unit_gathers::<ResidueU64>(len, 0x2c40 + len as u64);
+    }
+}
+
+#[test]
+fn unit_gathers_with_no_sources_are_no_ops() {
+    type F = FiniteField<2, 8, Polynomial<AES>>;
+    let region = noise(64, 0x2c50);
+    let mut dst = noise(32, 0x2c51);
+    let before = dst.clone();
+    ops::add_gather::<F>(&mut dst, &[]);
+    ops::sub_gather::<F>(&mut dst, &[]);
+    ops::add_gather_offsets::<F>(&mut dst, &[], &region);
+    ops::sub_gather_offsets::<F>(&mut dst, &[], &region);
+    assert_eq!(dst, before, "an empty source list contributes nothing");
+
+    // Zero-length rows: every source is empty, every fold is a no-op.
+    let mut empty = noise(0, 0x2c52);
+    let empty_srcs: [&[u8]; 2] = [&[], &[]];
+    ops::add_gather::<F>(&mut empty, &empty_srcs);
+    let one_empty: [&[u8]; 1] = [&[]];
+    ops::sub_gather::<F>(&mut empty, &one_empty);
+    ops::sub_gather_offsets::<F>(&mut empty, &[0, 0], &[]);
+}
+
+#[test]
+fn unit_gathers_subtract_in_odd_characteristic_not_xor() {
+    // Goldilocks: 0 - 1 - 1 wraps to p - 2, while a byte XOR fold of the
+    // same lanes would give 0. The oracle comparison alone would not catch
+    // a kernel that XORed instead of subtracted, so pin the wrapped value.
+    type F = Goldilocks;
+    let mut one = vec![0u8; F::BYTES];
+    F::encode(&mut one, Elem::<F>::from_raw(1));
+    let mut wrapped = vec![0u8; F::BYTES];
+    F::encode(&mut wrapped, Elem::<F>::from_raw(0xFFFF_FFFF_0000_0001 - 2));
+
+    let mut difference = vec![0u8; F::BYTES];
+    ops::sub_gather::<F>(&mut difference, &[&one, &one]);
+    assert_eq!(difference, wrapped, "0 - 1 - 1 mod p");
+
+    let mut sum = vec![0u8; F::BYTES];
+    ops::add_gather::<F>(&mut sum, &[&one, &one]);
+    let mut two = vec![0u8; F::BYTES];
+    F::encode(&mut two, Elem::<F>::from_raw(2));
+    assert_eq!(sum, two, "0 + 1 + 1");
+
+    // The offset form subtracts identically.
+    let region = [one.clone(), one].concat();
+    let mut got = vec![0u8; F::BYTES];
+    ops::sub_gather_offsets::<F>(&mut got, &[0, F::BYTES as u32], &region);
+    assert_eq!(got, wrapped, "sub_gather_offsets subtracts");
+}
+
+#[test]
+fn unit_gathers_canonicalize_noncanonical_prime_lanes() {
+    // Goldilocks: raw lanes at or above the modulus are aliases a decode
+    // accepts — 0xFFFF_FFFF_0000_0001 is the noncanonical zero, u64::MAX is
+    // an alias one modulus up. The fold output is canonical, like the
+    // single-source kernels.
+    type F = Goldilocks;
+    let source: Vec<u8> = [0xFFFF_FFFF_0000_0001u64, u64::MAX]
+        .map(|w| w.to_le_bytes())
+        .concat();
+
+    let mut got = vec![0u8; source.len()];
+    ops::sub_gather::<F>(&mut got, &[&source]);
+    let mut want = vec![0u8; source.len()];
+    oracle_sub_assign::<F>(&mut want, &source);
+    assert_eq!(got, want, "sub_gather canonicalizes raw lanes");
+
+    let mut got = vec![0u8; source.len()];
+    ops::add_gather::<F>(&mut got, &[&source, &source]);
+    let mut want = vec![0u8; source.len()];
+    oracle_add_gather::<F>(&mut want, &[&source, &source]);
+    assert_eq!(got, want, "add_gather canonicalizes raw lanes");
+}
+
 // Round trip: the reason this library exists
 
 #[test]
