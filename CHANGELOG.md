@@ -21,6 +21,13 @@ All notable changes to this project are documented here. The format follows
   byte is written.
   [#223](https://github.com/nanithefkuc/fgf/issues/223).
 
+### Changed
+
+- Improve sparse symbol folds and fan-out with blocked XOR gathers, including
+  AVX-512, shared offset validation, and polynomial-independent shuffle
+  kernels. Sorted scattered rows use linear overlap validation.
+  [#222](https://github.com/nanithefkuc/fgf/issues/222).
+
 ## [4.4.0] - 2026-12-10
 
 ### Added
