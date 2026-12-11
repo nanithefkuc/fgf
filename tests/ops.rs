@@ -487,6 +487,61 @@ fn gf8_row_ops_match_oracle() {
 }
 
 #[test]
+fn gf8_mul_add_alignment_and_crossover() {
+    fn check<const POLY: u128>() {
+        // Lane, tile, and v4x routing boundaries, including the reported
+        // short row. Every destination cache-line offset is represented.
+        #[cfg(not(miri))]
+        let lengths = [
+            0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513,
+            1023, 1024, 1025, 2047, 2048, 2049,
+        ];
+        #[cfg(miri)]
+        let lengths = [0, 1, 15, 16, 17, 31, 32, 33];
+        for len in lengths {
+            for offset in 0..64 {
+                let src = noise(len + 128, 0x2201);
+                let src_start = src.as_ptr().align_offset(64) + (offset * 17 + 13) % 64;
+                let src = &src[src_start..src_start + len];
+                let initial = noise(len + 128, 0x2203);
+                for raw in [0, 1, 0x53, 0xff] {
+                    let coeff = Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(raw);
+                    let prepared = ops::Coeff::<FiniteField<2, 8, Polynomial<POLY>>>::new(coeff);
+                    for use_prepared in [false, true] {
+                        let mut got = initial.clone();
+                        let start = got.as_ptr().align_offset(64) + offset;
+                        let mut want = got.clone();
+                        oracle_mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(
+                            &mut want[start..start + len],
+                            coeff,
+                            src,
+                        );
+                        if use_prepared {
+                            ops::mul_add_with::<FiniteField<2, 8, Polynomial<POLY>>>(
+                                &mut got[start..start + len],
+                                &prepared,
+                                src,
+                            );
+                        } else {
+                            ops::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(
+                                &mut got[start..start + len],
+                                coeff,
+                                src,
+                            );
+                        }
+                        assert_eq!(
+                            got, want,
+                            "poly {POLY:#x}, len {len}, offset {offset}, coeff {raw}, prepared {use_prepared}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    every_gf8_field!(check);
+}
+
+#[test]
 fn tower_row_ops_match_oracle() {
     sweep_single_row_ops::<Gf16>(8, 0x2101);
     sweep_single_row_ops::<Gf32>(6, 0x2102);

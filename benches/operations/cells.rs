@@ -521,6 +521,23 @@ fn add_bits(cells: &mut Vec<Cell>) {
 }
 
 fn add_gf8_thresholds<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str) {
+    // Single-row AXPY: the short-row regression, lane alignment skews, and
+    // both sides of the v4x/GFNI crossover.
+    for row_len in [128, 256, 512, 1024, 2047, 2048, 2049] {
+        for offset in [0, 1, 16, 32, 48, 63] {
+            for prep in ["unprepared", "prepared"] {
+                push_single::<F>(
+                    cells,
+                    field,
+                    fields::FAMILY_GF,
+                    "mul_add",
+                    prep,
+                    row_len,
+                    offset,
+                );
+            }
+        }
+    }
     // The affine in-place scale switches to the nibble shuffle at this
     // destination length; the small rows above stay on the affine body.
     push_single::<F>(
