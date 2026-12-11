@@ -114,10 +114,36 @@ assert_eq!(output, [0b0010_1101]);
 
 Two mask-free forms address the same combination differently:
 `xor_gather_offsets(dst, offsets, region)` folds rows of one backing region
-addressed by byte offsets, and `xor_gather_slices(dst, srcs)` folds
-slice-addressed sources with no selector — every source contributes and the
-source count has no cap. Both validate the full geometry before writing any
-destination byte; an empty source list is a no-op.
+addressed by byte offsets — `u32` source offsets, the shared source-region
+convention — and `xor_gather_slices(dst, srcs)` folds slice-addressed
+sources with no selector — every source contributes and the source count has
+no cap. Both validate the full geometry before writing any destination byte;
+an empty source list is a no-op.
+
+## Scatter XORs one source into many windows
+
+`xor_scatter_rows(rows, src)` fans one source out to several destination
+rows: the rows arrive as borrowed mutable slices, the borrow checker
+guarantees they are pairwise disjoint, and every row must match `src` in
+length. `xor_scatter_at(rows, offsets, src)` instead addresses windows of
+one buffer by their start offsets — `usize` values measured in bytes, the
+same destination convention as the byte-lane `_at` operations.
+
+Windows must lie fully inside `rows` and be pairwise disjoint. Overlaps are
+rejected as API policy — overlapping windows would XOR the same source bytes
+into shared slots twice — and the full geometry is validated before any
+destination byte changes. Repeated offsets are accepted only for a
+zero-length source, which writes nothing; an empty offset list is a no-op
+whatever the source holds. XOR of zero padding stays zero, so no bit count
+is needed, and dirty padding stays dirty.
+
+```rust
+use fgf::ops::bits;
+
+let mut rows = [0xAAu8, 0x00, 0xBB];
+bits::xor_scatter_at(&mut rows, &[0, 2], &[0b0000_0011]);
+assert_eq!(rows, [0xA9, 0x00, 0xB8]);
+```
 
 Use `pack_bytes_into` and `unpack_bytes_into` to convert between byte-per-element
 vectors and bit-packed GF(2) buffers without allocating.

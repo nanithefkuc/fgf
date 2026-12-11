@@ -876,6 +876,17 @@ zero_alloc_test!(residue_stream_refill_and_scatter_allocates_nothing, {
     stream_reuse_steady_state::<ResiduePrime>(9, 2, 0x3300);
 });
 
+// The same pooled-scatter and subtracting routes at SIMD-sized rows: a
+// 64-byte Goldilocks row and a 259-byte AES row whose tail past the
+// 256-byte mark leaves a ragged remainder against 64-byte vector groups.
+zero_alloc_test!(goldilocks_stream_simd_rows_allocates_nothing, {
+    stream_reuse_steady_state::<Goldilocks>(17, 8, 0x3400);
+});
+
+zero_alloc_test!(aes8_stream_ragged_rows_allocates_nothing, {
+    stream_reuse_steady_state::<Aes8>(17, 259, 0x3500);
+});
+
 /// The bit-packed scatter pool stays allocation-free: rows and windows are
 /// staged once and reused across counted rounds.
 #[test]
@@ -889,7 +900,7 @@ fn bits_scatter_streams_steady_state_allocates_nothing() {
     let mut refs: Vec<&mut [u8]> = pool.iter_mut().map(Vec::as_mut_slice).collect();
     let src = noise(9, 0x9200);
     let mut scattered = noise(27, 0x9300);
-    let offsets = [0u32, 9, 18];
+    let offsets = [0usize, 9, 18];
 
     // Warm both routes once outside the counted window.
     ops::bits::xor_scatter_rows(&mut refs, &src);

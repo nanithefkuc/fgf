@@ -13,7 +13,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use fgf::binary::{AES, Polynomial, Rijndael16};
+use fgf::binary::{AES, Polynomial, RS, Rijndael16};
 use fgf::extension::Extension;
 use fgf::ops::{CoeffMatrix, CoeffRef, CoeffVec};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
@@ -25,6 +25,7 @@ mod fixtures;
 use fixtures::noise_odd_seed as noise;
 
 type Gf8 = FiniteField<2, 8, Polynomial<AES>>;
+type Rs8 = FiniteField<2, 8, Polynomial<RS>>;
 type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 type M31 = Mersenne31;
 type Gl = Goldilocks;
@@ -101,15 +102,67 @@ fn oracle_fold<F: FieldBuffer>(
     out
 }
 
+/// Whole-element row lengths that exercise the SIMD-sized paths: sizes
+/// around 32, 64, and 256 bytes rounded up to whole elements, plus one
+/// longer length whose tail past the 256-byte mark leaves a ragged
+/// remainder against 64-byte vector groups.
+fn simd_row_lengths<F: FieldBuffer>() -> [usize; 4] {
+    let width = F::BYTES;
+    let whole = |target: usize| target.div_ceil(width) * width;
+    [whole(32), whole(64), whole(256), whole(256) + 3 * width]
+}
+
+/// Exactly `count` coefficients: a zero and a unit baked into the front when
+/// they fit, then distinct non-zero, non-unit values decoded from noise. The
+/// rejection sampling is deterministic for a given seed, so the suite stays
+/// reproducible.
+fn coeffs_distinct_after_edges<F: FieldBuffer>(count: usize, seed: u64) -> Vec<Elem<F>> {
+    let width = F::BYTES;
+    let mut coeffs: Vec<Elem<F>> = Vec::with_capacity(count);
+    if count > 0 {
+        coeffs.push(Elem::<F>::ZERO);
+    }
+    if count > 1 {
+        coeffs.push(Elem::<F>::ONE);
+    }
+    let mut attempt = 0u64;
+    while coeffs.len() < count {
+        attempt += 1;
+        assert!(
+            attempt <= 10_000,
+            "field offers too few distinct coefficients for {count}",
+        );
+        let raw = noise(
+            width,
+            seed.wrapping_add(attempt.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        );
+        let value = F::decode(&raw);
+        if value.is_zero() || value.is_one() {
+            continue;
+        }
+        if !coeffs.iter().any(|existing| *existing == value) {
+            coeffs.push(value);
+        }
+    }
+    coeffs
+}
+
 // ---------------------------------------------------------------------------
 // Agreement suites, one instantiation per shipped family
 // ---------------------------------------------------------------------------
 
 /// Borrowed-row scatter, its prepared twin, and the established flat slab
 /// all agree with the scalar oracle at every lane count, zero and unit
-/// coefficient edges included.
+/// coefficient edges included, across the small lanes and the SIMD-sized
+/// row lengths.
 fn scatter_agrees_with_oracle<F: FieldBuffer>(seed: u64) {
-    for lanes in [1usize, 2, 3, 8, 17] {
+    let mut lane_counts = vec![1usize, 2, 3, 8, 17];
+    lane_counts.extend(
+        simd_row_lengths::<F>()
+            .into_iter()
+            .map(|len| len / F::BYTES),
+    );
+    for lanes in lane_counts {
         let len = lanes * F::BYTES;
         let src = noise(len, seed);
         let coeffs = coeffs_exact::<F>(7, seed + 1);
@@ -161,74 +214,85 @@ fn scatter_agrees_with_oracle<F: FieldBuffer>(seed: u64) {
 /// Subtracting gathers agree with the scalar oracle, with the additive
 /// gather over elementwise-negated coefficients, and with their prepared and
 /// offset-addressed twins. Counts straddle the sixteen-source dispatch
-/// chunk on both sides of the boundary.
+/// chunk on both sides of the boundary, and every case runs across the
+/// SIMD-sized row lengths as well as a narrow three-lane row.
 fn sub_gathers_agree<F: FieldBuffer>(seed: u64) {
-    for count in [1usize, 2, 16, 17, 33] {
-        let len = 3 * F::BYTES;
-        let coeffs = coeffs_exact::<F>(count, seed);
-        let srcs_bytes: Vec<Vec<u8>> = (0..count)
-            .map(|index| noise(len, seed + 100 + index as u64))
-            .collect();
-        let srcs: Vec<&[u8]> = srcs_bytes.iter().map(Vec::as_slice).collect();
-        let start = canonical_starts::<F>(1, len, seed + 7)
-            .into_iter()
-            .next()
-            .expect("one canonical start");
+    let mut lengths = vec![3 * F::BYTES];
+    lengths.extend(simd_row_lengths::<F>());
+    for len in lengths {
+        for count in [1usize, 2, 16, 17, 33] {
+            let coeffs = coeffs_exact::<F>(count, seed);
+            let srcs_bytes: Vec<Vec<u8>> = (0..count)
+                .map(|index| noise(len, seed + 100 + index as u64))
+                .collect();
+            let srcs: Vec<&[u8]> = srcs_bytes.iter().map(Vec::as_slice).collect();
+            let start = canonical_starts::<F>(1, len, seed + 7)
+                .into_iter()
+                .next()
+                .expect("one canonical start");
 
-        let mut got = start.clone();
-        ops::mul_sub_gather::<F>(&mut got, &coeffs, &srcs);
-        assert_eq!(
-            got,
-            oracle_fold(&start, &coeffs, &srcs, true),
-            "mul_sub_gather at {count} sources",
-        );
+            let mut got = start.clone();
+            ops::mul_sub_gather::<F>(&mut got, &coeffs, &srcs);
+            assert_eq!(
+                got,
+                oracle_fold(&start, &coeffs, &srcs, true),
+                "mul_sub_gather at {count} sources",
+            );
 
-        // The additive peer over negated coefficients agrees byte for byte.
-        let negated: Vec<Elem<F>> = coeffs.iter().map(|c| c.neg()).collect();
-        let mut via_add = start.clone();
-        ops::mul_add_gather::<F>(&mut via_add, &negated, &srcs);
-        assert_eq!(
-            got, via_add,
-            "mul_sub_gather vs negated mul_add_gather at {count}"
-        );
+            // The additive peer over negated coefficients agrees byte for byte.
+            let negated: Vec<Elem<F>> = coeffs.iter().map(|c| c.neg()).collect();
+            let mut via_add = start.clone();
+            ops::mul_add_gather::<F>(&mut via_add, &negated, &srcs);
+            assert_eq!(
+                got, via_add,
+                "mul_sub_gather vs negated mul_add_gather at {count}"
+            );
 
-        // The prepared twin applies identically.
-        let prepared = CoeffVec::<F>::new(&coeffs);
-        let mut via_prepared = start.clone();
-        ops::mul_sub_gather_with::<F>(&mut via_prepared, prepared.as_ref(), &srcs);
-        assert_eq!(
-            got, via_prepared,
-            "mul_sub_gather_with divergence at {count}"
-        );
+            // The prepared twin applies identically.
+            let prepared = CoeffVec::<F>::new(&coeffs);
+            let mut via_prepared = start.clone();
+            ops::mul_sub_gather_with::<F>(&mut via_prepared, prepared.as_ref(), &srcs);
+            assert_eq!(
+                got, via_prepared,
+                "mul_sub_gather_with divergence at {count}"
+            );
 
-        // The offset forms address the same sources out of one region.
-        let region: Vec<u8> = srcs_bytes.concat();
-        let offsets: Vec<u32> = (0..count).map(|index| (index * len) as u32).collect();
-        let mut via_offsets = start.clone();
-        ops::mul_sub_gather_offsets::<F>(&mut via_offsets, &coeffs, &offsets, &region);
-        assert_eq!(
-            got, via_offsets,
-            "mul_sub_gather_offsets divergence at {count}"
-        );
+            // The offset forms address the same sources out of one region.
+            let region: Vec<u8> = srcs_bytes.concat();
+            let offsets: Vec<u32> = (0..count).map(|index| (index * len) as u32).collect();
+            let mut via_offsets = start.clone();
+            ops::mul_sub_gather_offsets::<F>(&mut via_offsets, &coeffs, &offsets, &region);
+            assert_eq!(
+                got, via_offsets,
+                "mul_sub_gather_offsets divergence at {count}"
+            );
 
-        let mut via_offsets_prepared = start.clone();
-        ops::mul_sub_gather_offsets_with::<F>(
-            &mut via_offsets_prepared,
-            prepared.as_ref(),
-            &offsets,
-            &region,
-        );
-        assert_eq!(
-            got, via_offsets_prepared,
-            "mul_sub_gather_offsets_with divergence at {count}"
-        );
+            let mut via_offsets_prepared = start.clone();
+            ops::mul_sub_gather_offsets_with::<F>(
+                &mut via_offsets_prepared,
+                prepared.as_ref(),
+                &offsets,
+                &region,
+            );
+            assert_eq!(
+                got, via_offsets_prepared,
+                "mul_sub_gather_offsets_with divergence at {count}"
+            );
+        }
     }
 }
 
 /// Single-row subtracting forms: oracle agreement, prepared equivalence,
-/// and the documented dispositions (zero preserves, unit subtracts).
+/// and the documented dispositions (zero preserves, unit subtracts), across
+/// the narrow rows and the SIMD-sized row lengths.
 fn sub_single_agrees<F: FieldBuffer>(seed: u64) {
-    for lanes in [1usize, 5] {
+    let mut lane_counts = vec![1usize, 5];
+    lane_counts.extend(
+        simd_row_lengths::<F>()
+            .into_iter()
+            .map(|len| len / F::BYTES),
+    );
+    for lanes in lane_counts {
         let len = lanes * F::BYTES;
         let start = canonical_starts::<F>(1, len, seed)
             .into_iter()
@@ -332,7 +396,8 @@ fn mul_sub_prime_alias_lanes() {
 }
 
 // ---------------------------------------------------------------------------
-// Prepared offset gather: agreement, repeated offsets, chunk boundaries
+// Prepared offset gather: agreement, repeated offsets, chunk boundaries,
+// and directed rounds over shuffled offsets
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -401,6 +466,116 @@ fn repeated_gather_offsets_fold_twice() {
         via_prepared, got,
         "prepared form diverges on repeated offsets"
     );
+}
+
+/// One directed round per `(count, len)` pair: additive and subtracting
+/// folds over deliberately shuffled, element-aligned source offsets, each
+/// checked against the independent scalar oracle in both signs, plus a
+/// refill that swaps the stored coefficients mid-stream.
+fn prepared_offset_gather_directed<F: FieldBuffer>(seed: u64) {
+    let width = F::BYTES;
+    for count in [15usize, 16, 17, 33] {
+        for len in simd_row_lengths::<F>() {
+            let coeffs = coeffs_distinct_after_edges::<F>(count, seed);
+            // Distinct source data per coefficient position.
+            let sources: Vec<Vec<u8>> = (0..count)
+                .map(|index| noise(len, seed + 500 + index as u64))
+                .collect();
+
+            // Element-aligned slots separated by a one-element guard, handed
+            // to coefficient positions through a stride-7 permutation so the
+            // offset table is deliberately non-monotonic. Stride 7 is coprime
+            // with every exercised count, so the shuffle covers all slots.
+            let slot = |position: usize| position * (len + width);
+            let offsets: Vec<u32> = (0..count)
+                .map(|index| slot((index * 7) % count) as u32)
+                .collect();
+            assert!(
+                offsets.windows(2).any(|pair| pair[0] > pair[1]),
+                "the shuffle must produce a non-monotonic table",
+            );
+            let mut region = vec![0u8; slot(count - 1) + len];
+            for (index, source) in sources.iter().enumerate() {
+                let base = offsets[index] as usize;
+                region[base..base + len].copy_from_slice(source);
+            }
+            let windows: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+
+            let start = canonical_starts::<F>(1, len, seed + 900)
+                .into_iter()
+                .next()
+                .expect("one canonical start");
+
+            // Additive fold: plain coefficients and the prepared twin agree
+            // with the scalar oracle.
+            let mut want = start.clone();
+            ops::mul_add_gather_offsets::<F>(&mut want, &coeffs, &offsets, &region);
+            assert_eq!(want, oracle_fold(&start, &coeffs, &windows, false));
+
+            let mut vector = CoeffVec::<F>::new(&coeffs);
+            let mut got = start.clone();
+            ops::mul_add_gather_offsets_with::<F>(&mut got, vector.as_ref(), &offsets, &region);
+            assert_eq!(
+                got, want,
+                "prepared offset gather diverges at {count} sources, {len} bytes",
+            );
+
+            // Subtracting fold: the same table under the subtracting forms,
+            // checked against the oracle with the sign flipped.
+            let mut sub_want = start.clone();
+            ops::mul_sub_gather_offsets::<F>(&mut sub_want, &coeffs, &offsets, &region);
+            assert_eq!(sub_want, oracle_fold(&start, &coeffs, &windows, true));
+
+            let mut sub_got = start.clone();
+            ops::mul_sub_gather_offsets_with::<F>(&mut sub_got, vector.as_ref(), &offsets, &region);
+            assert_eq!(
+                sub_got, sub_want,
+                "prepared subtracting gather diverges at {count} sources, {len} bytes",
+            );
+
+            // A refill replaces the stored state entirely: the next
+            // application folds the replacement coefficients, and the stale
+            // ones vanish.
+            let replacement = coeffs_distinct_after_edges::<F>(count, seed + 1_000);
+            vector.refill(&replacement);
+            let mut refilled = start.clone();
+            ops::mul_add_gather_offsets_with::<F>(
+                &mut refilled,
+                vector.as_ref(),
+                &offsets,
+                &region,
+            );
+            assert_eq!(
+                refilled,
+                oracle_fold(&start, &replacement, &windows, false),
+                "refilled coefficients must drive the next application",
+            );
+            assert_ne!(
+                refilled, got,
+                "stale prepared coefficients survived the refill",
+            );
+        }
+    }
+}
+
+#[test]
+fn rs8_prepared_offset_gather_directed_agrees() {
+    prepared_offset_gather_directed::<Rs8>(0x6100);
+}
+
+#[test]
+fn gf16_prepared_offset_gather_directed_agrees() {
+    prepared_offset_gather_directed::<Gf16>(0x6200);
+}
+
+#[test]
+fn mersenne31_prepared_offset_gather_directed_agrees() {
+    prepared_offset_gather_directed::<M31>(0x6300);
+}
+
+#[test]
+fn goldilocks_prepared_offset_gather_directed_agrees() {
+    prepared_offset_gather_directed::<Gl>(0x6400);
 }
 
 // ---------------------------------------------------------------------------
@@ -526,10 +701,10 @@ fn bits_xor_scatter_rows_matches_manual_xor() {
 fn bits_xor_scatter_at_hits_disjoint_windows() {
     let mut rows = noise(16, 0xB1);
     let src = noise(3, 0xB2);
-    let offsets = [0u32, 5, 11];
+    let offsets = [0usize, 5, 11];
     let mut expected = rows.clone();
     for &start in &offsets {
-        let window = &mut expected[start as usize..start as usize + src.len()];
+        let window = &mut expected[start..start + src.len()];
         for (slot, bit) in window.iter_mut().zip(&src) {
             *slot ^= *bit;
         }
@@ -569,10 +744,19 @@ fn bits_xor_scatter_rejects_before_mutating() {
     assert!(outcome.is_err());
     assert_eq!(rows, sentinel);
 
-    // Duplicate offsets overlap for any nonzero source.
+    // Duplicate offsets overlap for any non-empty source.
     let mut rows = sentinel.clone();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         ops::bits::xor_scatter_at(&mut rows, &[4, 4], &src);
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(rows, sentinel);
+
+    // An unsorted pair whose second window lands inside the first takes the
+    // all-pairs path and still rejects before any write.
+    let mut rows = sentinel.clone();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        ops::bits::xor_scatter_at(&mut rows, &[4, 2], &src);
     }));
     assert!(outcome.is_err());
     assert_eq!(rows, sentinel);
@@ -581,6 +765,14 @@ fn bits_xor_scatter_rejects_before_mutating() {
     let mut rows = sentinel.clone();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         ops::bits::xor_scatter_at(&mut rows, &[0, 6], &src); // 6 + 3 > 8.
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(rows, sentinel);
+
+    // An offset near `usize::MAX` overflows the span arithmetic.
+    let mut rows = sentinel.clone();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        ops::bits::xor_scatter_at(&mut rows, &[usize::MAX], &src);
     }));
     assert!(outcome.is_err());
     assert_eq!(rows, sentinel);

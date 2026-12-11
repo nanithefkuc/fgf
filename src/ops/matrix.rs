@@ -7,7 +7,7 @@
 use crate::field::dispatch::RawDispatch;
 use crate::field::{Elem, FieldBuffer, FieldElem};
 
-use super::geometry::check_width;
+use super::geometry::{check_width, check_windows};
 
 #[cfg(feature = "alloc")]
 use super::CoeffMatrix;
@@ -385,8 +385,9 @@ pub fn mul_into_matrix_rows_with<F: FieldBuffer>(
 /// each recovered row is written in place.
 ///
 /// `row_starts` must address pairwise-disjoint, in-bounds rows of `row_len`
-/// bytes, each starting on an element boundary. Disjointness is the safety
-/// contract the kernel relies on and is checked here, before dispatch.
+/// bytes, each starting on an element boundary. Overlapping rows would apply
+/// one source term to shared bytes twice, so the API rejects them — contract
+/// enforcement checked here, before dispatch, not a memory-safety rule.
 ///
 /// A zero-length row is a valid zero-work shape and a no-op; the structural
 /// checks above (including disjointness of the named rows) still apply.
@@ -434,8 +435,7 @@ pub fn mul_add_matrix_at<F: FieldBuffer>(
 ///
 /// The prepared counterpart of [`mul_add_matrix_at`]; the matrix must have
 /// `srcs.len()` sources and `row_starts.len()` outputs. Geometry checks match
-/// [`mul_add_matrix_at`], including the pairwise-disjointness contract the
-/// kernel relies on.
+/// [`mul_add_matrix_at`], including the pairwise-disjointness contract.
 ///
 /// A zero-length row is a valid zero-work shape and a no-op; the structural
 /// checks above (including disjointness of the named rows) still apply.
@@ -502,8 +502,7 @@ pub fn mul_add_matrix_at_with<F: FieldBuffer>(
 /// of the named rows are ignored, so callers need not zero them. Bytes
 /// outside the named rows are not outputs of the call. With no terms the
 /// named rows are zeroed, matching [`mul_into_matrix`]. Geometry checks match
-/// [`mul_add_matrix_at`], including the pairwise-disjointness contract the
-/// kernel relies on.
+/// [`mul_add_matrix_at`], including the pairwise-disjointness contract.
 ///
 /// A zero-length row is a valid zero-work shape and a no-op; the structural
 /// checks above (including disjointness of the named rows) still apply.
@@ -555,7 +554,7 @@ pub fn mul_into_matrix_at<F: FieldBuffer>(
 /// counterpart of [`mul_add_matrix_at_with`]. The matrix must have
 /// `srcs.len()` sources and `row_starts.len()` outputs. With no sources the
 /// named rows are zeroed. Geometry checks match [`mul_add_matrix_at`],
-/// including the pairwise-disjointness contract the kernel relies on.
+/// including the pairwise-disjointness contract.
 ///
 /// # Panics
 /// Panics unless every `row_starts[j] + row_len <= dst.len()`, every row start
@@ -619,51 +618,16 @@ pub fn mul_into_matrix_at_with<F: FieldBuffer>(
 fn check_at<F: FieldBuffer>(name: &str, dst_len: usize, row_len: usize, row_starts: &[usize]) {
     check_width::<F>(name, "row_len", row_len);
     for (j, &start) in row_starts.iter().enumerate() {
-        let end = start
-            .checked_add(row_len)
-            .unwrap_or_else(|| panic!("{name}: row offset + length overflows"));
-        assert!(
-            end <= dst_len,
-            "{name}: row {j} spans {start}..{end} but dst is {dst_len} bytes",
-        );
         assert!(
             start.is_multiple_of(F::BYTES),
             "{name}: row {j} offset {start} is not a whole number of {} elements",
             F::NAME,
         );
     }
-
-    // Pairwise disjointness. Fast path: if offsets are strictly increasing,
-    // check adjacent pairs in O(r). Otherwise fall back to O(r^2) all-pairs.
-    // Overlap is a caller error: the kernel writes each row through a raw
-    // pointer and cannot tolerate aliasing.
-    if is_strictly_increasing(row_starts) {
-        for window in row_starts.windows(2) {
-            let gap = window[1] - window[0];
-            assert!(
-                gap >= row_len,
-                "{name}: rows at {} and {} overlap for {row_len}-byte rows",
-                window[0],
-                window[1],
-            );
-        }
-    } else {
-        for (a, &sa) in row_starts.iter().enumerate() {
-            for &sb in &row_starts[a + 1..] {
-                let (lo, hi) = if sa <= sb { (sa, sb) } else { (sb, sa) };
-                assert!(
-                    hi - lo >= row_len,
-                    "{name}: rows at {sa} and {sb} overlap for {row_len}-byte rows",
-                );
-            }
-        }
-    }
-}
-
-/// Check if a slice is strictly monotonically increasing.
-#[inline]
-fn is_strictly_increasing(slice: &[usize]) -> bool {
-    slice.windows(2).all(|w| w[0] < w[1])
+    // In-bounds spans and pairwise disjointness belong to the shared
+    // field-independent validator; overlapping rows are rejected as API
+    // policy, not because overlapping writes would be unsound Rust.
+    check_windows(name, dst_len, row_len, row_starts);
 }
 
 /// Whether every term's coefficients are zero, making accumulation a no-op.
@@ -717,5 +681,16 @@ mod tests {
             );
             assert_eq!(dst, [0xa5; 24]);
         }
+    }
+
+    /// Zero-length rows cannot overlap: repeated starts address nothing, so
+    /// the call validates and returns without writing.
+    #[test]
+    fn zero_length_duplicate_starts_are_a_valid_no_op() {
+        type F = FiniteField<2, 8, Polynomial<AES>>;
+        let coeffs = [E8::<F>::ONE; 2];
+        let mut dst = [0xa5; 8];
+        mul_add_matrix_at::<F>(&mut dst, 0, &[3, 3], &[(&coeffs, &[])]);
+        assert_eq!(dst, [0xa5; 8]);
     }
 }
