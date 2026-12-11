@@ -708,7 +708,7 @@ fn sub_gather_chunks<F: FieldBuffer>(dst: &mut [u8], coeffs: &[Elem<F>], srcs: &
 ///
 /// The prepared counterpart of [`mul_sub_gather`] and the subtracting twin
 /// of [`mul_add_gather_with`]. Each source folds through
-/// [`mul_sub_with`](crate::ops::mul_sub_with) with its borrowed coefficient.
+/// [`mul_sub_with`] with its borrowed coefficient.
 /// Characteristic-two fields reuse the prepared form; odd-characteristic
 /// fields prepare each negated field value on the stack.
 ///
@@ -823,7 +823,7 @@ pub fn mul_sub_gather_offsets<F: FieldBuffer>(
 ///
 /// The prepared counterpart of [`mul_sub_gather_offsets`] and the
 /// subtracting twin of [`mul_add_gather_offsets_with`]. Each source folds
-/// through [`mul_sub_with`](crate::ops::mul_sub_with) with its borrowed
+/// through [`mul_sub_with`] with its borrowed
 /// coefficient, reusing the prepared form in characteristic two and preparing
 /// the negated field value otherwise. Repeated offsets are valid.
 ///

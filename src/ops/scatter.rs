@@ -141,7 +141,7 @@ pub fn mul_add_scatter_with<F: FieldBuffer>(
 /// is a zero-length source against matching rows; the structural checks
 /// still apply. When every coefficient is zero the call returns after
 /// validation and leaves the rows untouched, noncanonical bytes included.
-/// Per-row dispositions match [`mul_add`](crate::ops::mul_add): a zero
+/// Per-row dispositions match [`mul_add`]: a zero
 /// coefficient skips its row, a unit coefficient adds the source.
 ///
 /// # Panics
