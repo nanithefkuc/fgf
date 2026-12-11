@@ -1,7 +1,8 @@
 //! Multi-row operation surfaces: scatter, gather, and matrix shapes in
 //! one-shot and prepared forms, the offset row and offset source routes,
-//! coefficient-container preparation and accessors, and the zero-coefficient
-//! and empty-input special routes.
+//! the unit-coefficient add and subtract folds, coefficient-container
+//! preparation and accessors, and the zero-coefficient and empty-input
+//! special routes.
 //!
 //! Geometries are the production erasure-code shapes — eight rows of about
 //! four KiB, eight sources into the matrix shapes, strided row starts for
@@ -70,6 +71,9 @@ const API_SCATTER_INTO: &[&str] = &["fgf::ops::mul_into_scatter"];
 const API_GATHER_OFFSETS: &[&str] = &["fgf::ops::add_gather_offsets"];
 const API_GATHER_OFFSETS_WEIGHTED: &[&str] = &["fgf::ops::mul_add_gather_offsets"];
 const API_GATHER_OFFSETS_INTO: &[&str] = &["fgf::ops::mul_into_gather_offsets"];
+const API_ADD_GATHER: &[&str] = &["fgf::ops::add_gather"];
+const API_SUB_GATHER: &[&str] = &["fgf::ops::sub_gather"];
+const API_SUB_GATHER_OFFSETS: &[&str] = &["fgf::ops::sub_gather_offsets"];
 const API_COEFF_NEW: &[&str] = &["fgf::ops::Coeff::new"];
 const API_COEFFVEC_NEW: &[&str] = &["fgf::ops::CoeffVec::new"];
 const API_COEFFMATRIX_NEW: &[&str] = &["fgf::ops::CoeffMatrix::from_source_major"];
@@ -146,6 +150,24 @@ fn gather_oracle<F: FieldBuffer>(case: &str, dst: &mut [u8], coeffs: &[Elem<F>],
         assert_eq!(lanes.len(), src_lanes.len(), "{case}: gather lane count");
         for (lane, value) in lanes.iter_mut().zip(&src_lanes) {
             *lane += *c * *value;
+        }
+        fixture::write_lanes::<F>(dst, &lanes);
+    }
+}
+
+/// Independent lane-wise unit fold: add or subtract every source into the
+/// destination, one whole-element row at a time.
+fn unit_fold_oracle<F: FieldBuffer>(case: &str, dst: &mut [u8], srcs: &[&[u8]], subtract: bool) {
+    for src in srcs {
+        let mut lanes = fixture::lanes::<F>(dst);
+        let src_lanes = fixture::lanes::<F>(src);
+        assert_eq!(lanes.len(), src_lanes.len(), "{case}: fold lane count");
+        for (lane, value) in lanes.iter_mut().zip(&src_lanes) {
+            if subtract {
+                *lane -= *value;
+            } else {
+                *lane += *value;
+            }
         }
         fixture::write_lanes::<F>(dst, &lanes);
     }
@@ -983,6 +1005,152 @@ fn register_gather_offsets_into<F: FieldBuffer>(label: &'static str) {
     );
 }
 
+/// The unit-coefficient slice fold: every source adds into one row.
+fn register_add_gather<F: FieldBuffer>(label: &'static str) {
+    let row_len = row_bytes::<F>();
+    let traffic = row_len * NROWS;
+    spread_case::<F>(
+        "add-gather",
+        API_ADD_GATHER,
+        label,
+        traffic,
+        NROWS,
+        1,
+        Scope::Steady,
+        |case, ctx| {
+            let row_len = row_bytes::<F>();
+            {
+                // Oracle: lane-wise addition over small whole-element rows,
+                // one source gathered twice.
+                let srcs: Vec<Vec<u8>> = (0..NROWS)
+                    .map(|t| fixture::packed::<F>(ORACLE_ROW_LANES, 0x200 + t as u64))
+                    .collect();
+                let mut refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                refs.push(srcs[0].as_slice());
+                let mut expected = fixture::packed::<F>(ORACLE_ROW_LANES, 0x210);
+                unit_fold_oracle::<F>(&case.case, &mut expected, &refs, false);
+                let mut fresh = fixture::packed::<F>(ORACLE_ROW_LANES, 0x210);
+                ops::add_gather::<F>(&mut fresh, &refs);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let mut seed = seed_for(&case.case);
+            let srcs: Vec<Vec<u8>> = (0..NROWS)
+                .map(|_| fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed)))
+                .collect();
+            let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            let mut dst = fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed));
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::add_gather::<F>(black_box(&mut dst), black_box(&refs));
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
+/// The unit-coefficient slice fold by subtraction: every source subtracts
+/// from one row.
+fn register_sub_gather<F: FieldBuffer>(label: &'static str) {
+    let row_len = row_bytes::<F>();
+    let traffic = row_len * NROWS;
+    spread_case::<F>(
+        "sub-gather",
+        API_SUB_GATHER,
+        label,
+        traffic,
+        NROWS,
+        1,
+        Scope::Steady,
+        |case, ctx| {
+            let row_len = row_bytes::<F>();
+            {
+                // Oracle: lane-wise subtraction over small whole-element
+                // rows, one source gathered twice.
+                let srcs: Vec<Vec<u8>> = (0..NROWS)
+                    .map(|t| fixture::packed::<F>(ORACLE_ROW_LANES, 0x230 + t as u64))
+                    .collect();
+                let mut refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                refs.push(srcs[0].as_slice());
+                let mut expected = fixture::packed::<F>(ORACLE_ROW_LANES, 0x240);
+                unit_fold_oracle::<F>(&case.case, &mut expected, &refs, true);
+                let mut fresh = fixture::packed::<F>(ORACLE_ROW_LANES, 0x240);
+                ops::sub_gather::<F>(&mut fresh, &refs);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let mut seed = seed_for(&case.case);
+            let srcs: Vec<Vec<u8>> = (0..NROWS)
+                .map(|_| fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed)))
+                .collect();
+            let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            let mut dst = fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed));
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::sub_gather::<F>(black_box(&mut dst), black_box(&refs));
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
+/// The unit-coefficient offset fold: region rows subtract into one row
+/// through their start offsets.
+fn register_sub_gather_offsets<F: FieldBuffer>(label: &'static str) {
+    let row_len = row_bytes::<F>();
+    let traffic = row_len * NROWS;
+    spread_case::<F>(
+        "sub-gather-offsets",
+        API_SUB_GATHER_OFFSETS,
+        label,
+        traffic,
+        NROWS,
+        1,
+        Scope::Steady,
+        |case, ctx| {
+            let row_len = row_bytes::<F>();
+            let mut seed = seed_for(&case.case);
+            let region = fixture::packed::<F>(
+                (row_len + F::BYTES) * NROWS / F::BYTES,
+                fixture::lcg(&mut seed),
+            );
+            let offsets: Vec<u32> = (0..NROWS)
+                .map(|t| u32::try_from(t * (row_len + F::BYTES)).unwrap_or(u32::MAX))
+                .collect();
+            let mut dst = fixture::packed::<F>(row_len / F::BYTES, fixture::lcg(&mut seed));
+            {
+                // Oracle: lane-wise subtraction over the same windows on a
+                // small fixture, one window gathered twice.
+                let oracle_row = oracle_row_bytes::<F>();
+                let oracle_region = fixture::packed::<F>(ORACLE_ROW_LANES * NROWS + 1, 0x250);
+                let oracle_offsets: Vec<u32> = [0usize, oracle_row, oracle_row, 2 * oracle_row]
+                    .iter()
+                    .map(|&off| u32::try_from(off).unwrap_or(u32::MAX))
+                    .collect();
+                let windows: Vec<&[u8]> = oracle_offsets
+                    .iter()
+                    .map(|&off| {
+                        let start = off as usize;
+                        &oracle_region[start..start + oracle_row]
+                    })
+                    .collect();
+                let mut expected = fixture::packed::<F>(ORACLE_ROW_LANES, 0x260);
+                unit_fold_oracle::<F>(&case.case, &mut expected, &windows, true);
+                let mut fresh = fixture::packed::<F>(ORACLE_ROW_LANES, 0x260);
+                ops::sub_gather_offsets::<F>(&mut fresh, &oracle_offsets, &oracle_region);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::sub_gather_offsets::<F>(
+                    black_box(&mut dst),
+                    black_box(&offsets),
+                    black_box(&region),
+                );
+                fixture::observe(dst.len());
+            });
+        },
+    );
+}
+
 /// Setup-scope records for the prepared containers, on representative
 /// fields, plus the accessor/query records over the prepared values.
 fn register_containers() {
@@ -1375,6 +1543,9 @@ pub fn register() {
             register_gather_offsets::<$F>($label);
             register_gather_offsets_weighted::<$F>($label);
             register_gather_offsets_into::<$F>($label);
+            register_add_gather::<$F>($label);
+            register_sub_gather::<$F>($label);
+            register_sub_gather_offsets::<$F>($label);
         };
     }
     for_each_bulk_field!(walk);
