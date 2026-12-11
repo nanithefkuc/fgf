@@ -781,3 +781,124 @@ fn embedding_construction_and_application_allocate_nothing() {
         let _ = qiso.to_images();
     });
 }
+
+// ---------------------------------------------------------------------------
+// Reusable streams: refill keeps capacity, scatter and subtracting routes stay put
+// ---------------------------------------------------------------------------
+
+/// One family's reusable-stream steady state: preparation, collections,
+/// destinations, and every mutable-row reference are built and warmed
+/// outside the counted window; inside it, same-shape and smaller refills
+/// plus the borrowed-row scatter, prepared offset gathers, subtracting
+/// gathers, and prepared single-row subtract must allocate nothing.
+fn stream_reuse_steady_state<F: FieldBuffer>(rows: usize, lanes: usize, seed: u64) {
+    let width = F::BYTES;
+    let len = lanes * width;
+    let half = rows / 2;
+
+    // Coefficients decoded from noise; construction prepares them here,
+    // outside the counted window.
+    let coeffs: Vec<Elem<F>> = (0..rows)
+        .map(|index| F::decode(&noise(width, seed + index as u64)))
+        .collect();
+    let mut vec = ops::CoeffVec::<F>::new(&coeffs);
+    let matrix_coeffs: Vec<Elem<F>> = (0..rows * rows)
+        .map(|index| F::decode(&noise(width, seed + 100 + index as u64)))
+        .collect();
+    let mut matrix = ops::CoeffMatrix::<F>::from_source_major(rows, rows, &matrix_coeffs);
+    let coeff = ops::Coeff::<F>::new(coeffs[0]);
+
+    // Destinations, source windows, the region, and the mutable-row pool are
+    // staged once; the counted window reuses all of them.
+    let mut dsts: Vec<Vec<u8>> = (0..rows)
+        .map(|index| noise(len, seed + 200 + index as u64))
+        .collect();
+    let mut rows_pool: Vec<&mut [u8]> = dsts.iter_mut().map(Vec::as_mut_slice).collect();
+    let src = noise(len, seed + 300);
+    let region_windows: Vec<Vec<u8>> = (0..rows)
+        .map(|index| noise(len, seed + 400 + index as u64))
+        .collect();
+    let region: Vec<u8> = region_windows.concat();
+    let source_refs: Vec<&[u8]> = region_windows.iter().map(Vec::as_slice).collect();
+    let offsets: Vec<u32> = (0..rows).map(|index| (index * len) as u32).collect();
+    let mut gathered = noise(len, seed + 500);
+
+    // Warm every route once so any first-call cost sits outside the window.
+    vec.refill(&coeffs);
+    matrix.refill(rows, rows, &matrix_coeffs);
+    ops::mul_add_scatter_rows::<F>(&mut rows_pool, &coeffs, &src);
+    ops::mul_add_scatter_rows_with::<F>(&mut rows_pool, vec.as_ref(), &src);
+    ops::mul_add_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+    ops::mul_sub_gather::<F>(&mut gathered, &coeffs, &source_refs);
+    ops::mul_sub_gather_with::<F>(&mut gathered, vec.as_ref(), &source_refs);
+    ops::mul_sub_gather_offsets::<F>(&mut gathered, &coeffs, &offsets, &region);
+    ops::mul_sub_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+    ops::mul_sub_with::<F>(&mut gathered, &coeff, &src);
+
+    counted!("stream refill and scatter allocated", {
+        for round in 0..2 {
+            // Same-shape refill keeps the warm storage.
+            vec.refill(&coeffs);
+            matrix.refill(rows, rows, &matrix_coeffs);
+            ops::mul_add_scatter_rows::<F>(&mut rows_pool, &coeffs, &src);
+            ops::mul_add_scatter_rows_with::<F>(&mut rows_pool, vec.as_ref(), &src);
+            if let Some(view) = matrix.source(0) {
+                ops::mul_add_scatter_rows_with::<F>(&mut rows_pool, view, &src);
+            }
+            ops::mul_add_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+            ops::mul_sub_gather::<F>(&mut gathered, &coeffs, &source_refs);
+            ops::mul_sub_gather_with::<F>(&mut gathered, vec.as_ref(), &source_refs);
+            ops::mul_sub_gather_offsets::<F>(&mut gathered, &coeffs, &offsets, &region);
+            ops::mul_sub_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+            ops::mul_sub_with::<F>(&mut gathered, &coeff, &src);
+
+            if round == 0 && half >= 1 {
+                // A smaller refill must not reallocate either; the full
+                // shape is restored afterwards from the kept capacity.
+                vec.refill(&coeffs[..half]);
+                vec.refill(&coeffs);
+                matrix.refill(1, half, &matrix_coeffs[..half]);
+                matrix.refill(rows, rows, &matrix_coeffs);
+            }
+        }
+    });
+}
+
+zero_alloc_test!(mersenne31_stream_refill_and_scatter_allocates_nothing, {
+    stream_reuse_steady_state::<Mersenne31>(17, 3, 0x3100);
+});
+
+zero_alloc_test!(aes8_stream_refill_and_scatter_allocates_nothing, {
+    stream_reuse_steady_state::<Aes8>(17, 12, 0x3200);
+});
+
+zero_alloc_test!(residue_stream_refill_and_scatter_allocates_nothing, {
+    stream_reuse_steady_state::<ResiduePrime>(9, 2, 0x3300);
+});
+
+/// The bit-packed scatter pool stays allocation-free: rows and windows are
+/// staged once and reused across counted rounds.
+#[test]
+fn bits_scatter_streams_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let mut pool: Vec<Vec<u8>> = (0..5)
+        .map(|index| noise(9, 0x9100 + index as u64))
+        .collect();
+    let mut refs: Vec<&mut [u8]> = pool.iter_mut().map(Vec::as_mut_slice).collect();
+    let src = noise(9, 0x9200);
+    let mut scattered = noise(27, 0x9300);
+    let offsets = [0u32, 9, 18];
+
+    // Warm both routes once outside the counted window.
+    ops::bits::xor_scatter_rows(&mut refs, &src);
+    ops::bits::xor_scatter_at(&mut scattered, &offsets, &src);
+
+    counted!("bit-packed scatter allocated", {
+        for _ in 0..3 {
+            ops::bits::xor_scatter_rows(&mut refs, &src);
+            ops::bits::xor_scatter_at(&mut scattered, &offsets, &src);
+        }
+    });
+}

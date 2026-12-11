@@ -1140,6 +1140,8 @@ pub fn fgf::ops::bits::xor_gather_offsets(&mut [u8], &[u32], &[u8])
 pub fn fgf::ops::bits::xor_gather_slices(&mut [u8], &[&[u8]])
 pub fn fgf::ops::bits::xor_range(&mut [u8], usize, usize, usize, &[u8])
 pub fn fgf::ops::bits::xor_range_with(&mut [u8], &fgf::ops::bits::XorRange, &[u8])
+pub fn fgf::ops::bits::xor_scatter_at(&mut [u8], &[u32], &[u8])
+pub fn fgf::ops::bits::xor_scatter_rows(&mut [&mut [u8]], &[u8])
 pub struct fgf::ops::Coeff<F: fgf::FieldBuffer>
 impl<F: fgf::FieldBuffer> fgf::ops::Coeff<F>
 pub fn fgf::ops::Coeff<F>::new(fgf::Elem<F>) -> Self
@@ -1164,6 +1166,7 @@ pub fn fgf::ops::CoeffMatrix<F>::get_at(&self, usize, usize) -> core::option::Op
 pub fn fgf::ops::CoeffMatrix<F>::is_empty(&self) -> bool
 pub fn fgf::ops::CoeffMatrix<F>::len(&self) -> usize
 pub const fn fgf::ops::CoeffMatrix<F>::output_count(&self) -> usize
+pub fn fgf::ops::CoeffMatrix<F>::refill(&mut self, usize, usize, &[fgf::Elem<F>])
 pub fn fgf::ops::CoeffMatrix<F>::source(&self, usize) -> core::option::Option<fgf::ops::CoeffVecRef<'_, F>>
 pub const fn fgf::ops::CoeffMatrix<F>::source_count(&self) -> usize
 pub fn fgf::ops::CoeffMatrix<F>::to_source_major(&self) -> alloc::vec::Vec<fgf::Elem<F>>
@@ -1171,13 +1174,13 @@ impl<F: fgf::FieldBuffer> core::clone::Clone for fgf::ops::CoeffMatrix<F>
 pub fn fgf::ops::CoeffMatrix<F>::clone(&self) -> Self
 impl<F: fgf::FieldBuffer> core::fmt::Debug for fgf::ops::CoeffMatrix<F>
 pub fn fgf::ops::CoeffMatrix<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<F> core::marker::Freeze for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Freeze, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Freeze
-impl<F> core::marker::Send for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Send, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Send
-impl<F> core::marker::Sync for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Sync, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Sync
-impl<F> core::marker::Unpin for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Unpin, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Unpin
-impl<F> core::marker::UnsafeUnpin for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::UnsafeUnpin, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::UnsafeUnpin
-impl<F> core::panic::unwind_safe::RefUnwindSafe for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::panic::unwind_safe::RefUnwindSafe, alloc::boxed::Box<[fgf::Elem<F>]>: core::panic::unwind_safe::RefUnwindSafe
-impl<F> core::panic::unwind_safe::UnwindSafe for fgf::ops::CoeffMatrix<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::panic::unwind_safe::UnwindSafe, alloc::boxed::Box<[fgf::Elem<F>]>: core::panic::unwind_safe::UnwindSafe
+impl<F> core::marker::Freeze for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Freeze, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Freeze
+impl<F> core::marker::Send for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Send, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Send
+impl<F> core::marker::Sync for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Sync, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Sync
+impl<F> core::marker::Unpin for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Unpin, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::Elem<F>>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for fgf::ops::CoeffMatrix<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::Elem<F>>: core::panic::unwind_safe::UnwindSafe
 pub struct fgf::ops::CoeffRef<'a, F: fgf::FieldBuffer>
 impl<F: fgf::FieldBuffer> fgf::ops::CoeffRef<'_, F>
 pub fn fgf::ops::CoeffRef<'_, F>::value(self) -> fgf::Elem<F>
@@ -1203,18 +1206,19 @@ pub fn fgf::ops::CoeffVec<F>::get(&self, usize) -> core::option::Option<fgf::ops
 pub fn fgf::ops::CoeffVec<F>::is_empty(&self) -> bool
 pub fn fgf::ops::CoeffVec<F>::len(&self) -> usize
 pub fn fgf::ops::CoeffVec<F>::new(&[fgf::Elem<F>]) -> Self
+pub fn fgf::ops::CoeffVec<F>::refill(&mut self, &[fgf::Elem<F>])
 pub fn fgf::ops::CoeffVec<F>::values(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = fgf::Elem<F>> + '_
 impl<F: fgf::FieldBuffer> core::clone::Clone for fgf::ops::CoeffVec<F>
 pub fn fgf::ops::CoeffVec<F>::clone(&self) -> Self
 impl<F: fgf::FieldBuffer> core::fmt::Debug for fgf::ops::CoeffVec<F>
 pub fn fgf::ops::CoeffVec<F>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<F> core::marker::Freeze for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Freeze, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Freeze
-impl<F> core::marker::Send for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Send, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Send
-impl<F> core::marker::Sync for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Sync, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Sync
-impl<F> core::marker::Unpin for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::Unpin, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::Unpin
-impl<F> core::marker::UnsafeUnpin for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::marker::UnsafeUnpin, alloc::boxed::Box<[fgf::Elem<F>]>: core::marker::UnsafeUnpin
-impl<F> core::panic::unwind_safe::RefUnwindSafe for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::panic::unwind_safe::RefUnwindSafe, alloc::boxed::Box<[fgf::Elem<F>]>: core::panic::unwind_safe::RefUnwindSafe
-impl<F> core::panic::unwind_safe::UnwindSafe for fgf::ops::CoeffVec<F> where alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>: core::panic::unwind_safe::UnwindSafe, alloc::boxed::Box<[fgf::Elem<F>]>: core::panic::unwind_safe::UnwindSafe
+impl<F> core::marker::Freeze for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Freeze, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Freeze
+impl<F> core::marker::Send for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Send, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Send
+impl<F> core::marker::Sync for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Sync, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Sync
+impl<F> core::marker::Unpin for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::Unpin, alloc::vec::Vec<fgf::Elem<F>>: core::marker::Unpin
+impl<F> core::marker::UnsafeUnpin for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::marker::UnsafeUnpin, alloc::vec::Vec<fgf::Elem<F>>: core::marker::UnsafeUnpin
+impl<F> core::panic::unwind_safe::RefUnwindSafe for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<fgf::Elem<F>>: core::panic::unwind_safe::RefUnwindSafe
+impl<F> core::panic::unwind_safe::UnwindSafe for fgf::ops::CoeffVec<F> where alloc::vec::Vec<<F as KernelDispatch>::Prepared>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<fgf::Elem<F>>: core::panic::unwind_safe::UnwindSafe
 pub struct fgf::ops::CoeffVecRef<'a, F: fgf::FieldBuffer>
 impl<'a, F: fgf::FieldBuffer> fgf::ops::CoeffVecRef<'a, F>
 pub fn fgf::ops::CoeffVecRef<'a, F>::get(self, usize) -> core::option::Option<fgf::ops::CoeffRef<'a, F>>
@@ -1267,6 +1271,7 @@ pub fn fgf::ops::is_zero<F: fgf::FieldBuffer>(&[u8]) -> bool
 pub fn fgf::ops::mul_add<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>, &[u8])
 pub fn fgf::ops::mul_add_gather<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[&[u8]])
 pub fn fgf::ops::mul_add_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[u32], &[u8])
+pub fn fgf::ops::mul_add_gather_offsets_with<F: fgf::FieldBuffer>(&mut [u8], fgf::ops::CoeffVecRef<'_, F>, &[u32], &[u8])
 pub fn fgf::ops::mul_add_gather_with<F: fgf::FieldBuffer>(&mut [u8], fgf::ops::CoeffVecRef<'_, F>, &[&[u8]])
 pub fn fgf::ops::mul_add_matrix<F: fgf::FieldBuffer>(&mut [u8], usize, usize, &[(&[fgf::Elem<F>], &[u8])])
 pub fn fgf::ops::mul_add_matrix_at<F: fgf::FieldBuffer>(&mut [u8], usize, &[usize], &[(&[fgf::Elem<F>], &[u8])])
@@ -1274,6 +1279,8 @@ pub fn fgf::ops::mul_add_matrix_at_with<F: fgf::FieldBuffer>(&mut [u8], usize, &
 pub fn fgf::ops::mul_add_matrix_rows_with<F: fgf::FieldBuffer>(&mut [&mut [u8]], &fgf::ops::CoeffMatrix<F>, &[&[u8]])
 pub fn fgf::ops::mul_add_matrix_with<F: fgf::FieldBuffer>(&mut [u8], usize, &fgf::ops::CoeffMatrix<F>, &[&[u8]])
 pub fn fgf::ops::mul_add_scatter<F: fgf::FieldBuffer>(&mut [u8], usize, &[fgf::Elem<F>], &[u8])
+pub fn fgf::ops::mul_add_scatter_rows<F: fgf::FieldBuffer>(&mut [&mut [u8]], &[fgf::Elem<F>], &[u8])
+pub fn fgf::ops::mul_add_scatter_rows_with<F: fgf::FieldBuffer>(&mut [&mut [u8]], fgf::ops::CoeffVecRef<'_, F>, &[u8])
 pub fn fgf::ops::mul_add_scatter_with<F: fgf::FieldBuffer>(&mut [u8], usize, fgf::ops::CoeffVecRef<'_, F>, &[u8])
 pub fn fgf::ops::mul_add_with<F: fgf::FieldBuffer>(&mut [u8], &impl fgf::ops::PreparedCoefficient<F>, &[u8])
 pub fn fgf::ops::mul_assign<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>)
@@ -1291,6 +1298,12 @@ pub fn fgf::ops::mul_into_matrix_rows_with<F: fgf::FieldBuffer>(&mut [&mut [u8]]
 pub fn fgf::ops::mul_into_matrix_with<F: fgf::FieldBuffer>(&mut [u8], usize, &fgf::ops::CoeffMatrix<F>, &[&[u8]])
 pub fn fgf::ops::mul_into_scatter<F: fgf::FieldBuffer>(&mut [u8], usize, &[fgf::Elem<F>], &[u8])
 pub fn fgf::ops::mul_into_with<F: fgf::FieldBuffer>(&mut [u8], &impl fgf::ops::PreparedCoefficient<F>, &[u8])
+pub fn fgf::ops::mul_sub<F: fgf::FieldBuffer>(&mut [u8], fgf::Elem<F>, &[u8])
+pub fn fgf::ops::mul_sub_gather<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[&[u8]])
+pub fn fgf::ops::mul_sub_gather_offsets<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>], &[u32], &[u8])
+pub fn fgf::ops::mul_sub_gather_offsets_with<F: fgf::FieldBuffer>(&mut [u8], fgf::ops::CoeffVecRef<'_, F>, &[u32], &[u8])
+pub fn fgf::ops::mul_sub_gather_with<F: fgf::FieldBuffer>(&mut [u8], fgf::ops::CoeffVecRef<'_, F>, &[&[u8]])
+pub fn fgf::ops::mul_sub_with<F: fgf::FieldBuffer>(&mut [u8], &impl fgf::ops::PreparedCoefficient<F>, &[u8])
 pub fn fgf::ops::pack<F: fgf::FieldBuffer>(&mut [u8], &[fgf::Elem<F>])
 pub fn fgf::ops::pack_to_vec<F: fgf::FieldBuffer>(&[fgf::Elem<F>]) -> alloc::vec::Vec<u8>
 pub fn fgf::ops::sub_assign<F: fgf::FieldBuffer>(&mut [u8], &[u8])

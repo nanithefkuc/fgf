@@ -173,6 +173,9 @@ impl<F: FieldBuffer> core::fmt::Debug for CoeffRef<'_, F> {
 /// resolved the operations that consume the view do not allocate. A
 /// `CoeffVec` is meant to live beside the coding column it represents.
 ///
+/// [`CoeffVec::refill`] replaces the contents in place, keeping the storage
+/// capacity so repeated same-shape refills never allocate.
+///
 /// Requires `alloc`: the collection owns dynamically sized storage. The
 /// operations take the borrowed [`CoeffVecRef`] view, which
 /// [`CoeffVec::as_ref`] produces for free.
@@ -180,8 +183,8 @@ impl<F: FieldBuffer> core::fmt::Debug for CoeffRef<'_, F> {
 /// not depend on them.
 #[cfg(feature = "alloc")]
 pub struct CoeffVec<F: FieldBuffer> {
-    prepared: alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>,
-    values: alloc::boxed::Box<[Elem<F>]>,
+    prepared: alloc::vec::Vec<<F as KernelDispatch>::Prepared>,
+    values: alloc::vec::Vec<Elem<F>>,
 }
 
 #[cfg(feature = "alloc")]
@@ -192,8 +195,27 @@ impl<F: FieldBuffer> CoeffVec<F> {
         let () = Validate::<F>::OK;
         Self {
             prepared: prepare_all::<F>(coeffs),
-            values: alloc::boxed::Box::from(coeffs),
+            values: coeffs.to_vec(),
         }
+    }
+
+    /// Replaces the vector's coefficients, reusing its storage.
+    ///
+    /// The vector keeps its capacity: refilling with the same or a smaller
+    /// count rewrites the existing buffers in place and allocates nothing
+    /// once the storage is warm, while a larger count grows the storage the
+    /// way any `Vec` growth would. Runs the same field-validity check
+    /// [`CoeffVec::new`] enforces.
+    ///
+    /// The prepared metadata is rebuilt wholesale, so position `i` always
+    /// pairs the resolved form of the new `coeffs[i]` — no stale entry
+    /// survives a refill, whatever the previous contents were. A refill ends
+    /// every view borrowed from the previous contents through the borrow
+    /// checker; there is no window in which an operation could observe a
+    /// half-updated table.
+    pub fn refill(&mut self, coeffs: &[Elem<F>]) {
+        let () = Validate::<F>::OK;
+        refill_in_place(&mut self.prepared, &mut self.values, coeffs);
     }
 
     /// Borrows the whole vector as the view the operations consume.
@@ -360,12 +382,17 @@ impl<F: FieldBuffer> core::fmt::Debug for CoeffVecRef<'_, F> {
 /// the operations that consume a [`CoeffMatrix`] borrow it and, once the
 /// process backend is resolved, do not allocate. A `CoeffMatrix` is meant to
 /// live beside the coding matrix it represents.
+///
+/// [`CoeffMatrix::refill`] replaces the shape and coefficients in place,
+/// keeping the storage capacity so repeated same-shape refills never
+/// allocate.
+///
 /// The prepared storage's size and layout are unspecified: consumers must
 /// not depend on them.
 #[cfg(feature = "alloc")]
 pub struct CoeffMatrix<F: FieldBuffer> {
-    pub(super) prepared: alloc::boxed::Box<[<F as KernelDispatch>::Prepared]>,
-    pub(super) values: alloc::boxed::Box<[Elem<F>]>,
+    pub(super) prepared: alloc::vec::Vec<<F as KernelDispatch>::Prepared>,
+    pub(super) values: alloc::vec::Vec<Elem<F>>,
     sources: usize,
     outputs: usize,
 }
@@ -391,10 +418,39 @@ impl<F: FieldBuffer> CoeffMatrix<F> {
         );
         Self {
             prepared: prepare_all::<F>(coeffs),
-            values: alloc::boxed::Box::from(coeffs),
+            values: coeffs.to_vec(),
             sources,
             outputs,
         }
+    }
+
+    /// Replaces the matrix's shape and coefficients, reusing its storage.
+    ///
+    /// The shape arguments match
+    /// [`from_source_major`](Self::from_source_major): the matrix becomes a
+    /// `sources × outputs` source-major matrix holding `coeffs`. Dimensions
+    /// and coefficient count are validated before any storage is touched, so
+    /// a rejected refill leaves the previous matrix intact. Storage capacity
+    /// is kept exactly as [`CoeffVec::refill`](CoeffVec::refill) keeps it,
+    /// and the prepared metadata is rebuilt wholesale — no stale entry
+    /// survives.
+    ///
+    /// # Panics
+    /// Panics if `sources * outputs` overflows or differs from `coeffs.len()`.
+    pub fn refill(&mut self, sources: usize, outputs: usize, coeffs: &[Elem<F>]) {
+        let () = Validate::<F>::OK;
+        let len = sources
+            .checked_mul(outputs)
+            .expect("CoeffMatrix::refill: dimensions overflow");
+        assert_eq!(
+            coeffs.len(),
+            len,
+            "CoeffMatrix::refill: {} coefficients for {sources}x{outputs} source-major matrix",
+            coeffs.len()
+        );
+        refill_in_place(&mut self.prepared, &mut self.values, coeffs);
+        self.sources = sources;
+        self.outputs = outputs;
     }
 
     /// Number of source terms the coefficients are grouped by.
@@ -464,7 +520,7 @@ impl<F: FieldBuffer> CoeffMatrix<F> {
     /// Allocates one `Vec` of [`len`](Self::len) elements.
     #[must_use]
     pub fn to_source_major(&self) -> alloc::vec::Vec<Elem<F>> {
-        self.values.to_vec()
+        self.values.clone()
     }
 }
 
@@ -495,13 +551,35 @@ impl<F: FieldBuffer> core::fmt::Debug for CoeffMatrix<F> {
 #[cfg(feature = "alloc")]
 fn prepare_all<F: FieldBuffer>(
     coeffs: &[Elem<F>],
-) -> alloc::boxed::Box<[<F as KernelDispatch>::Prepared]> {
+) -> alloc::vec::Vec<<F as KernelDispatch>::Prepared> {
     coeffs
         .iter()
         .copied()
         .map(|coeff| F::prepare(RawDispatch, coeff))
-        .collect::<alloc::vec::Vec<_>>()
-        .into_boxed_slice()
+        .collect()
+}
+
+/// Rewrites both storages in place, keeping their capacities: `clear` drops
+/// the entries and keeps the existing buffers, and `reserve` grows them only
+/// when the new count exceeds the current capacity, so repeated refills at
+/// the same or a smaller shape never allocate once the storage is warm.
+#[cfg(feature = "alloc")]
+fn refill_in_place<F: FieldBuffer>(
+    prepared: &mut alloc::vec::Vec<<F as KernelDispatch>::Prepared>,
+    values: &mut alloc::vec::Vec<Elem<F>>,
+    coeffs: &[Elem<F>],
+) {
+    prepared.clear();
+    values.clear();
+    prepared.reserve(coeffs.len());
+    values.reserve(coeffs.len());
+    values.extend_from_slice(coeffs);
+    prepared.extend(
+        coeffs
+            .iter()
+            .copied()
+            .map(|coeff| F::prepare(RawDispatch, coeff)),
+    );
 }
 
 #[cfg(all(test, feature = "alloc"))]
