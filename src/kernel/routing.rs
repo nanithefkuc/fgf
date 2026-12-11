@@ -111,6 +111,16 @@ pub(super) const XOR_PEEL_MIN: usize = 512;
 // GF(2^8) thresholds.
 // ---------------------------------------------------------------------------
 
+/// Shortest single-row GF(2^8) AXPY destination served by AVX-512.
+///
+/// Shorter rows keep the GFNI entry, including its native AES multiply:
+/// the wide body's alignment peel and separate head/tail setup do not
+/// amortize on short rows. The conservative floor also covers destinations
+/// not aligned to a vector lane, rather than just cache-line-aligned rows.
+/// See <https://github.com/nanithefkuc/fgf/issues/220>.
+#[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+pub(super) const GF8_MUL_ADD_AVX512_MIN: usize = 2048;
+
 /// Shortest destination the nibble-shuffle in-place scale serves on a
 /// non-AES representation.
 ///
