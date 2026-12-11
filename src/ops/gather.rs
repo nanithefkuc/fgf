@@ -15,6 +15,8 @@ use super::single::mul_into;
 use super::CoeffVecRef;
 #[cfg(feature = "alloc")]
 use super::single::mul_into_with;
+#[cfg(feature = "alloc")]
+use super::single::mul_sub_with;
 
 /// Folds many sources into one row, every coefficient implicitly one:
 /// `dst += sum(srcs[i])` (field addition; byte XOR only in characteristic
@@ -344,6 +346,105 @@ pub fn mul_into_gather_offsets<F: FieldBuffer>(
     gather_offsets_chunks::<F, true>(dst, coeffs, offsets, region);
 }
 
+/// Folds byte-offset sources out of one backing region into one row with
+/// prepared coefficients:
+/// `dst += sum(coeffs[i] * region[off_i..off_i + dst.len()])`.
+///
+/// The prepared counterpart of [`mul_add_gather_offsets`]: the view comes
+/// from [`CoeffVec::as_ref`](crate::ops::CoeffVec::as_ref), and repeated
+/// calls consume it through bounded stack windows and sliced views of the
+/// prepared table — no heap traffic, no rebuilt backend form, no copied
+/// coefficient data. Repeated offsets are valid. The result equals one
+/// [`mul_add`](crate::ops::mul_add) per offset, in offset order, and equals
+/// [`mul_add_gather_offsets`] over the same elements.
+///
+/// # Panics
+/// Panics if `dst` is not a whole number of field elements, if `coeffs` and
+/// `offsets` differ in length, or if any offset plus `dst.len()` falls
+/// outside `region`. Every offset is checked, with overflow-safe arithmetic,
+/// before any destination byte is written — including when every
+/// coefficient is zero.
+///
+/// ```
+/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// type F = FiniteField<2, 8, Polynomial<AES>>;
+/// // Two 2-byte rows in one backing region, weighted and folded.
+/// let region = [0x01u8, 0x02, 0x10, 0x20];
+/// let coeffs = [Elem::<F>::from_raw(0x02), Elem::<F>::ONE];
+/// let prepared = ops::CoeffVec::<F>::new(&coeffs);
+/// let mut dst = [0u8; 2];
+/// ops::mul_add_gather_offsets_with::<F>(&mut dst, prepared.as_ref(), &[0, 2], &region);
+/// assert_eq!(dst, [0x12, 0x24]);
+/// ```
+#[cfg(feature = "alloc")]
+pub fn mul_add_gather_offsets_with<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeffs: CoeffVecRef<'_, F>,
+    offsets: &[u32],
+    region: &[u8],
+) {
+    check_width::<F>("mul_add_gather_offsets_with", "dst", dst.len());
+    assert_eq!(
+        coeffs.len(),
+        offsets.len(),
+        "mul_add_gather_offsets_with: coeffs holds {} coefficients but there are {} offsets",
+        coeffs.len(),
+        offsets.len(),
+    );
+    let live = dst.len();
+    for (index, &start) in offsets.iter().enumerate() {
+        let start = start as usize;
+        let end = start
+            .checked_add(live)
+            .expect("mul_add_gather_offsets_with: offset + length overflows");
+        assert!(
+            end <= region.len(),
+            "mul_add_gather_offsets_with: offset {index} ({start}) + {live} exceeds region of {} bytes",
+            region.len(),
+        );
+    }
+    if dst.is_empty() || coeffs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
+        return;
+    }
+    gather_offsets_plan_chunks::<F>(dst, coeffs, offsets, region);
+}
+
+/// Drives the prepared-plan gather over the offset-addressed sources in
+/// fixed-size chunks, mirroring [`gather_offsets_chunks`]: each round stages
+/// at most sixteen source windows from `region` into a stack array and
+/// consumes one sliced window of the prepared view — no heap traffic.
+#[cfg(feature = "alloc")]
+fn gather_offsets_plan_chunks<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeffs: CoeffVecRef<'_, F>,
+    offsets: &[u32],
+    region: &[u8],
+) {
+    const CHUNK: usize = 16;
+    const EMPTY: &[u8] = &[];
+    let live = dst.len();
+    let mut srcs: [&[u8]; CHUNK] = [EMPTY; CHUNK];
+    let mut start = 0;
+    while start < coeffs.len() {
+        let end = (start + CHUNK).min(coeffs.len());
+        for (slot, &offset) in srcs.iter_mut().zip(&offsets[start..end]) {
+            *slot = &region[offset as usize..offset as usize + live];
+        }
+        let window = coeffs
+            .slice(start..end)
+            .expect("in-bounds chunk of the prepared view");
+        F::mul_add_gather_plan(
+            RawDispatch,
+            dst,
+            window.values,
+            window.prepared,
+            &srcs[..end - start],
+        );
+        start = end;
+    }
+}
+
 /// Drives the slice gather kernels over the offset-addressed sources in
 /// fixed-size chunks.
 ///
@@ -530,4 +631,240 @@ pub fn mul_into_gather_with<F: FieldBuffer>(
         return;
     }
     F::mul_into_gather_plan(RawDispatch, dst, coeffs.values, coeffs.prepared, srcs);
+}
+
+/// Folds many sources into one row with subtraction:
+/// `dst -= sum(coeffs[i] * srcs[i])`.
+///
+/// The subtracting counterpart of [`mul_add_gather`]. In characteristic two
+/// it is [`mul_add_gather`] itself; in the prime fields each term folds
+/// through the accumulating kernel with its elementwise-negated coefficient,
+/// resolved in bounded stack chunks — no heap traffic and no stored negated
+/// table. The result equals one [`mul_sub`](crate::ops::mul_sub) per source,
+/// in source order, and equals [`mul_add_gather`] over the negated
+/// coefficients.
+///
+/// # Panics
+/// Panics unless `coeffs.len() == srcs.len()` and every source matches `dst`
+/// in length, or on a partial trailing element. The whole geometry is
+/// validated before any destination byte is written, including when every
+/// coefficient is zero.
+///
+/// ```
+/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// type F = FiniteField<2, 8, Polynomial<AES>>;
+/// let mut dst = [0x10u8];
+/// let coeffs = [Elem::<F>::from_raw(2)];
+/// ops::mul_sub_gather::<F>(&mut dst, &coeffs, &[&[0x80]]);
+/// assert_eq!(dst, [0x0B]);
+/// ```
+pub fn mul_sub_gather<F: FieldBuffer>(dst: &mut [u8], coeffs: &[Elem<F>], srcs: &[&[u8]]) {
+    check_width::<F>("mul_sub_gather", "dst", dst.len());
+    assert_eq!(
+        coeffs.len(),
+        srcs.len(),
+        "mul_sub_gather: coeffs holds {} coefficients but there are {} sources",
+        coeffs.len(),
+        srcs.len(),
+    );
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            dst.len(),
+            src.len(),
+            "mul_sub_gather: source {index} is {} bytes, expected {}",
+            src.len(),
+            dst.len(),
+        );
+    }
+    if dst.is_empty() || srcs.is_empty() || coeffs.iter().all(|c| c.is_zero()) {
+        return;
+    }
+    sub_gather_chunks::<F>(dst, coeffs, srcs);
+}
+
+/// Applies the subtracting fold through the accumulating gather kernel in
+/// bounded stack chunks: each round negates at most sixteen coefficients
+/// into a stack array — element-sized, allocation-free — and folds them with
+/// their sources through the field's gather kernel. Chunk boundaries cannot
+/// change the result: field accumulation is exact and associative.
+fn sub_gather_chunks<F: FieldBuffer>(dst: &mut [u8], coeffs: &[Elem<F>], srcs: &[&[u8]]) {
+    const CHUNK: usize = 16;
+    let mut start = 0;
+    while start < coeffs.len() {
+        let end = (start + CHUNK).min(coeffs.len());
+        let count = end - start;
+        let mut negated: [Elem<F>; CHUNK] = [Elem::<F>::ZERO; CHUNK];
+        for (slot, &coeff) in negated[..count].iter_mut().zip(&coeffs[start..end]) {
+            *slot = coeff.neg();
+        }
+        F::mul_add_gather(RawDispatch, dst, &negated[..count], &srcs[start..end]);
+        start = end;
+    }
+}
+
+/// Folds many sources into one row with subtraction using prepared
+/// coefficients: `dst -= sum(coeffs[i] * srcs[i])`.
+///
+/// The prepared counterpart of [`mul_sub_gather`] and the subtracting twin
+/// of [`mul_add_gather_with`]. Each source folds through
+/// [`mul_sub_with`](crate::ops::mul_sub_with) with its borrowed coefficient.
+/// Characteristic-two fields reuse the prepared form; odd-characteristic
+/// fields prepare each negated field value on the stack.
+///
+/// # Panics
+/// Panics unless `coeffs.len() == srcs.len()` and every source matches `dst`
+/// in length, or on a partial trailing element.
+#[cfg(feature = "alloc")]
+pub fn mul_sub_gather_with<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeffs: CoeffVecRef<'_, F>,
+    srcs: &[&[u8]],
+) {
+    check_width::<F>("mul_sub_gather_with", "dst", dst.len());
+    assert_eq!(
+        coeffs.len(),
+        srcs.len(),
+        "mul_sub_gather_with: coeffs holds {} coefficients but there are {} sources",
+        coeffs.len(),
+        srcs.len(),
+    );
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            dst.len(),
+            src.len(),
+            "mul_sub_gather_with: source {index} is {} bytes, expected {}",
+            src.len(),
+            dst.len(),
+        );
+    }
+    if dst.is_empty() || srcs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
+        return;
+    }
+    for (coeff, &src) in coeffs.into_coeffs().zip(srcs) {
+        mul_sub_with::<F>(dst, &coeff, src);
+    }
+}
+
+/// Folds byte-offset sources out of one backing region into one row with
+/// subtraction:
+/// `dst -= sum(coeffs[i] * region[off_i..off_i + dst.len()])`.
+///
+/// The subtracting counterpart of [`mul_add_gather_offsets`]: the negated
+/// coefficients fold through the same chunked offset driver in bounded stack
+/// chunks. Repeated offsets are valid. The result equals one
+/// [`mul_sub`](crate::ops::mul_sub) per offset, in offset order, and equals
+/// [`mul_add_gather_offsets`] over the negated coefficients.
+///
+/// # Panics
+/// Panics if `dst` is not a whole number of field elements, if `coeffs` and
+/// `offsets` differ in length, or if any offset plus `dst.len()` falls
+/// outside `region`. Every offset is checked, with overflow-safe arithmetic,
+/// before any destination byte is written — including when every
+/// coefficient is zero.
+///
+/// ```
+/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// type F = FiniteField<2, 8, Polynomial<AES>>;
+/// // Two 2-byte rows in one backing region; the unit coefficient subtracts.
+/// let region = [0x01u8, 0x02, 0x10, 0x20];
+/// let coeffs = [Elem::<F>::ONE];
+/// let mut dst = [0xFFu8; 2];
+/// ops::mul_sub_gather_offsets::<F>(&mut dst, &coeffs, &[0], &region);
+/// assert_eq!(dst, [0xFE, 0xFD]);
+/// ```
+pub fn mul_sub_gather_offsets<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeffs: &[Elem<F>],
+    offsets: &[u32],
+    region: &[u8],
+) {
+    const CHUNK: usize = 16;
+    check_width::<F>("mul_sub_gather_offsets", "dst", dst.len());
+    assert_eq!(
+        coeffs.len(),
+        offsets.len(),
+        "mul_sub_gather_offsets: coeffs holds {} coefficients but there are {} offsets",
+        coeffs.len(),
+        offsets.len(),
+    );
+    let live = dst.len();
+    for (index, &start) in offsets.iter().enumerate() {
+        let start = start as usize;
+        let end = start
+            .checked_add(live)
+            .expect("mul_sub_gather_offsets: offset + length overflows");
+        assert!(
+            end <= region.len(),
+            "mul_sub_gather_offsets: offset {index} ({start}) + {live} exceeds region of {} bytes",
+            region.len(),
+        );
+    }
+    if dst.is_empty() || coeffs.is_empty() || coeffs.iter().all(|c| c.is_zero()) {
+        return;
+    }
+    let mut start = 0;
+    while start < coeffs.len() {
+        let end = (start + CHUNK).min(coeffs.len());
+        let count = end - start;
+        let mut negated: [Elem<F>; CHUNK] = [Elem::<F>::ZERO; CHUNK];
+        for (slot, &coeff) in negated[..count].iter_mut().zip(&coeffs[start..end]) {
+            *slot = coeff.neg();
+        }
+        gather_offsets_chunks::<F, false>(dst, &negated[..count], &offsets[start..end], region);
+        start = end;
+    }
+}
+
+/// Folds byte-offset sources out of one backing region into one row with
+/// subtraction using prepared coefficients:
+/// `dst -= sum(coeffs[i] * region[off_i..off_i + dst.len()])`.
+///
+/// The prepared counterpart of [`mul_sub_gather_offsets`] and the
+/// subtracting twin of [`mul_add_gather_offsets_with`]. Each source folds
+/// through [`mul_sub_with`](crate::ops::mul_sub_with) with its borrowed
+/// coefficient, reusing the prepared form in characteristic two and preparing
+/// the negated field value otherwise. Repeated offsets are valid.
+///
+/// # Panics
+/// Panics if `dst` is not a whole number of field elements, if `coeffs` and
+/// `offsets` differ in length, or if any offset plus `dst.len()` falls
+/// outside `region`. Every offset is checked, with overflow-safe arithmetic,
+/// before any destination byte is written — including when every
+/// coefficient is zero.
+#[cfg(feature = "alloc")]
+pub fn mul_sub_gather_offsets_with<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeffs: CoeffVecRef<'_, F>,
+    offsets: &[u32],
+    region: &[u8],
+) {
+    check_width::<F>("mul_sub_gather_offsets_with", "dst", dst.len());
+    assert_eq!(
+        coeffs.len(),
+        offsets.len(),
+        "mul_sub_gather_offsets_with: coeffs holds {} coefficients but there are {} offsets",
+        coeffs.len(),
+        offsets.len(),
+    );
+    let live = dst.len();
+    for (index, &start) in offsets.iter().enumerate() {
+        let start = start as usize;
+        let end = start
+            .checked_add(live)
+            .expect("mul_sub_gather_offsets_with: offset + length overflows");
+        assert!(
+            end <= region.len(),
+            "mul_sub_gather_offsets_with: offset {index} ({start}) + {live} exceeds region of {} bytes",
+            region.len(),
+        );
+    }
+    if dst.is_empty() || coeffs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
+        return;
+    }
+    for (coeff, &offset) in coeffs.into_coeffs().zip(offsets) {
+        let start = offset as usize;
+        mul_sub_with::<F>(dst, &coeff, &region[start..start + live]);
+    }
 }

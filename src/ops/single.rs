@@ -179,6 +179,74 @@ pub fn mul_add_with<F: FieldBuffer>(
     F::mul_add(RawDispatch, dst, coeff.repr(RawDispatch), src);
 }
 
+/// `dst -= coeff * src`.
+///
+/// The subtracting counterpart of [`mul_add`]: in characteristic two negation
+/// is the identity, so this is [`mul_add`] itself; in the prime fields it
+/// folds the negated product through the same accumulating kernel, sharing
+/// [`mul_add`]'s totality and dispositions — a zero coefficient leaves `dst`
+/// untouched, and a unit coefficient subtracts `src` through
+/// [`sub_assign`]. Accumulation canonicalizes destination lanes exactly as
+/// [`mul_add`] does. The negated coefficient is resolved per call on the
+/// stack; no coefficient table is stored or copied.
+///
+/// ```
+/// use fgf::{Elem, ops, prime::Mersenne31};
+///
+/// // 10 - 3 * 4 = -2, i.e. p - 2 for Mersenne31's p = 2^31 - 1.
+/// let mut dst = [0x0Au8, 0, 0, 0];
+/// let src = [0x04u8, 0, 0, 0];
+/// ops::mul_sub::<Mersenne31>(&mut dst, Elem::<Mersenne31>::from_raw(3), &src);
+/// assert_eq!(dst, [0xFD, 0xFF, 0xFF, 0x7F]);
+/// ```
+///
+/// # Panics
+/// Panics on a length mismatch or a partial trailing element.
+#[inline]
+pub fn mul_sub<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+    check_pair::<F>("mul_sub", "dst", dst.len(), "src", src.len());
+    if coeff.is_zero() {
+        return;
+    }
+    if coeff.is_one() {
+        F::sub_assign(RawDispatch, dst, src);
+        return;
+    }
+    F::mul_add(RawDispatch, dst, &F::prepare(RawDispatch, coeff.neg()), src);
+}
+
+/// `dst -= coeff * src`, reusing an already-prepared coefficient.
+///
+/// The subtracting counterpart of [`mul_add_with`], with the same
+/// dispositions: a zero coefficient leaves `dst` untouched and a unit
+/// coefficient subtracts `src` through [`sub_assign`]. Characteristic-two
+/// fields reuse the prepared representation directly. In odd characteristic,
+/// each call prepares the negated field value on the stack.
+///
+/// # Panics
+/// Panics on a length mismatch or a partial trailing element.
+#[inline]
+pub fn mul_sub_with<F: FieldBuffer>(
+    dst: &mut [u8],
+    coeff: &impl PreparedCoefficient<F>,
+    src: &[u8],
+) {
+    check_pair::<F>("mul_sub_with", "dst", dst.len(), "src", src.len());
+    let value = coeff.value();
+    if value.is_zero() {
+        return;
+    }
+    if value.is_one() {
+        F::sub_assign(RawDispatch, dst, src);
+        return;
+    }
+    if <F::Characteristic as crate::prime::PrimeIdentity>::CHARACTERISTIC == 2 {
+        F::mul_add(RawDispatch, dst, coeff.repr(RawDispatch), src);
+    } else {
+        F::mul_add(RawDispatch, dst, &F::prepare(RawDispatch, value.neg()), src);
+    }
+}
+
 /// `dst = coeff * src`, overwriting `dst`.
 ///
 /// # Panics

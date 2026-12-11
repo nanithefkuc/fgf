@@ -16,9 +16,9 @@
 //!
 //! Once the process backend is resolved, no operation here allocates except
 //! `pack_to_vec`, `unpack_to_vec`, `CoeffMatrix::to_source_major`, and the
-//! constructors and `clone` of `CoeffVec` and `CoeffMatrix`, all of which
-//! require `alloc`. The first backend resolution in a
-//! process may allocate while it reads the `SIMD_BACKEND` override.
+//! constructors, `clone`, and capacity-growing `refill` of `CoeffVec` and
+//! `CoeffMatrix`, all of which require `alloc`. The first backend resolution
+//! in a process may allocate while it reads the `SIMD_BACKEND` override.
 //!
 //! `mul_add` is the fused `dst += coeff * src` (an AXPY; XOR in
 //! characteristic two). `_scatter` fans one source out to many rows,
@@ -32,6 +32,11 @@
 //! and erasure decoding respectively. The `butterfly_additive_*` pair
 //! rewrites two lanes in place around one coefficient — the radix-2
 //! step of an additive transform over a characteristic-two field.
+//!
+//! The `_scatter_rows` shapes fan one source out to independent borrowed
+//! destination rows without staging; the `mul_sub_*` family subtracts the
+//! weighted fold instead of accumulating it, coinciding with the additive
+//! forms in characteristic two.
 //!
 //! # Examples
 //!
@@ -105,8 +110,8 @@ pub use butterfly::{
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;
 pub use gather::{
-    add_gather, add_gather_offsets, mul_add_gather, mul_add_gather_offsets, mul_into_gather,
-    mul_into_gather_offsets, sub_gather, sub_gather_offsets,
+    add_gather_offsets, mul_add_gather, mul_add_gather_offsets, mul_into_gather,
+    mul_into_gather_offsets, mul_sub_gather, mul_sub_gather_offsets,
 };
 pub use matrix::{mul_add_matrix, mul_add_matrix_at, mul_into_matrix, mul_into_matrix_at};
 pub use packing::{canonicalize_assign, canonicalize_into, is_equal, is_zero, pack, unpack};
@@ -114,11 +119,11 @@ pub use recip::{
     batch_invert_assign_scratch, batch_invert_into_scratch, div_elementwise_assign,
     div_elementwise_into, inv_assign, inv_into,
 };
-pub use scatter::{mul_add_scatter, mul_into_scatter};
+pub use scatter::{mul_add_scatter, mul_add_scatter_rows, mul_into_scatter};
 pub use single::{
     add_assign, add_assign_rows, add_assign_scalar, horner_lanes_into, mul_add, mul_add_with,
     mul_assign, mul_assign_with, mul_elementwise_assign, mul_elementwise_into, mul_into,
-    mul_into_with, sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
+    mul_into_with, mul_sub, mul_sub_with, sub_assign, sub_assign_rows, sub_assign_scalar, sub_into,
 };
 
 #[cfg(feature = "alloc")]
@@ -126,7 +131,10 @@ pub use butterfly::butterfly_dit_stage_with;
 #[cfg(feature = "alloc")]
 pub use coefficient::{CoeffMatrix, CoeffRef, CoeffVec, CoeffVecRef};
 #[cfg(feature = "alloc")]
-pub use gather::{mul_add_gather_with, mul_into_gather_with};
+pub use gather::{
+    mul_add_gather_offsets_with, mul_add_gather_with, mul_into_gather_with,
+    mul_sub_gather_offsets_with, mul_sub_gather_with,
+};
 #[cfg(feature = "alloc")]
 pub use matrix::{
     mul_add_matrix_at_with, mul_add_matrix_rows_with, mul_add_matrix_with, mul_into_matrix_at_with,
@@ -135,7 +143,7 @@ pub use matrix::{
 #[cfg(feature = "alloc")]
 pub use packing::{pack_to_vec, unpack_to_vec};
 #[cfg(feature = "alloc")]
-pub use scatter::mul_add_scatter_with;
+pub use scatter::{mul_add_scatter_rows_with, mul_add_scatter_with};
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
