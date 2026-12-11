@@ -62,6 +62,10 @@ fn xor_impl(dst: &mut [u8], src: &[u8]) {
 }
 
 /// Accumulates offset-addressed sources, validating every source before write.
+///
+/// # Panics
+/// Panics if any offset plus `dst.len()` overflows or exceeds `region.len()`.
+/// Every source is validated before any destination byte is written.
 #[archmage::arcane(import_intrinsics)]
 pub fn xor_gather_avx2(
     token: archmage::X64V3Token,

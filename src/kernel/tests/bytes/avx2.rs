@@ -51,7 +51,7 @@ fn xor_gather_avx2_matches_scalar() {
             }
             let mut got = noise(live, 0x2d2);
             let before = got.clone();
-            let invalid = [0, (region.len() + 1) as u32];
+            let invalid = [0, u32::try_from(region.len() + 1).unwrap()];
             assert!(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     entry(token, &region, &mut got, &invalid);

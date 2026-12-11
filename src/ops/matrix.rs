@@ -675,6 +675,8 @@ fn all_zero<F: FieldBuffer>(terms: &[(&[Elem<F>], &[u8])]) -> bool {
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::field::binary::Polynomial;
     use crate::field::binary::poly::AES;

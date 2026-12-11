@@ -85,7 +85,7 @@ fn xor_gather_avx512_matches_scalar() {
                             token.v4(),
                             &region,
                             &mut got,
-                            &[0, (region.len() + 1) as u32],
+                            &[0, u32::try_from(region.len() + 1).unwrap()],
                         );
                     }))
                     .is_err()
