@@ -30,9 +30,11 @@ a requirement for every one-shot call.
 One honest exception belongs here: subtraction. The `mul_sub` family takes
 coefficients as supplied, and in odd characteristic its paths resolve the
 negated value per call — stored preparation does not remove that work.
-Characteristic-two fields need no negation because subtraction is addition;
-there is no reusable "negated preparation" to persist for odd-characteristic
-subtraction.
+The prepared subtracting gathers produce exactly the bytes of one
+`mul_sub_with` call per source, in source order. In characteristic two they
+use the same prepared gather as their additive counterparts, because
+subtraction is addition. Odd-characteristic fields still prepare each
+negated field value on the stack.
 
 ## Collections encode a coefficient axis
 

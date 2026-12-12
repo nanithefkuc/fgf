@@ -706,11 +706,10 @@ fn sub_gather_chunks<F: FieldBuffer>(dst: &mut [u8], coeffs: &[Elem<F>], srcs: &
 /// Folds many sources into one row with subtraction using prepared
 /// coefficients: `dst -= sum(coeffs[i] * srcs[i])`.
 ///
-/// The prepared counterpart of [`mul_sub_gather`] and the subtracting twin
-/// of [`mul_add_gather_with`]. Each source folds through
-/// [`mul_sub_with`] with its borrowed coefficient.
-/// Characteristic-two fields reuse the prepared form; odd-characteristic
-/// fields prepare each negated field value on the stack.
+/// The result is byte-identical to one [`mul_sub_with`] per source, in source
+/// order. In characteristic two this uses the same prepared gather as
+/// [`mul_add_gather_with`]. Odd-characteristic fields prepare each negated
+/// field value on the stack.
 ///
 /// # Panics
 /// Panics unless `coeffs.len() == srcs.len()` and every source matches `dst`
@@ -739,6 +738,10 @@ pub fn mul_sub_gather_with<F: FieldBuffer>(
         );
     }
     if dst.is_empty() || srcs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
+        return;
+    }
+    if <F::Characteristic as crate::prime::PrimeIdentity>::CHARACTERISTIC == 2 {
+        F::mul_add_gather_plan(RawDispatch, dst, coeffs.values, coeffs.prepared, srcs);
         return;
     }
     for (coeff, &src) in coeffs.into_coeffs().zip(srcs) {
@@ -821,11 +824,10 @@ pub fn mul_sub_gather_offsets<F: FieldBuffer>(
 /// subtraction using prepared coefficients:
 /// `dst -= sum(coeffs[i] * region[off_i..off_i + dst.len()])`.
 ///
-/// The prepared counterpart of [`mul_sub_gather_offsets`] and the
-/// subtracting twin of [`mul_add_gather_offsets_with`]. Each source folds
-/// through [`mul_sub_with`] with its borrowed
-/// coefficient, reusing the prepared form in characteristic two and preparing
-/// the negated field value otherwise. Repeated offsets are valid.
+/// The result is byte-identical to one [`mul_sub_with`] per offset, in offset
+/// order. In characteristic two this uses the same prepared gather as
+/// [`mul_add_gather_offsets_with`]. Odd-characteristic fields prepare each
+/// negated field value on the stack. Repeated offsets are valid.
 ///
 /// # Panics
 /// Panics if `dst` is not a whole number of field elements, if `coeffs` and
@@ -861,6 +863,10 @@ pub fn mul_sub_gather_offsets_with<F: FieldBuffer>(
         );
     }
     if dst.is_empty() || coeffs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
+        return;
+    }
+    if <F::Characteristic as crate::prime::PrimeIdentity>::CHARACTERISTIC == 2 {
+        gather_offsets_plan_chunks::<F>(dst, coeffs, offsets, region);
         return;
     }
     for (coeff, &offset) in coeffs.into_coeffs().zip(offsets) {
