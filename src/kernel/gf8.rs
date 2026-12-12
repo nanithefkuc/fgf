@@ -385,7 +385,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
 
     #[inline]
     fn add_gather_offsets(_proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]) {
-        crate::kernel::xor_gather(region, dst, offsets);
+        crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
     }
 
     #[inline]
@@ -576,11 +576,8 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                     );
                 }
             }
-            // The blocked shuffle scatter is measured for the AES encoding;
-            // other representations compose the single-coefficient kernel
-            // per row.
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 if R::AES_NATIVE => x86::gf8::mul_add_scatter_avx2(
+            Gf8Strategy::Avx2 => x86::gf8::mul_add_scatter_avx2(
                 crate::kernel::x86_v3_token(),
                 rows,
                 row_len,
@@ -588,7 +585,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 src,
             ),
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Ssse3 if R::AES_NATIVE => x86::gf8::mul_add_scatter_ssse3(
+            Gf8Strategy::Ssse3 => x86::gf8::mul_add_scatter_ssse3(
                 crate::kernel::x86_v2_token(),
                 rows,
                 row_len,
@@ -596,12 +593,6 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 src,
             ),
             Gf8Strategy::Scalar => scalar::mul_add_scatter::<Self>(rows, row_len, coeffs, src),
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 | Gf8Strategy::Ssse3 => {
-                for (row, &coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
-                    Self::mul_add(RawDispatch, row, &Prepared::new(coeff), src);
-                }
-            }
         }
     }
 
@@ -671,7 +662,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 }
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 if R::AES_NATIVE => {
+            Gf8Strategy::Avx2 => {
                 x86::gf8::mul_add_gather_avx2(
                     crate::kernel::x86_v3_token(),
                     dst,
@@ -680,7 +671,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 );
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Ssse3 if R::AES_NATIVE => {
+            Gf8Strategy::Ssse3 => {
                 x86::gf8::mul_add_gather_ssse3(
                     crate::kernel::x86_v2_token(),
                     dst,
@@ -689,12 +680,6 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 );
             }
             Gf8Strategy::Scalar => scalar::mul_add_gather::<Self>(dst, coeffs, srcs),
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 | Gf8Strategy::Ssse3 => {
-                for (&coeff, &src) in coeffs.iter().zip(srcs) {
-                    Self::mul_add(RawDispatch, dst, &Prepared::new(coeff), src);
-                }
-            }
         }
     }
 

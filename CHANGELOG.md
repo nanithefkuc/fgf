@@ -6,6 +6,39 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Unit-coefficient gathers with no coefficient staging and no allocation:
+  `ops::add_gather` and `ops::sub_gather` fold slice-addressed sources into
+  one row, and `ops::sub_gather_offsets` folds offset-addressed rows of one
+  backing region, mirroring `ops::add_gather_offsets`. Subtraction is field
+  subtraction — identical to addition in characteristic two, a canonicalizing
+  fold in the prime fields, never a byte XOR there. `ops::bits::xor_gather_offsets`
+  and `ops::bits::xor_gather_slices` do the same for bit-packed GF(2)
+  buffers, addressing sources by offset into one region or by slice with no
+  mask and no cap on the source count. Every row width, length, and offset
+  bound is validated with overflow-safe arithmetic before any destination
+  byte is written.
+  [#223](https://github.com/nanithefkuc/fgf/issues/223).
+
+- Mutable-row weighted and XOR scatter, XOR offset scatter, `mul_sub` and
+  prepared `mul_sub`, prepared weighted offset gather, reusable
+  `CoeffVec`/`CoeffMatrix` refill, and weighted subtracting slice and offset
+  gathers: `ops::mul_add_scatter_rows`, `ops::mul_add_scatter_rows_with`,
+  `ops::bits::xor_scatter_rows`, `ops::bits::xor_scatter_at`,
+  `ops::mul_add_gather_offsets_with`, `ops::mul_sub`, `ops::mul_sub_with`,
+  `ops::mul_sub_gather`, `ops::mul_sub_gather_with`,
+  `ops::mul_sub_gather_offsets`, `ops::mul_sub_gather_offsets_with`,
+  `CoeffVec::refill`, and `CoeffMatrix::refill`.
+  [#224](https://github.com/nanithefkuc/fgf/issues/224).
+
+### Changed
+
+- Add blocked XOR gather kernels, including AVX-512, and share source-offset
+  validation across dispatch layers. Polynomial-independent shuffle kernels
+  handle non-AES byte fields. Sorted scattered rows use linear overlap validation.
+  [#222](https://github.com/nanithefkuc/fgf/issues/222).
+
 ## [4.4.0] - 2026-12-10
 
 ### Added

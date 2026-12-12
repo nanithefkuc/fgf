@@ -13,11 +13,19 @@ coefficients. Suffixes do not imply every combination exists.
 | `_add` | Adds the result to the destination's previous contents. | `mul_add`: `dst = old_dst + c * src` |
 
 Start accumulation at zero for a new sum, or at an existing value for an update.
-Addition folds this into the verb: `add_assign` adds a source; `add_gather_offsets`
-adds sources addressed in one region. Subtraction mirrors addition:
-`sub_into` writes `a - b` without reading the destination, `sub_assign`
-subtracts a source, and `sub_assign_rows` subtracts pairwise rows
-(identical to addition in characteristic two).
+Addition folds this into the verb: `add_assign` adds a source; `add_gather`
+adds slice-addressed sources; `add_gather_offsets` adds sources addressed in
+one region. Subtraction mirrors addition: `sub_into` writes `a - b` without
+reading the destination, `sub_assign` subtracts a source, `sub_assign_rows`
+subtracts pairwise rows (identical to addition in characteristic two), and
+`sub_gather` and `sub_gather_offsets` subtract gathered sources — a field
+subtraction that is never a byte XOR in odd characteristic. The scaled forms
+mirror it too: `mul_sub` writes `dst -= c * src`, `mul_sub_with` reuses a
+prepared coefficient, and `mul_sub_gather`, `mul_sub_gather_offsets`, and
+their `_with` counterparts subtract weighted gathers. In odd characteristic
+the negation is real work the subtracting forms do per call — there is no
+stored negated preparation to reuse — while characteristic two needs no
+negation at all because subtraction is addition.
 
 ```rust
 use fgf::{Elem, FiniteField, ops};
@@ -47,13 +55,16 @@ skip validation or imply allocation-free construction.
 
 [Prepared coefficients](Prepared-coefficients) covers coefficient, vector,
 and matrix ownership. Bit operations use the same convention:
-`ops::bits::xor_range_with` borrows an `XorRange` with cached masks.
+`ops::bits::xor_range_with` borrows an `XorRange` with cached masks. The
+bit-packed scatter follows the same naming rules: `bits::xor_scatter_rows`
+fans one source over borrowed disjoint rows, and `bits::xor_scatter_at`
+addresses windows of one buffer by destination offsets.
 
 ## Which rows does the call address?
 
-`_at` means destination rows are addressed by explicit offsets within a mutable region, instead of being consecutive rows. In byte-lane `ops`, offsets are measured in bytes. Destination spans must fit, begin on lane boundaries relative to the region, and be disjoint. Bytes outside those spans are not outputs of the call.
+`_at` means destination rows are addressed by explicit offsets within a mutable region, instead of being consecutive rows. In byte-lane `ops`, offsets are measured in bytes and are `usize` values — destination addressing can reach any buffer size. Destination spans must fit, begin on lane boundaries relative to the region, and be disjoint; overlaps are rejected as contract enforcement, checked before any write, not because overlapping writes would be unsound. Bytes outside those spans are not outputs of the call.
 
-`_offsets` names offset-addressed sources instead. For example, `add_gather_offsets`, `mul_add_gather_offsets`, and `mul_into_gather_offsets` gather sources from a shared immutable region into one destination. It does not change destination addressing. [Linear operations and row geometry](Linear-operations-and-row-geometry) includes an `_at` example with untouched frame bytes.
+`_offsets` names offset-addressed sources instead. For example, `add_gather_offsets`, `mul_add_gather_offsets`, `mul_into_gather_offsets`, `mul_sub_gather_offsets`, and their prepared `_with` counterparts gather sources from a shared immutable region into one destination. Source offsets are `u32` values, capping where a source window may start at 4 GiB into the region. It does not change destination addressing. [Linear operations and row geometry](Linear-operations-and-row-geometry) includes an `_at` example with untouched frame bytes.
 
 The shape words answer a different question:
 
@@ -71,6 +82,14 @@ then sources. `mul_into_matrix_at` and `mul_into_matrix_at_with` are the
 overwrite counterparts: the named rows need no zeroing first.
 `mul_into_scatter` is the overwrite counterpart of `mul_add_scatter`: each
 row is `coeffs[j] * src` with prior contents ignored.
+
+Borrowed-row pools use the `_rows` suffix: destinations arrive as independent
+mutable slices — `add_assign_rows`, `sub_assign_rows`,
+`mul_add_scatter_rows`, `mul_add_scatter_rows_with`, and
+`bits::xor_scatter_rows`. The borrow checker guarantees the rows are
+pairwise disjoint, so no runtime overlap check and no staging buffer apply;
+every destination still validates against the source geometry before any
+write.
 
 ## Allocation
 

@@ -18,7 +18,9 @@ use super::*;
 /// Panics if any offset plus `dst.len()` falls outside `region`. Every
 /// offset is checked, with overflow-safe arithmetic, before any destination
 /// byte is written.
+#[cfg(test)]
 pub(crate) fn xor_gather(region: &[u8], dst: &mut [u8], offsets: &[u32]) {
+    // Validate all offsets before any dispatch or write.
     let live = dst.len();
     for (index, &start) in offsets.iter().enumerate() {
         let start = start as usize;
@@ -31,9 +33,16 @@ pub(crate) fn xor_gather(region: &[u8], dst: &mut [u8], offsets: &[u32]) {
             region.len(),
         );
     }
+    xor_gather_validated(region, dst, offsets);
+}
+
+/// All source windows have been checked by the operations facade.
+#[inline]
+pub(crate) fn xor_gather_validated(region: &[u8], dst: &mut [u8], offsets: &[u32]) {
     if offsets.is_empty() {
         return;
     }
+    let live = dst.len();
     if live <= routing::XOR_INLINE_MAX {
         for &start in offsets {
             scalar::xor(dst, &region[start as usize..start as usize + live]);
@@ -44,12 +53,12 @@ pub(crate) fn xor_gather(region: &[u8], dst: &mut [u8], offsets: &[u32]) {
     match x86_proof() {
         #[cfg(feature = "simd512")]
         X86Proof::V4x(token) => {
-            x86::xor_gather_avx2(token.v3(), region, dst, offsets);
+            x86::bytes::xor_gather_avx512_validated(token.v4(), region, dst, offsets);
         }
         X86Proof::V3GfniCrypto(token) => {
-            x86::xor_gather_avx2(token.v3(), region, dst, offsets);
+            x86::bytes::xor_gather_avx2_validated(token.v3(), region, dst, offsets);
         }
-        X86Proof::V3(token) => x86::xor_gather_avx2(token, region, dst, offsets),
+        X86Proof::V3(token) => x86::bytes::xor_gather_avx2_validated(token, region, dst, offsets),
         X86Proof::V2(token) => {
             for &start in offsets {
                 x86::xor_sse2(

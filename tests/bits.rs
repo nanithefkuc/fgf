@@ -629,6 +629,69 @@ fn xor_gather_accepts_a_full_u64_selector() {
     assert_eq!(dst[0], expected, "every source contributes");
 }
 
+/// The mask-free slice form folds every source in order: 70 sources — past
+/// the 64 a `u64` selector can name — with the first half repeated, at bit
+/// lengths from empty up to ragged buffers past 256 bytes.
+#[test]
+fn xor_gather_slices_matches_oracle() {
+    const SRCS: usize = 70;
+    for &bits_len in &[0usize, 1, 8, 13, 100, 2053, 4031] {
+        let srcs: Vec<Vec<u8>> = (0..SRCS)
+            .map(|index| live(bits_len, 0xc10 + index as u64 + bits_len as u64, false))
+            .collect();
+        let mut refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+        // Repeated sources are valid: fold the first half a second time.
+        refs.extend_from_within(..SRCS / 2);
+
+        let mut dst = live(bits_len, 0xd10 + bits_len as u64, false);
+        let mut oracle = dst.clone();
+        for &src in &refs {
+            xor_oracle(&mut oracle, src, 0, bits_len);
+        }
+        bits::xor_gather_slices(&mut dst, &refs);
+        assert_eq!(dst, oracle, "xor_gather_slices over {bits_len} bits");
+        assert_padding_zero(&dst, bits_len);
+    }
+}
+
+/// The offset form folds rows of one backing region by their start
+/// offsets, with duplicate offsets valid.
+#[test]
+fn xor_gather_offsets_matches_oracle() {
+    for &bits_len in &[0usize, 1, 13, 100, 2053] {
+        let row = live(bits_len, 0xe10 + bits_len as u64, false);
+        let other = live(bits_len, 0xe20 + bits_len as u64, false);
+        let region: Vec<u8> = [&row[..], &other[..]].concat();
+        let offsets = [0u32, row.len() as u32, 0];
+
+        let mut dst = live(bits_len, 0xe30 + bits_len as u64, false);
+        let mut oracle = dst.clone();
+        for &off in &offsets {
+            xor_oracle(&mut oracle, &region[off as usize..], 0, bits_len);
+        }
+        bits::xor_gather_offsets(&mut dst, &offsets, &region);
+        assert_eq!(dst, oracle, "xor_gather_offsets over {bits_len} bits");
+        assert_padding_zero(&dst, bits_len);
+    }
+}
+
+/// Empty source lists and zero-length rows are no-ops on both forms.
+#[test]
+fn xor_gathers_with_no_sources_are_no_ops() {
+    let region = [0b1010_1010u8, 0b0101_0101];
+    let mut dst = live(16, 0xe40, false);
+    let before = dst.clone();
+    bits::xor_gather_slices(&mut dst, &[]);
+    bits::xor_gather_offsets(&mut dst, &[], &region);
+    assert_eq!(dst, before, "an empty source list contributes nothing");
+
+    // Zero-length rows: empty buffers and empty offset windows.
+    let mut empty = live(0, 0xe41, false);
+    let empty_srcs: [&[u8]; 2] = [&[], &[]];
+    bits::xor_gather_slices(&mut empty, &empty_srcs);
+    bits::xor_gather_offsets(&mut empty, &[0, 0], &[]);
+}
+
 /// Byte `i` packs to element `i`: one when nonzero, zero when zero.
 fn pack_oracle(src: &[u8]) -> Vec<u8> {
     let mut packed = vec![0u8; src.len().div_ceil(8)];
@@ -895,6 +958,20 @@ fn geometry_panics_name_the_surface_and_write_nothing() {
     let srcs: [&[u8]; 1] = [&[0u8; 2]];
     let mut dst = fresh(16);
     rejects_unchanged(&mut dst, frag, |got| bits::xor_gather(got, 17, 1, &srcs));
+
+    // Slice-gather geometry: a late wrong-length source.
+    let frag = "bits::xor_gather_slices:";
+    let mismatched: [&[u8]; 2] = [&[0u8; 2], &[0u8; 3]];
+    let mut dst = fresh(16);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_gather_slices(got, &mismatched)
+    });
+    // Offset-gather geometry: a late offset past the region.
+    let frag = "bits::xor_gather_offsets:";
+    let mut dst = fresh(8);
+    rejects_unchanged(&mut dst, frag, |got| {
+        bits::xor_gather_offsets(got, &[0, 8], &[0u8; 8])
+    });
 
     // Byte conversion bounds.
     let mut dst = vec![0xA5u8; 1];

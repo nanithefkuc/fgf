@@ -25,9 +25,9 @@
 //! whole row and the surplus bits are padding like any other.
 //!
 //! Operations split by kind: whole-buffer Boolean algebra, masked bit
-//! ranges with their prepared window, subset combination, counting, and
-//! byte-per-bit conversion against the byte-per-element lane surface, over
-//! the shared byte geometry.
+//! ranges with their prepared window, subset combination, single-source
+//! scatter, counting, and byte-per-bit conversion against the
+//! byte-per-element lane surface, over the shared byte geometry.
 //!
 //! Multiplying by a coefficient is masked out of the API on purpose: the
 //! coefficient of GF(2) is a bit — multiply by zero is "skip", by one is
@@ -37,6 +37,11 @@
 //! many buffer pairs. The scalar oracle for this surface is
 //! [`Elem`](crate::Elem) over GF(2) as
 //! [`FiniteField<2, 1, Polynomial<3>>`](crate::FiniteField).
+//!
+//! The XOR gather comes in three addressings: [`xor_gather`] selects rows
+//! with a `u64` bit mask, [`xor_gather_offsets`] folds offset-addressed rows
+//! of one backing region, and [`xor_gather_slices`] folds slice-addressed
+//! sources with no mask and no cap on the source count.
 //!
 //! ```
 //! use fgf::ops::bits;
@@ -64,10 +69,12 @@ mod geometry;
 mod logic;
 mod pack;
 mod range;
+mod scatter;
 
 pub use count::{dot_product, is_zero, weight};
-pub use gather::xor_gather;
+pub use gather::{xor_gather, xor_gather_offsets, xor_gather_slices};
 pub use geometry::bytes_for;
 pub use logic::{and_assign, and_into, andnot_assign, xor_assign};
 pub use pack::{pack_bytes_into, unpack_bytes_into};
 pub use range::{XorRange, clear_range, copy_range_into, set_range, xor_range, xor_range_with};
+pub use scatter::{xor_scatter_at, xor_scatter_rows};

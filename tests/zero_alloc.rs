@@ -120,6 +120,7 @@ fn assert_steady_state_zero_alloc<F: FieldBuffer>(coeff: Elem<F>) {
     let offset_coeffs = [coeff; 41];
     let prepared = ops::Coeff::<F>::new(coeff);
     let vector = ops::CoeffVec::<F>::new(&coeffs);
+    let offset_vector = ops::CoeffVec::<F>::new(&offset_coeffs);
     let flat = [coeff; 8];
     let matrix = ops::CoeffMatrix::<F>::from_source_major(2, 4, &flat);
     let matrix_refs: [&[u8]; 2] = [&src, &other];
@@ -131,7 +132,10 @@ fn assert_steady_state_zero_alloc<F: FieldBuffer>(coeff: Elem<F>) {
         () => {{
             ops::add_assign::<F>(&mut dst, &src);
             ops::add_assign_rows::<F>(&mut dst, row_len, &src);
+            ops::add_gather::<F>(&mut dst, &refs);
+            ops::sub_gather::<F>(&mut dst, &refs);
             ops::add_gather_offsets::<F>(&mut dst, &offsets, &region);
+            ops::sub_gather_offsets::<F>(&mut dst, &offsets, &region);
             ops::sub_assign::<F>(&mut dst, &src);
             ops::sub_assign_rows::<F>(&mut dst, row_len, &src);
             ops::sub_into::<F>(&mut dst, &src, &other);
@@ -168,6 +172,13 @@ fn assert_steady_state_zero_alloc<F: FieldBuffer>(coeff: Elem<F>) {
             ops::mul_assign_with::<F>(&mut overwrite, &prepared);
             ops::mul_add_scatter_with::<F>(&mut scatter_rows, row_len, vector.as_ref(), &src);
             ops::mul_add_gather_with::<F>(&mut dst, vector.as_ref(), &refs);
+            ops::mul_sub_gather_with::<F>(&mut dst, vector.as_ref(), &refs);
+            ops::mul_sub_gather_offsets_with::<F>(
+                &mut dst,
+                offset_vector.as_ref(),
+                &offsets,
+                &region,
+            );
             ops::mul_into_gather_with::<F>(&mut overwrite, vector.as_ref(), &refs);
             ops::mul_add_matrix_with::<F>(&mut matrix_rows, row_len, &matrix, &matrix_refs);
             ops::mul_into_matrix_with::<F>(&mut matrix_rows, row_len, &matrix, &matrix_refs);
@@ -537,6 +548,7 @@ fn bits_steady_state_allocates_nothing() {
     let mut dst = noise(len, 0x300);
     let mut byte_view = noise(bits, 0x500);
     noise_refs!(sources, refs, 4, len, 0x400);
+    let bit_region: Vec<u8> = [&a[..], &b[..]].concat();
 
     macro_rules! bit_surface {
         () => {{
@@ -552,6 +564,8 @@ fn bits_steady_state_allocates_nothing() {
             let _ = fgf::ops::bits::is_zero(&dst, bits);
             let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
             fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
+            fgf::ops::bits::xor_gather_slices(&mut dst, &refs);
+            fgf::ops::bits::xor_gather_offsets(&mut dst, &[0, len as u32], &bit_region);
             fgf::ops::bits::pack_bytes_into(&mut dst, &byte_view);
             fgf::ops::bits::unpack_bytes_into(&mut byte_view, &dst);
         }};
@@ -773,5 +787,137 @@ fn embedding_construction_and_application_allocate_nothing() {
         let _ = qiso.unapply(qiso.apply(z));
         let _ = qiso.inverse();
         let _ = qiso.to_images();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Reusable streams: refill keeps capacity, scatter and subtracting routes stay put
+// ---------------------------------------------------------------------------
+
+/// One family's reusable-stream steady state: preparation, collections,
+/// destinations, and every mutable-row reference are built and warmed
+/// outside the counted window; inside it, same-shape and smaller refills
+/// plus the borrowed-row scatter, prepared offset gathers, subtracting
+/// gathers, and prepared single-row subtract must allocate nothing.
+fn stream_reuse_steady_state<F: FieldBuffer>(rows: usize, lanes: usize, seed: u64) {
+    let width = F::BYTES;
+    let len = lanes * width;
+    let half = rows / 2;
+
+    // Coefficients decoded from noise; construction prepares them here,
+    // outside the counted window.
+    let coeffs: Vec<Elem<F>> = (0..rows)
+        .map(|index| F::decode(&noise(width, seed + index as u64)))
+        .collect();
+    let mut vec = ops::CoeffVec::<F>::new(&coeffs);
+    let matrix_coeffs: Vec<Elem<F>> = (0..rows * rows)
+        .map(|index| F::decode(&noise(width, seed + 100 + index as u64)))
+        .collect();
+    let mut matrix = ops::CoeffMatrix::<F>::from_source_major(rows, rows, &matrix_coeffs);
+    let coeff = ops::Coeff::<F>::new(coeffs[0]);
+
+    // Destinations, source windows, the region, and the mutable-row pool are
+    // staged once; the counted window reuses all of them.
+    let mut dsts: Vec<Vec<u8>> = (0..rows)
+        .map(|index| noise(len, seed + 200 + index as u64))
+        .collect();
+    let mut rows_pool: Vec<&mut [u8]> = dsts.iter_mut().map(Vec::as_mut_slice).collect();
+    let src = noise(len, seed + 300);
+    let region_windows: Vec<Vec<u8>> = (0..rows)
+        .map(|index| noise(len, seed + 400 + index as u64))
+        .collect();
+    let region: Vec<u8> = region_windows.concat();
+    let source_refs: Vec<&[u8]> = region_windows.iter().map(Vec::as_slice).collect();
+    let offsets: Vec<u32> = (0..rows).map(|index| (index * len) as u32).collect();
+    let mut gathered = noise(len, seed + 500);
+
+    // Warm every route once so any first-call cost sits outside the window.
+    vec.refill(&coeffs);
+    matrix.refill(rows, rows, &matrix_coeffs);
+    ops::mul_add_scatter_rows::<F>(&mut rows_pool, &coeffs, &src);
+    ops::mul_add_scatter_rows_with::<F>(&mut rows_pool, vec.as_ref(), &src);
+    ops::mul_add_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+    ops::mul_sub_gather::<F>(&mut gathered, &coeffs, &source_refs);
+    ops::mul_sub_gather_with::<F>(&mut gathered, vec.as_ref(), &source_refs);
+    ops::mul_sub_gather_offsets::<F>(&mut gathered, &coeffs, &offsets, &region);
+    ops::mul_sub_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+    ops::mul_sub_with::<F>(&mut gathered, &coeff, &src);
+
+    counted!("stream refill and scatter allocated", {
+        for round in 0..2 {
+            // Same-shape refill keeps the warm storage.
+            vec.refill(&coeffs);
+            matrix.refill(rows, rows, &matrix_coeffs);
+            ops::mul_add_scatter_rows::<F>(&mut rows_pool, &coeffs, &src);
+            ops::mul_add_scatter_rows_with::<F>(&mut rows_pool, vec.as_ref(), &src);
+            if let Some(view) = matrix.source(0) {
+                ops::mul_add_scatter_rows_with::<F>(&mut rows_pool, view, &src);
+            }
+            ops::mul_add_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+            ops::mul_sub_gather::<F>(&mut gathered, &coeffs, &source_refs);
+            ops::mul_sub_gather_with::<F>(&mut gathered, vec.as_ref(), &source_refs);
+            ops::mul_sub_gather_offsets::<F>(&mut gathered, &coeffs, &offsets, &region);
+            ops::mul_sub_gather_offsets_with::<F>(&mut gathered, vec.as_ref(), &offsets, &region);
+            ops::mul_sub_with::<F>(&mut gathered, &coeff, &src);
+
+            if round == 0 && half >= 1 {
+                // A smaller refill must not reallocate either; the full
+                // shape is restored afterwards from the kept capacity.
+                vec.refill(&coeffs[..half]);
+                vec.refill(&coeffs);
+                matrix.refill(1, half, &matrix_coeffs[..half]);
+                matrix.refill(rows, rows, &matrix_coeffs);
+            }
+        }
+    });
+}
+
+zero_alloc_test!(mersenne31_stream_refill_and_scatter_allocates_nothing, {
+    stream_reuse_steady_state::<Mersenne31>(17, 3, 0x3100);
+});
+
+zero_alloc_test!(aes8_stream_refill_and_scatter_allocates_nothing, {
+    stream_reuse_steady_state::<Aes8>(17, 12, 0x3200);
+});
+
+zero_alloc_test!(residue_stream_refill_and_scatter_allocates_nothing, {
+    stream_reuse_steady_state::<ResiduePrime>(9, 2, 0x3300);
+});
+
+// The same pooled-scatter and subtracting routes at SIMD-sized rows: a
+// 64-byte Goldilocks row and a 259-byte AES row whose tail past the
+// 256-byte mark leaves a ragged remainder against 64-byte vector groups.
+zero_alloc_test!(goldilocks_stream_simd_rows_allocates_nothing, {
+    stream_reuse_steady_state::<Goldilocks>(17, 8, 0x3400);
+});
+
+zero_alloc_test!(aes8_stream_ragged_rows_allocates_nothing, {
+    stream_reuse_steady_state::<Aes8>(17, 259, 0x3500);
+});
+
+/// The bit-packed scatter pool stays allocation-free: rows and windows are
+/// staged once and reused across counted rounds.
+#[test]
+fn bits_scatter_streams_steady_state_allocates_nothing() {
+    let _guard = TEST_LOCK
+        .lock()
+        .expect("zero-allocation test lock poisoned");
+    let mut pool: Vec<Vec<u8>> = (0..5)
+        .map(|index| noise(9, 0x9100 + index as u64))
+        .collect();
+    let mut refs: Vec<&mut [u8]> = pool.iter_mut().map(Vec::as_mut_slice).collect();
+    let src = noise(9, 0x9200);
+    let mut scattered = noise(27, 0x9300);
+    let offsets = [0usize, 9, 18];
+
+    // Warm both routes once outside the counted window.
+    ops::bits::xor_scatter_rows(&mut refs, &src);
+    ops::bits::xor_scatter_at(&mut scattered, &offsets, &src);
+
+    counted!("bit-packed scatter allocated", {
+        for _ in 0..3 {
+            ops::bits::xor_scatter_rows(&mut refs, &src);
+            ops::bits::xor_scatter_at(&mut scattered, &offsets, &src);
+        }
     });
 }

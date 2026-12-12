@@ -6,7 +6,10 @@
 use crate::field::dispatch::RawDispatch;
 use crate::field::{Elem, FieldBuffer, FieldElem};
 
-use super::geometry::check_pair;
+use super::geometry::{check_pair, check_width};
+use super::single::mul_add;
+#[cfg(feature = "alloc")]
+use super::single::mul_add_with;
 
 #[cfg(feature = "alloc")]
 use super::CoeffVecRef;
@@ -123,6 +126,128 @@ pub fn mul_add_scatter_with<F: FieldBuffer>(
         coeffs.prepared,
         src,
     );
+}
+
+/// Fans one source out to independent mutable destination rows:
+/// `rows[j] += coeffs[j] * src`.
+///
+/// The row-slice counterpart of [`mul_add_scatter`]: destinations arrive as
+/// borrowed mutable slices instead of one contiguous slab, so pooled or
+/// scattered rows need no staging buffer, and the borrow checker guarantees
+/// they are pairwise disjoint. Every destination must match `src` in length;
+/// the whole geometry is validated before any destination byte changes.
+///
+/// An empty row set is a valid zero-work shape whatever `src` holds, and so
+/// is a zero-length source against matching rows; the structural checks
+/// still apply. When every coefficient is zero the call returns after
+/// validation and leaves the rows untouched, noncanonical bytes included.
+/// Per-row dispositions match [`mul_add`]: a zero
+/// coefficient skips its row, a unit coefficient adds the source.
+///
+/// # Panics
+/// Panics unless `rows.len() == coeffs.len()` and every destination is
+/// `src.len()` bytes; or on a partial trailing element.
+///
+/// ```
+/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// type F = FiniteField<2, 8, Polynomial<AES>>;
+/// let mut r0 = [0x10u8];
+/// let mut r1 = [0x20u8];
+/// let mut r2 = [0x30u8];
+/// let coeffs = [Elem::<F>::ONE, Elem::<F>::from_raw(2), Elem::<F>::from_raw(3)];
+/// ops::mul_add_scatter_rows::<F>(&mut [&mut r0, &mut r1, &mut r2], &coeffs, &[0x57]);
+/// assert_eq!([r0[0], r1[0], r2[0]], [0x47, 0x8E, 0xC9]);
+/// ```
+pub fn mul_add_scatter_rows<F: FieldBuffer>(
+    rows: &mut [&mut [u8]],
+    coeffs: &[Elem<F>],
+    src: &[u8],
+) {
+    assert_eq!(
+        rows.len(),
+        coeffs.len(),
+        "mul_add_scatter_rows: {} destination rows but {} coefficients",
+        rows.len(),
+        coeffs.len(),
+    );
+    check_width::<F>("mul_add_scatter_rows", "src", src.len());
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.len(),
+            src.len(),
+            "mul_add_scatter_rows: destination {index} is {} bytes, expected {}",
+            row.len(),
+            src.len(),
+        );
+    }
+    if rows.is_empty() || src.is_empty() || coeffs.iter().all(|c| c.is_zero()) {
+        return;
+    }
+    for (row, &coeff) in rows.iter_mut().zip(coeffs) {
+        mul_add::<F>(row, coeff, src);
+    }
+}
+
+/// Fans one source out to independent mutable destination rows using prepared
+/// coefficients: `rows[j] += coeffs[j] * src`.
+///
+/// The prepared counterpart of [`mul_add_scatter_rows`]. The view comes from
+/// [`CoeffVec::as_ref`](crate::ops::CoeffVec::as_ref) or
+/// [`CoeffMatrix::source`](crate::ops::CoeffMatrix::source), so repeated
+/// calls rebuild no backend tables. Geometry validation matches
+/// [`mul_add_scatter_rows`], including validation before any write when every
+/// coefficient is zero.
+///
+/// # Panics
+/// Panics unless `rows.len() == coeffs.len()` and every destination is
+/// `src.len()` bytes; or on a partial trailing element.
+///
+/// ```
+/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// type F = FiniteField<2, 8, Polynomial<AES>>;
+/// let coeffs = [Elem::<F>::ONE, Elem::<F>::from_raw(2), Elem::<F>::from_raw(3)];
+/// let prepared = ops::CoeffVec::<F>::new(&coeffs);
+/// let mut r0 = [0x10u8];
+/// let mut r1 = [0x20u8];
+/// let mut r2 = [0x30u8];
+/// ops::mul_add_scatter_rows_with::<F>(
+///     &mut [&mut r0, &mut r1, &mut r2],
+///     prepared.as_ref(),
+///     &[0x57],
+/// );
+/// assert_eq!([r0[0], r1[0], r2[0]], [0x47, 0x8E, 0xC9]);
+/// ```
+#[cfg(feature = "alloc")]
+pub fn mul_add_scatter_rows_with<F: FieldBuffer>(
+    rows: &mut [&mut [u8]],
+    coeffs: CoeffVecRef<'_, F>,
+    src: &[u8],
+) {
+    assert_eq!(
+        rows.len(),
+        coeffs.len(),
+        "mul_add_scatter_rows_with: {} destination rows but {} coefficients",
+        rows.len(),
+        coeffs.len(),
+    );
+    check_width::<F>("mul_add_scatter_rows_with", "src", src.len());
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.len(),
+            src.len(),
+            "mul_add_scatter_rows_with: destination {index} is {} bytes, expected {}",
+            row.len(),
+            src.len(),
+        );
+    }
+    if rows.is_empty() || src.is_empty() || coeffs.values().all(FieldElem::is_zero) {
+        return;
+    }
+    for (row, coeff) in rows.iter_mut().zip(coeffs.into_coeffs()) {
+        mul_add_with::<F>(row, &coeff, src);
+    }
 }
 
 #[cfg(all(test, feature = "alloc"))]
