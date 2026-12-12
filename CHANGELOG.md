@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Add blocked XOR gather kernels, including AVX-512, and share source-offset
+  validation across dispatch layers. Polynomial-independent shuffle kernels
+  handle non-AES byte fields. Sorted scattered rows use linear overlap validation.
+  [#222](https://github.com/nanithefkuc/fgf/issues/222).
+
 ## [4.4.0] - 2026-12-10
 
 ### Added

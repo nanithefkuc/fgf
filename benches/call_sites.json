@@ -3024,14 +3024,6 @@
       "module": "fgf::kernel::bytes"
     },
     {
-      "call": "x86::xor_gather_avx2",
-      "caller": "xor_gather",
-      "count": 3,
-      "entry": "fgf::kernel::x86::bytes::avx2::xor_gather_avx2",
-      "file": "src/kernel/bytes.rs",
-      "module": "fgf::kernel::bytes"
-    },
-    {
       "call": "x86::xor_sse2",
       "caller": "xor",
       "count": 1,
@@ -3041,7 +3033,7 @@
     },
     {
       "call": "x86::xor_sse2",
-      "caller": "xor_gather",
+      "caller": "xor_gather_validated",
       "count": 1,
       "entry": "fgf::kernel::x86::bytes::sse2::xor_sse2",
       "file": "src/kernel/bytes.rs",
@@ -3054,14 +3046,6 @@
       "entry": "fgf::kernel::x86::bytes::avx2::xor_avx2",
       "file": "src/kernel/x86/bytes/avx512.rs",
       "module": "fgf::kernel::x86::bytes::avx512"
-    },
-    {
-      "call": "xor_avx2",
-      "caller": "xor_gather_avx2",
-      "count": 1,
-      "entry": "fgf::kernel::x86::bytes::avx2::xor_avx2",
-      "file": "src/kernel/x86/bytes/avx2.rs",
-      "module": "fgf::kernel::x86::bytes::avx2"
     }
   ]
 }
