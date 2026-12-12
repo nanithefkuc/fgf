@@ -544,6 +544,74 @@ fn matrix_vector<M: crate::kernel::Matrix<Prepared> + ?Sized>(
     }
 }
 
+#[inline(always)]
+#[archmage::rite(v3, import_intrinsics)]
+fn gather_group_avx2<const N: usize>(
+    dst: &mut [u8],
+    tables: [&'static crate::field::binary::byte::ScaleTable; N],
+    srcs: [&[u8]; N],
+    token: archmage::X64V3Token,
+) {
+    let mask = _mm256_set1_epi8(0x0f);
+    let mut lo = [_mm256_setzero_si256(); N];
+    let mut hi = [_mm256_setzero_si256(); N];
+    for slot in 0..N {
+        // Each table half is exactly one 16-byte lookup bank.
+        lo[slot] = _mm256_broadcastsi128_si256(_mm_loadu_si128(&tables[slot].lo));
+        hi[slot] = _mm256_broadcastsi128_si256(_mm_loadu_si128(&tables[slot].hi));
+    }
+    let len = dst.len() & !63;
+    let (tiles, rest) = dst.as_chunks_mut::<64>();
+    let ntiles = tiles.len();
+    let mut src_tiles: [&[[u8; 64]]; N] = [&[]; N];
+    for slot in 0..N {
+        src_tiles[slot] = &srcs[slot].as_chunks::<64>().0[..ntiles];
+    }
+    for (t, dtile) in tiles.iter_mut().enumerate() {
+        let (d2, _) = dtile.as_chunks_mut::<32>();
+        let mut acc0 = _mm256_loadu_si256(&d2[0]);
+        let mut acc1 = _mm256_loadu_si256(&d2[1]);
+        for slot in 0..N {
+            let (s2, _) = src_tiles[slot][t].as_chunks::<32>();
+            let x0 = _mm256_loadu_si256(&s2[0]);
+            let x1 = _mm256_loadu_si256(&s2[1]);
+            let p0 = _mm256_xor_si256(
+                _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x0, mask)),
+                _mm256_shuffle_epi8(hi[slot], _mm256_and_si256(_mm256_srli_epi16::<4>(x0), mask)),
+            );
+            let p1 = _mm256_xor_si256(
+                _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x1, mask)),
+                _mm256_shuffle_epi8(hi[slot], _mm256_and_si256(_mm256_srli_epi16::<4>(x1), mask)),
+            );
+            acc0 = _mm256_xor_si256(acc0, p0);
+            acc1 = _mm256_xor_si256(acc1, p1);
+        }
+        _mm256_storeu_si256(&mut d2[0], acc0);
+        _mm256_storeu_si256(&mut d2[1], acc1);
+    }
+    let (vec_lanes, tail) = rest.as_chunks_mut::<32>();
+    if let Some(d_lane) = vec_lanes.first_mut() {
+        let mut acc = _mm256_loadu_si256(&*d_lane);
+        for slot in 0..N {
+            let (s_lanes, _) = srcs[slot][len..].as_chunks::<32>();
+            let x = _mm256_loadu_si256(&s_lanes[0]);
+            let p = _mm256_xor_si256(
+                _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x, mask)),
+                _mm256_shuffle_epi8(hi[slot], _mm256_and_si256(_mm256_srli_epi16::<4>(x), mask)),
+            );
+            acc = _mm256_xor_si256(acc, p);
+        }
+        _mm256_storeu_si256(d_lane, acc);
+    }
+    if !tail.is_empty() {
+        let tail_offset = len + vec_lanes.len() * 32;
+        for slot in 0..N {
+            // AVX2 implies SSSE3; the sub-vector remainders keep equal lengths.
+            mul_add_ssse3(token.v2(), tail, tables[slot], &srcs[slot][tail_offset..]);
+        }
+    }
+}
+
 /// Many sources into one destination using AVX2 nibble shuffles.
 ///
 /// # Panics
@@ -563,76 +631,41 @@ pub fn mul_add_gather_avx2(
         }
         return;
     }
-    let len = dst.len() & !63;
-    let mask = _mm256_set1_epi8(0x0f);
     for group in (0..coeffs.count()).step_by(4) {
-        let count = (coeffs.count() - group).min(4);
-        let mut lo = [_mm256_setzero_si256(); 4];
-        let mut hi = [_mm256_setzero_si256(); 4];
-        for slot in 0..count {
-            let table = coeffs.table(group + slot);
-            // Each table half is exactly one 16-byte lookup bank.
-            lo[slot] = _mm256_broadcastsi128_si256(_mm_loadu_si128(&table.lo));
-            hi[slot] = _mm256_broadcastsi128_si256(_mm_loadu_si128(&table.hi));
-        }
-        let (tiles, rest) = dst.as_chunks_mut::<64>();
-        for (t, dtile) in tiles.iter_mut().enumerate() {
-            let offset = t * 64;
-            let (d2, _) = dtile.as_chunks_mut::<32>();
-            let mut acc0 = _mm256_loadu_si256(&d2[0]);
-            let mut acc1 = _mm256_loadu_si256(&d2[1]);
-            for slot in 0..count {
-                let (s2, _) = srcs[group + slot][offset..offset + 64].as_chunks::<32>();
-                let x0 = _mm256_loadu_si256(&s2[0]);
-                let x1 = _mm256_loadu_si256(&s2[1]);
-                let p0 = _mm256_xor_si256(
-                    _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x0, mask)),
-                    _mm256_shuffle_epi8(
-                        hi[slot],
-                        _mm256_and_si256(_mm256_srli_epi16::<4>(x0), mask),
-                    ),
-                );
-                let p1 = _mm256_xor_si256(
-                    _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x1, mask)),
-                    _mm256_shuffle_epi8(
-                        hi[slot],
-                        _mm256_and_si256(_mm256_srli_epi16::<4>(x1), mask),
-                    ),
-                );
-                acc0 = _mm256_xor_si256(acc0, p0);
-                acc1 = _mm256_xor_si256(acc1, p1);
-            }
-            _mm256_storeu_si256(&mut d2[0], acc0);
-            _mm256_storeu_si256(&mut d2[1], acc1);
-        }
-        let (vec_lanes, tail) = rest.as_chunks_mut::<32>();
-        if let Some(d_lane) = vec_lanes.first_mut() {
-            let mut acc = _mm256_loadu_si256(&*d_lane);
-            for slot in 0..count {
-                let (s_lanes, _) = srcs[group + slot][len..].as_chunks::<32>();
-                let x = _mm256_loadu_si256(&s_lanes[0]);
-                let p = _mm256_xor_si256(
-                    _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x, mask)),
-                    _mm256_shuffle_epi8(
-                        hi[slot],
-                        _mm256_and_si256(_mm256_srli_epi16::<4>(x), mask),
-                    ),
-                );
-                acc = _mm256_xor_si256(acc, p);
-            }
-            _mm256_storeu_si256(d_lane, acc);
-        }
-        if !tail.is_empty() {
-            let tail_offset = len + vec_lanes.len() * 32;
-            for slot in 0..count {
-                // AVX2 implies SSSE3; the sub-vector remainders keep equal lengths.
-                mul_add_ssse3(
-                    token.v2(),
-                    tail,
-                    coeffs.table(group + slot),
-                    &srcs[group + slot][tail_offset..],
-                );
-            }
+        match coeffs.count() - group {
+            1 => mul_add_avx2(token, dst, coeffs.table(group), srcs[group]),
+            2 => gather_group_avx2::<2>(
+                dst,
+                [coeffs.table(group), coeffs.table(group + 1)],
+                [srcs[group], srcs[group + 1]],
+                token,
+            ),
+            3 => gather_group_avx2::<3>(
+                dst,
+                [
+                    coeffs.table(group),
+                    coeffs.table(group + 1),
+                    coeffs.table(group + 2),
+                ],
+                [srcs[group], srcs[group + 1], srcs[group + 2]],
+                token,
+            ),
+            _ => gather_group_avx2::<4>(
+                dst,
+                [
+                    coeffs.table(group),
+                    coeffs.table(group + 1),
+                    coeffs.table(group + 2),
+                    coeffs.table(group + 3),
+                ],
+                [
+                    srcs[group],
+                    srcs[group + 1],
+                    srcs[group + 2],
+                    srcs[group + 3],
+                ],
+                token,
+            ),
         }
     }
 }
