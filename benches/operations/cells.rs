@@ -1296,16 +1296,8 @@ pub fn registry() -> Vec<Cell> {
     add_field::<fields::Gf16Rijndael>(&mut cells, fields::GF16_RIJNDAEL, fields::FAMILY_GF);
     add_field::<fields::Gf16FanPaar>(&mut cells, fields::FANPAAR16, fields::FAMILY_GF);
     add_fanpaar_wide(&mut cells);
-    add_prepared_sub_gathers::<fields::FanPaar32>(
-        &mut cells,
-        fields::FANPAAR32,
-        fields::FAMILY_GF,
-    );
-    add_prepared_sub_gathers::<fields::FanPaar64>(
-        &mut cells,
-        fields::FANPAAR64,
-        fields::FAMILY_GF,
-    );
+    add_prepared_sub_gathers::<fields::FanPaar32>(&mut cells, fields::FANPAAR32, fields::FAMILY_GF);
+    add_prepared_sub_gathers::<fields::FanPaar64>(&mut cells, fields::FANPAAR64, fields::FAMILY_GF);
     add_field::<fields::Gf32Rijndael>(&mut cells, fields::GF32_RIJNDAEL, fields::FAMILY_GF);
     add_field::<fields::Gf64Rijndael>(&mut cells, fields::GF64_RIJNDAEL, fields::FAMILY_GF);
     add_field::<fields::ResidueU8>(&mut cells, fields::RESIDUE_101, fields::FAMILY_PRIME);

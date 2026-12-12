@@ -726,12 +726,7 @@ fn prepared_sub_gathers_match_scalar_loop<F: FieldBuffer>(seed: u64) {
                     .collect();
 
                 let mut got = start.clone();
-                ops::mul_sub_gather_offsets_with::<F>(
-                    &mut got,
-                    vector.as_ref(),
-                    &offsets,
-                    &region,
-                );
+                ops::mul_sub_gather_offsets_with::<F>(&mut got, vector.as_ref(), &offsets, &region);
                 assert_eq!(
                     got,
                     scalar_sub_loop(&start, &coeffs, &refs),
@@ -941,7 +936,10 @@ fn prepared_sub_gathers_reject_late_bad_geometry() {
         ops::mul_sub_gather_offsets_with::<Gf8>(&mut dst, view, &[0u32, 8], &region);
     }));
     assert!(outcome.is_err(), "a coefficient/offset mismatch must panic");
-    assert_eq!(dst, snapshot, "a rejected prepared offset gather must not write");
+    assert_eq!(
+        dst, snapshot,
+        "a rejected prepared offset gather must not write"
+    );
 }
 
 // ---------------------------------------------------------------------------
