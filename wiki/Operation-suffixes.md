@@ -13,11 +13,13 @@ coefficients. Suffixes do not imply every combination exists.
 | `_add` | Adds the result to the destination's previous contents. | `mul_add`: `dst = old_dst + c * src` |
 
 Start accumulation at zero for a new sum, or at an existing value for an update.
-Addition folds this into the verb: `add_assign` adds a source; `add_gather_offsets`
-adds sources addressed in one region. Subtraction mirrors addition:
-`sub_into` writes `a - b` without reading the destination, `sub_assign`
-subtracts a source, and `sub_assign_rows` subtracts pairwise rows
-(identical to addition in characteristic two).
+Addition folds this into the verb: `add_assign` adds a source; `add_gather`
+adds slice-addressed sources; `add_gather_offsets` adds sources addressed in
+one region. Subtraction mirrors addition: `sub_into` writes `a - b` without
+reading the destination, `sub_assign` subtracts a source, `sub_assign_rows`
+subtracts pairwise rows (identical to addition in characteristic two), and
+`sub_gather` and `sub_gather_offsets` subtract gathered sources — a field
+subtraction that is never a byte XOR in odd characteristic.
 
 ```rust
 use fgf::{Elem, FiniteField, ops};

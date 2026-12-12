@@ -86,6 +86,10 @@ TIER_RANK = {
 # Definition paths of token-first helpers deliberately not reachable through
 # internals. Each exception names the entry bodies that exercise it.
 PRIVATE_ALLOWLIST: frozenset[str] = frozenset({
+    # Checked xor_gather_avx2/avx512 entries exercise these validated workers.
+    # Keep them private so direct internals callers cannot skip offset checks.
+    "fgf::kernel::x86::bytes::avx2::xor_gather_avx2_validated",
+    "fgf::kernel::x86::bytes::avx512::xor_gather_avx512_validated",
     # mul_add_scatter_avx2 checks the row windows consumed by this group.
     "fgf::kernel::x86::gf16::avx2::scatter_rows",
     # mul_add_matrix_avx512 drives disjoint reference-based row groups.

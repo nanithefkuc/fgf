@@ -131,7 +131,10 @@ fn assert_steady_state_zero_alloc<F: FieldBuffer>(coeff: Elem<F>) {
         () => {{
             ops::add_assign::<F>(&mut dst, &src);
             ops::add_assign_rows::<F>(&mut dst, row_len, &src);
+            ops::add_gather::<F>(&mut dst, &refs);
+            ops::sub_gather::<F>(&mut dst, &refs);
             ops::add_gather_offsets::<F>(&mut dst, &offsets, &region);
+            ops::sub_gather_offsets::<F>(&mut dst, &offsets, &region);
             ops::sub_assign::<F>(&mut dst, &src);
             ops::sub_assign_rows::<F>(&mut dst, row_len, &src);
             ops::sub_into::<F>(&mut dst, &src, &other);
@@ -537,6 +540,7 @@ fn bits_steady_state_allocates_nothing() {
     let mut dst = noise(len, 0x300);
     let mut byte_view = noise(bits, 0x500);
     noise_refs!(sources, refs, 4, len, 0x400);
+    let bit_region: Vec<u8> = [&a[..], &b[..]].concat();
 
     macro_rules! bit_surface {
         () => {{
@@ -552,6 +556,8 @@ fn bits_steady_state_allocates_nothing() {
             let _ = fgf::ops::bits::is_zero(&dst, bits);
             let _ = fgf::ops::bits::dot_product(&dst, &a, bits);
             fgf::ops::bits::xor_gather(&mut dst, bits, 0b0101, &refs);
+            fgf::ops::bits::xor_gather_slices(&mut dst, &refs);
+            fgf::ops::bits::xor_gather_offsets(&mut dst, &[0, len as u32], &bit_region);
             fgf::ops::bits::pack_bytes_into(&mut dst, &byte_view);
             fgf::ops::bits::unpack_bytes_into(&mut byte_view, &dst);
         }};

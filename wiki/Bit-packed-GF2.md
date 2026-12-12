@@ -112,6 +112,13 @@ bits::xor_gather(&mut output, 7, 0b101, &sources);
 assert_eq!(output, [0b0010_1101]);
 ```
 
+Two mask-free forms address the same combination differently:
+`xor_gather_offsets(dst, offsets, region)` folds rows of one backing region
+addressed by byte offsets, and `xor_gather_slices(dst, srcs)` folds
+slice-addressed sources with no selector — every source contributes and the
+source count has no cap. Both validate the full geometry before writing any
+destination byte; an empty source list is a no-op.
+
 Use `pack_bytes_into` and `unpack_bytes_into` to convert between byte-per-element
 vectors and bit-packed GF(2) buffers without allocating.
 

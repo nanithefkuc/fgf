@@ -23,7 +23,11 @@
 //! `mul_add` is the fused `dst += coeff * src` (an AXPY; XOR in
 //! characteristic two). `_scatter` fans one source out to many rows,
 //! `_gather` folds many sources into one row, and `_matrix` does
-//! many-to-many.
+//! many-to-many. The gather family also carries unit-coefficient forms —
+//! `add_gather`, `sub_gather`, `add_gather_offsets`, and
+//! `sub_gather_offsets` — which fold sources without staging a coefficient
+//! per source; in characteristic two addition and subtraction are both
+//! XOR.
 //! These three shapes cover systematic encoding, symbol reconstruction,
 //! and erasure decoding respectively. The `butterfly_additive_*` pair
 //! rewrites two lanes in place around one coefficient — the radix-2
@@ -101,8 +105,8 @@ pub use butterfly::{
 pub use coefficient::{Coeff, PreparedCoefficient};
 pub use dot::dot_product;
 pub use gather::{
-    add_gather_offsets, mul_add_gather, mul_add_gather_offsets, mul_into_gather,
-    mul_into_gather_offsets,
+    add_gather, add_gather_offsets, mul_add_gather, mul_add_gather_offsets, mul_into_gather,
+    mul_into_gather_offsets, sub_gather, sub_gather_offsets,
 };
 pub use matrix::{mul_add_matrix, mul_add_matrix_at, mul_into_matrix, mul_into_matrix_at};
 pub use packing::{canonicalize_assign, canonicalize_into, is_equal, is_zero, pack, unpack};

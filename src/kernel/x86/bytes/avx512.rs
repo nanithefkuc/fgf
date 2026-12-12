@@ -58,6 +58,72 @@ pub fn xor_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     }
 }
 
+/// Accumulates offset-addressed sources, validating every source before write.
+///
+/// # Panics
+/// Panics if any offset plus `dst.len()` overflows or exceeds `region.len()`.
+/// Every source is validated before any destination byte is written.
+#[archmage::arcane(import_intrinsics)]
+pub fn xor_gather_avx512(
+    token: archmage::X64V4Token,
+    region: &[u8],
+    dst: &mut [u8],
+    offsets: &[u32],
+) {
+    for &start in offsets {
+        assert!(
+            (start as usize)
+                .checked_add(dst.len())
+                .is_some_and(|end| end <= region.len()),
+            "xor_gather_avx512: offset + length exceeds region",
+        );
+    }
+    xor_gather_avx512_validated(token, region, dst, offsets);
+}
+
+/// The caller has validated every source window against the full destination.
+#[archmage::arcane(import_intrinsics)]
+pub(crate) fn xor_gather_avx512_validated(
+    token: archmage::X64V4Token,
+    region: &[u8],
+    dst: &mut [u8],
+    offsets: &[u32],
+) {
+    if offsets.is_empty() {
+        return;
+    }
+    if dst.len() < 64 {
+        return super::avx2::xor_gather_avx2_validated(token.v3(), region, dst, offsets);
+    }
+    for (tile_index, tile) in dst.chunks_mut(256).enumerate() {
+        let base = tile_index * 256;
+        let (lanes, tail) = tile.as_chunks_mut::<64>();
+        let mut accum = [_mm512_setzero_si512(); 4];
+        for (acc, lane) in accum.iter_mut().zip(lanes.iter()) {
+            *acc = _mm512_loadu_si512(lane);
+        }
+        for &start in offsets {
+            let start = start as usize + base;
+            let (sources, _) = region[start..start + lanes.len() * 64].as_chunks::<64>();
+            for (acc, source) in accum.iter_mut().zip(sources) {
+                *acc = _mm512_xor_si512(*acc, _mm512_loadu_si512(source));
+            }
+        }
+        for (lane, acc) in lanes.iter_mut().zip(accum) {
+            _mm512_storeu_si512(lane, acc);
+        }
+        if !tail.is_empty() {
+            let tail_start = base + lanes.len() * 64;
+            super::avx2::xor_gather_avx2_validated(
+                token.v3(),
+                &region[tail_start..],
+                tail,
+                offsets,
+            );
+        }
+    }
+}
+
 /// Number of set bits in `buf`, using 64-byte `VPOPCNTQ` lanes.
 ///
 /// Four independent accumulators cover the instruction latency; each 64-bit
