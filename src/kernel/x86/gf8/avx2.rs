@@ -202,6 +202,10 @@ pub fn mul_add_scatter_avx2(
     if row_len == 0 {
         return;
     }
+    if coeffs.count() == 1 {
+        mul_add_avx2(_token, &mut rows[..row_len], coeffs.table(0), src);
+        return;
+    }
     let vector_len = row_len & !31;
     let base = rows.as_mut_ptr();
     let mask = _mm256_set1_epi8(0x0f);
@@ -251,26 +255,28 @@ pub fn mul_add_scatter_avx2(
                 }
             }
         }
-        for slot in 0..count {
-            // SAFETY:
-            // MEMORY VALIDITY
-            // SINCE: `vector_len <= row_len` and the row spans
-            //        `coeffs.count() * row_len <= rows.len()` bytes overall, so
-            //        `row_len - vector_len` bytes remain in this row.
-            // THUS: the tail slice lies wholly within its originating row.
-            //
-            // ALIASING
-            // SINCE: the rows are `row_len` apart and disjoint, and only one
-            //        tail borrow is live at a time.
-            // THUS: the mutable borrow conflicts with no live row window.
-            let tail = unsafe {
-                core::slice::from_raw_parts_mut(
-                    base.add((group + slot) * row_len + vector_len),
-                    row_len - vector_len,
-                )
-            };
-            // AVX2 implies SSSE3; the remainders keep equal lengths.
-            mul_add_ssse3(_token.v2(), tail, coeffs.table(group + slot), src_tail);
+        if !src_tail.is_empty() {
+            for slot in 0..count {
+                // SAFETY:
+                // MEMORY VALIDITY
+                // SINCE: `vector_len <= row_len` and the row spans
+                //        `coeffs.count() * row_len <= rows.len()` bytes overall, so
+                //        `row_len - vector_len` bytes remain in this row.
+                // THUS: the tail slice lies wholly within its originating row.
+                //
+                // ALIASING
+                // SINCE: the rows are `row_len` apart and disjoint, and only one
+                //        tail borrow is live at a time.
+                // THUS: the mutable borrow conflicts with no live row window.
+                let tail = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        base.add((group + slot) * row_len + vector_len),
+                        row_len - vector_len,
+                    )
+                };
+                // AVX2 implies SSSE3; the remainders keep equal lengths.
+                mul_add_ssse3(_token.v2(), tail, coeffs.table(group + slot), src_tail);
+            }
         }
     }
 }
@@ -551,6 +557,12 @@ pub fn mul_add_gather_avx2(
     srcs: &[&[u8]],
 ) {
     check_gather("mul_add_gather_avx2", dst, coeffs.count(), srcs);
+    if dst.len() < 64 {
+        for (slot, &src) in srcs.iter().enumerate() {
+            mul_add_avx2(token, dst, coeffs.table(slot), src);
+        }
+        return;
+    }
     let len = dst.len() & !63;
     let mask = _mm256_set1_epi8(0x0f);
     for group in (0..coeffs.count()).step_by(4) {
@@ -593,14 +605,34 @@ pub fn mul_add_gather_avx2(
             _mm256_storeu_si256(&mut d2[0], acc0);
             _mm256_storeu_si256(&mut d2[1], acc1);
         }
-        for slot in 0..count {
-            // The destination and source remainders keep equal lengths.
-            mul_add_avx2(
-                token,
-                rest,
-                coeffs.table(group + slot),
-                &srcs[group + slot][len..],
-            );
+        let (vec_lanes, tail) = rest.as_chunks_mut::<32>();
+        if let Some(d_lane) = vec_lanes.first_mut() {
+            let mut acc = _mm256_loadu_si256(&*d_lane);
+            for slot in 0..count {
+                let (s_lanes, _) = srcs[group + slot][len..].as_chunks::<32>();
+                let x = _mm256_loadu_si256(&s_lanes[0]);
+                let p = _mm256_xor_si256(
+                    _mm256_shuffle_epi8(lo[slot], _mm256_and_si256(x, mask)),
+                    _mm256_shuffle_epi8(
+                        hi[slot],
+                        _mm256_and_si256(_mm256_srli_epi16::<4>(x), mask),
+                    ),
+                );
+                acc = _mm256_xor_si256(acc, p);
+            }
+            _mm256_storeu_si256(d_lane, acc);
+        }
+        if !tail.is_empty() {
+            let tail_offset = len + vec_lanes.len() * 32;
+            for slot in 0..count {
+                // AVX2 implies SSSE3; the sub-vector remainders keep equal lengths.
+                mul_add_ssse3(
+                    token.v2(),
+                    tail,
+                    coeffs.table(group + slot),
+                    &srcs[group + slot][tail_offset..],
+                );
+            }
         }
     }
 }

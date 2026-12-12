@@ -165,6 +165,10 @@ pub fn mul_add_scatter_ssse3(
     if row_len == 0 {
         return;
     }
+    if coeffs.count() == 1 {
+        mul_add_ssse3(_token, &mut rows[..row_len], coeffs.table(0), src);
+        return;
+    }
     let vector_len = row_len & !15;
     let base = rows.as_mut_ptr();
     let mask = _mm_set1_epi8(0x0f);
@@ -211,25 +215,27 @@ pub fn mul_add_scatter_ssse3(
                 }
             }
         }
-        for slot in 0..count {
-            // SAFETY:
-            // MEMORY VALIDITY
-            // SINCE: `vector_len <= row_len` and the row spans
-            //        `coeffs.count() * row_len <= rows.len()` bytes overall, so
-            //        `row_len - vector_len` bytes remain in this row.
-            // THUS: the tail slice lies wholly within its originating row.
-            //
-            // ALIASING
-            // SINCE: the rows are `row_len` apart and disjoint, and only one
-            //        tail borrow is live at a time.
-            // THUS: the mutable borrow conflicts with no live row window.
-            let tail = unsafe {
-                core::slice::from_raw_parts_mut(
-                    base.add((group + slot) * row_len + vector_len),
-                    row_len - vector_len,
-                )
-            };
-            mul_add_nibble(tail, coeffs.table(group + slot), src_tail);
+        if !src_tail.is_empty() {
+            for slot in 0..count {
+                // SAFETY:
+                // MEMORY VALIDITY
+                // SINCE: `vector_len <= row_len` and the row spans
+                //        `coeffs.count() * row_len <= rows.len()` bytes overall, so
+                //        `row_len - vector_len` bytes remain in this row.
+                // THUS: the tail slice lies wholly within its originating row.
+                //
+                // ALIASING
+                // SINCE: the rows are `row_len` apart and disjoint, and only one
+                //        tail borrow is live at a time.
+                // THUS: the mutable borrow conflicts with no live row window.
+                let tail = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        base.add((group + slot) * row_len + vector_len),
+                        row_len - vector_len,
+                    )
+                };
+                mul_add_nibble(tail, coeffs.table(group + slot), src_tail);
+            }
         }
     }
 }
@@ -368,6 +374,12 @@ pub fn mul_add_gather_ssse3(
     srcs: &[&[u8]],
 ) {
     check_gather("mul_add_gather_ssse3", dst, coeffs.count(), srcs);
+    if dst.len() < 64 {
+        for (slot, &src) in srcs.iter().enumerate() {
+            mul_add_ssse3(token, dst, coeffs.table(slot), src);
+        }
+        return;
+    }
     let len = dst.len() & !63;
     let mask = _mm_set1_epi8(0x0f);
     for group in (0..coeffs.count()).step_by(4) {
@@ -405,14 +417,30 @@ pub fn mul_add_gather_ssse3(
                 _mm_storeu_si128(&mut d4[lane], value);
             }
         }
-        for slot in 0..count {
-            // The destination and source remainders keep equal lengths.
-            mul_add_ssse3(
-                token,
-                rest,
-                coeffs.table(group + slot),
-                &srcs[group + slot][len..],
-            );
+        let (vec_lanes, tail) = rest.as_chunks_mut::<16>();
+        for (lane, d_lane) in vec_lanes.iter_mut().enumerate() {
+            let offset = len + lane * 16;
+            let mut acc = _mm_loadu_si128(&*d_lane);
+            for slot in 0..count {
+                let (s_lanes, _) = srcs[group + slot][offset..offset + 16].as_chunks::<16>();
+                let x = _mm_loadu_si128(&s_lanes[0]);
+                let p = _mm_xor_si128(
+                    _mm_shuffle_epi8(lo[slot], _mm_and_si128(x, mask)),
+                    _mm_shuffle_epi8(hi[slot], _mm_and_si128(_mm_srli_epi16::<4>(x), mask)),
+                );
+                acc = _mm_xor_si128(acc, p);
+            }
+            _mm_storeu_si128(d_lane, acc);
+        }
+        if !tail.is_empty() {
+            let tail_offset = len + vec_lanes.len() * 16;
+            for slot in 0..count {
+                mul_add_nibble(
+                    tail,
+                    coeffs.table(group + slot),
+                    &srcs[group + slot][tail_offset..],
+                );
+            }
         }
     }
 }

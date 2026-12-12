@@ -37,7 +37,6 @@ pub(crate) fn xor_gather(region: &[u8], dst: &mut [u8], offsets: &[u32]) {
 }
 
 /// All source windows have been checked by the operations facade.
-#[inline]
 pub(crate) fn xor_gather_validated(region: &[u8], dst: &mut [u8], offsets: &[u32]) {
     if offsets.is_empty() {
         return;
