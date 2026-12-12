@@ -458,6 +458,23 @@ fn add_field<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str, family:
         );
     }
 
+    // Prepared subtracting gathers for the `_with` subtraction pair. One
+    // uniform geometry rule rounds every target length to a whole number of
+    // field elements; each shape registers its aligned and OFFSET32 variants.
+    for (operation, prep) in [
+        ("mul_sub_gather", "prepared"),
+        ("mul_sub_gather_offsets", "prepared"),
+    ] {
+        for (target, sources) in [(32usize, 8), (264, 17), (4096, 8)] {
+            let row_len = target.div_ceil(F::BYTES) * F::BYTES;
+            for offset in [0, OFFSET] {
+                push_gather::<F>(
+                    cells, field, family, operation, prep, row_len, sources, offset,
+                );
+            }
+        }
+    }
+
     for (operation, prep, row_len, rows, sources, offset) in [
         ("mul_add_matrix", "unprepared", MID, 8, 8, 0),
         ("mul_add_matrix", "prepared", MID, 8, 8, 0),
@@ -1718,6 +1735,40 @@ fn run_gather<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
                 fixture.dst.duplicate(),
                 |expected| oracle::gather_into::<F>(expected, coeffs, &srcs),
                 |dst| ops::mul_into_gather_with::<F>(dst, view, &srcs),
+            )
+        }
+        ("mul_sub_gather", "prepared") => {
+            let coeffvec = ops::CoeffVec::<F>::new(coeffs);
+            let view = coeffvec.as_ref();
+            let negated: Vec<Elem<F>> = coeffs.iter().map(|coeff| coeff.neg()).collect();
+            run_case(
+                cell,
+                ctx,
+                fixture.dst.duplicate(),
+                |expected| oracle::gather_add::<F>(expected, &negated, &srcs),
+                |dst| ops::mul_sub_gather_with::<F>(dst, view, &srcs),
+            )
+        }
+        ("mul_sub_gather_offsets", "prepared") => {
+            let coeffvec = ops::CoeffVec::<F>::new(coeffs);
+            let view = coeffvec.as_ref();
+            let negated: Vec<Elem<F>> = coeffs.iter().map(|coeff| coeff.neg()).collect();
+            // The fixture's canonical region windows, checked-converted to
+            // offsets outside the timed body.
+            let offsets: Vec<u32> = (0..cell.sources)
+                .map(|index| {
+                    let start = index
+                        .checked_mul(cell.row_len)
+                        .expect("gather offset exceeds usize");
+                    u32::try_from(start).expect("gather offset exceeds u32")
+                })
+                .collect();
+            run_case(
+                cell,
+                ctx,
+                fixture.dst.duplicate(),
+                |expected| oracle::gather_add::<F>(expected, &negated, &srcs),
+                |dst| ops::mul_sub_gather_offsets_with::<F>(dst, view, &offsets, region),
             )
         }
         other => panic!("unregistered gather operation {other:?}"),

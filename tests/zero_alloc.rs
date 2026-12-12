@@ -120,6 +120,7 @@ fn assert_steady_state_zero_alloc<F: FieldBuffer>(coeff: Elem<F>) {
     let offset_coeffs = [coeff; 41];
     let prepared = ops::Coeff::<F>::new(coeff);
     let vector = ops::CoeffVec::<F>::new(&coeffs);
+    let offset_vector = ops::CoeffVec::<F>::new(&offset_coeffs);
     let flat = [coeff; 8];
     let matrix = ops::CoeffMatrix::<F>::from_source_major(2, 4, &flat);
     let matrix_refs: [&[u8]; 2] = [&src, &other];
@@ -171,6 +172,13 @@ fn assert_steady_state_zero_alloc<F: FieldBuffer>(coeff: Elem<F>) {
             ops::mul_assign_with::<F>(&mut overwrite, &prepared);
             ops::mul_add_scatter_with::<F>(&mut scatter_rows, row_len, vector.as_ref(), &src);
             ops::mul_add_gather_with::<F>(&mut dst, vector.as_ref(), &refs);
+            ops::mul_sub_gather_with::<F>(&mut dst, vector.as_ref(), &refs);
+            ops::mul_sub_gather_offsets_with::<F>(
+                &mut dst,
+                offset_vector.as_ref(),
+                &offsets,
+                &region,
+            );
             ops::mul_into_gather_with::<F>(&mut overwrite, vector.as_ref(), &refs);
             ops::mul_add_matrix_with::<F>(&mut matrix_rows, row_len, &matrix, &matrix_refs);
             ops::mul_into_matrix_with::<F>(&mut matrix_rows, row_len, &matrix, &matrix_refs);

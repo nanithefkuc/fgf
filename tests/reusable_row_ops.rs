@@ -13,8 +13,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use fgf::binary::{AES, Polynomial, RS, Rijndael16};
-use fgf::extension::Extension;
+use fgf::binary::{AES, Normal, Polynomial, RS, Rijndael16, Rijndael64};
+use fgf::extension::{Extension, ExtensionSpec, Packed, Relation};
 use fgf::ops::{CoeffMatrix, CoeffRef, CoeffVec};
 use fgf::prime::{Goldilocks, Mersenne31, Residue};
 use fgf::{Elem, FieldBuffer, FieldElem, FiniteField, ops};
@@ -30,6 +30,27 @@ type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
 type M31 = Mersenne31;
 type Gl = Goldilocks;
 type Res7 = FiniteField<7, 1, Residue>;
+
+/// Characteristic-two presentations beyond the shipped agreement families:
+/// a normal-basis row, the 64-bit Rijndael extension, flat polynomial rows
+/// at degrees twelve and three, and GF(2) itself.
+type Normal8 = FiniteField<2, 8, Normal<AES, 0x20>>;
+type Gf64 = FiniteField<2, 64, Extension<Rijndael64, 2>>;
+type Flat12 = FiniteField<2, 12, Polynomial<0x1009>>;
+type Flat3 = FiniteField<2, 3, Polynomial<0xB>>;
+type Res2 = FiniteField<2, 1, Residue>;
+
+/// A characteristic-two packed row matching the `Packed16Spec` geometry of
+/// the allocation suite: GF(2^16) as `t^2 + t + 0x21` over the AES field.
+#[derive(Clone, Copy)]
+struct Packed16Spec;
+impl ExtensionSpec<2> for Packed16Spec {
+    type Base = Gf8;
+    type Storage = Packed<u16>;
+    const NAME: &'static str = "GF(2^16)";
+    const RELATION: Relation = Relation::from_binary_words::<Gf8>(&[0x21, 0x01]);
+}
+type Packed16Row = FiniteField<2, 16, Extension<Packed16Spec, 2>>;
 
 // ---------------------------------------------------------------------------
 // Oracles and fixtures
@@ -145,6 +166,58 @@ fn coeffs_distinct_after_edges<F: FieldBuffer>(count: usize, seed: u64) -> Vec<E
         }
     }
     coeffs
+}
+
+/// The first two nonzero presentation indices include a non-unit unless
+/// the field has order two, even when its unit has a nonstandard encoding.
+fn lone_non_unit<F: FieldBuffer>() -> Option<Elem<F>> {
+    if F::ORDER == 2 {
+        return None;
+    }
+    let first = Elem::<F>::from_index(1).expect("nonzero field index");
+    Some(if first.is_one() {
+        Elem::<F>::from_index(2).expect("field order exceeds two")
+    } else {
+        first
+    })
+}
+
+/// The coefficient patterns the prepared subtracting gathers must survive:
+/// mixed zero/unit/nontrivial edges, all units, zeros with a trailing unit,
+/// a lone non-unit when the order admits one, and all zeros. Every pattern
+/// repeats canonical or noise-decoded values deterministically; nothing here
+/// rejects for uniqueness, so small fields simply repeat values.
+fn sub_gather_patterns<F: FieldBuffer>(
+    count: usize,
+    seed: u64,
+) -> Vec<(&'static str, Vec<Elem<F>>)> {
+    let mut patterns = vec![
+        ("mixed", coeffs_exact::<F>(count, seed)),
+        ("units", vec![Elem::<F>::ONE; count]),
+    ];
+    let mut trailing_unit = vec![Elem::<F>::ZERO; count];
+    trailing_unit[count - 1] = Elem::<F>::ONE;
+    patterns.push(("trailing-unit", trailing_unit));
+    if let Some(value) = lone_non_unit::<F>() {
+        let mut lone = vec![Elem::<F>::ZERO; count];
+        lone[count / 2] = value;
+        patterns.push(("lone-non-unit", lone));
+    }
+    patterns.push(("zeros", vec![Elem::<F>::ZERO; count]));
+    patterns
+}
+
+/// Reference composition using one prepared [`ops::mul_sub_with`] per source.
+/// Each coefficient is prepared independently; no gather kernel or additive
+/// fused API is used.
+fn scalar_sub_loop<F: FieldBuffer>(start: &[u8], coeffs: &[Elem<F>], srcs: &[&[u8]]) -> Vec<u8> {
+    assert_eq!(coeffs.len(), srcs.len());
+    let mut acc = start.to_vec();
+    for (index, &coeff) in coeffs.iter().enumerate() {
+        let staged = ops::Coeff::<F>::new(coeff);
+        ops::mul_sub_with::<F>(&mut acc, &staged, srcs[index]);
+    }
+    acc
 }
 
 // ---------------------------------------------------------------------------
@@ -579,6 +652,157 @@ fn goldilocks_prepared_offset_gather_directed_agrees() {
 }
 
 // ---------------------------------------------------------------------------
+// Prepared subtracting gathers: byte-exact consumer contract over dirty bytes
+// ---------------------------------------------------------------------------
+
+/// Byte-exact consumer contract for both prepared subtracting gathers: each
+/// route equals one [`ops::mul_sub_with`] per source, in source order, over
+/// deliberately dirty destination and source bytes rather than canonical
+/// starts. The whole borrowed view and a nonzero-start slice view each face
+/// their matching source list, and the offset form addresses shuffled,
+/// element-aligned slots with one repeated offset, so the sixteen-source
+/// chunk boundaries, aliased reads, and the characteristic-two plan
+/// delegation all meet the same independent expectation.
+fn prepared_sub_gathers_match_scalar_loop<F: FieldBuffer>(seed: u64) {
+    let width = F::BYTES;
+    let mut lengths = vec![3 * width];
+    lengths.extend(simd_row_lengths::<F>());
+    for len in lengths {
+        for count in [1usize, 15, 16, 17, 33] {
+            for (pattern, coeffs) in sub_gather_patterns::<F>(count, seed) {
+                let case_seed = seed
+                    .wrapping_add(len as u64)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(count as u64);
+                // Raw deterministic noise everywhere: the destination starts
+                // dirty, and every source is uncanonicalized input.
+                let start = noise(len, case_seed);
+                let sources: Vec<Vec<u8>> = (0..count)
+                    .map(|index| noise(len, case_seed.wrapping_add(100 + index as u64)))
+                    .collect();
+                let srcs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+                let context = format!("{pattern}, {count} sources, {len} bytes");
+
+                // Gather route: the whole view, then a nonzero-start window.
+                let vector = CoeffVec::<F>::new(&coeffs);
+                let mut got = start.clone();
+                ops::mul_sub_gather_with::<F>(&mut got, vector.as_ref(), &srcs);
+                assert_eq!(
+                    got,
+                    scalar_sub_loop(&start, &coeffs, &srcs),
+                    "mul_sub_gather_with diverges: {context}",
+                );
+                if count >= 2 {
+                    let window = vector.as_ref().slice(1..count).expect("suffix window");
+                    let mut sliced = start.clone();
+                    ops::mul_sub_gather_with::<F>(&mut sliced, window, &srcs[1..]);
+                    assert_eq!(
+                        sliced,
+                        scalar_sub_loop(&start, &coeffs[1..], &srcs[1..]),
+                        "sliced mul_sub_gather_with diverges: {context}",
+                    );
+                }
+
+                // Offset route: stride-7 shuffled element-aligned slots with a
+                // guard element between them, then the last entry repeats the
+                // first so the table is non-monotonic and aliased. Region
+                // windows are read back through the offset table itself,
+                // keeping the oracle independent of how the region was filled.
+                let slot = |position: usize| position * (len + width);
+                let mut offsets: Vec<u32> = (0..count)
+                    .map(|index| u32::try_from(slot((index * 7) % count)).expect("slot fits u32"))
+                    .collect();
+                if count >= 2 {
+                    offsets[count - 1] = offsets[0];
+                }
+                let mut region = vec![0u8; slot(count - 1) + len];
+                for (index, source) in sources.iter().enumerate() {
+                    let base = slot(index);
+                    region[base..base + len].copy_from_slice(source);
+                }
+                let refs: Vec<&[u8]> = offsets
+                    .iter()
+                    .map(|&offset| &region[offset as usize..offset as usize + len])
+                    .collect();
+
+                let mut got = start.clone();
+                ops::mul_sub_gather_offsets_with::<F>(
+                    &mut got,
+                    vector.as_ref(),
+                    &offsets,
+                    &region,
+                );
+                assert_eq!(
+                    got,
+                    scalar_sub_loop(&start, &coeffs, &refs),
+                    "mul_sub_gather_offsets_with diverges: {context}",
+                );
+                if count >= 2 {
+                    let window = vector.as_ref().slice(1..count).expect("suffix window");
+                    let mut sliced = start.clone();
+                    ops::mul_sub_gather_offsets_with::<F>(
+                        &mut sliced,
+                        window,
+                        &offsets[1..],
+                        &region,
+                    );
+                    assert_eq!(
+                        sliced,
+                        scalar_sub_loop(&start, &coeffs[1..], &refs[1..]),
+                        "sliced mul_sub_gather_offsets_with diverges: {context}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn gf8_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Gf8>(0x6500);
+}
+
+#[test]
+fn rs8_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Rs8>(0x6600);
+}
+
+#[test]
+fn gf16_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Gf16>(0x6700);
+}
+
+#[test]
+fn normal8_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Normal8>(0x6800);
+}
+
+#[test]
+fn gf64_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Gf64>(0x6900);
+}
+
+#[test]
+fn packed16_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Packed16Row>(0x6A00);
+}
+
+#[test]
+fn flat12_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Flat12>(0x6B00);
+}
+
+#[test]
+fn flat3_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Flat3>(0x6C00);
+}
+
+#[test]
+fn residue2_prepared_sub_gathers_match_scalar_loop() {
+    prepared_sub_gathers_match_scalar_loop::<Res2>(0x6D00);
+}
+
+// ---------------------------------------------------------------------------
 // Validation precedes every write
 // ---------------------------------------------------------------------------
 
@@ -678,6 +902,46 @@ fn offset_gathers_reject_bad_tables_even_when_zeros() {
     rejects_offset_table(|dst| {
         ops::mul_sub_gather_offsets_with::<Gf8>(dst, prepared_ones.as_ref(), &bad, &region)
     });
+}
+
+#[test]
+fn prepared_sub_gathers_reject_late_bad_geometry() {
+    let coeffs = [Elem::<Gf8>::from_raw(0x07); 3];
+    let prepared = CoeffVec::<Gf8>::new(&coeffs);
+    let view = prepared.as_ref();
+
+    // Fewer sources than coefficients: the count check fires before any
+    // write, prepared included.
+    let mut dst = vec![0x3Cu8; 4];
+    let snapshot = dst.clone();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let srcs: [&[u8]; 2] = [&[1u8, 2, 3, 4], &[5u8, 6, 7, 8]];
+        ops::mul_sub_gather_with::<Gf8>(&mut dst, view, &srcs);
+    }));
+    assert!(outcome.is_err(), "a coefficient/source mismatch must panic");
+    assert_eq!(dst, snapshot, "a rejected prepared gather must not write");
+
+    // A partial trailing element late in the source list: the whole geometry
+    // validates ahead of the fold, so the dirty destination survives.
+    let prepared16 = CoeffVec::<Gf16>::new(&[Elem::<Gf16>::ONE; 3]);
+    let mut dst = vec![0xA5u8; 4];
+    let snapshot = dst.clone();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let srcs: [&[u8]; 3] = [&[1u8, 2, 3, 4], &[5u8, 6, 7, 8], &[9u8, 10, 11]];
+        ops::mul_sub_gather_with::<Gf16>(&mut dst, prepared16.as_ref(), &srcs);
+    }));
+    assert!(outcome.is_err(), "a partial trailing element must panic");
+    assert_eq!(dst, snapshot, "a rejected prepared gather must not write");
+
+    // Offset form: a coefficient/offset count mismatch panics before writes.
+    let region = vec![0x9Eu8; 32];
+    let mut dst = vec![0x5Au8; 4];
+    let snapshot = dst.clone();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        ops::mul_sub_gather_offsets_with::<Gf8>(&mut dst, view, &[0u32, 8], &region);
+    }));
+    assert!(outcome.is_err(), "a coefficient/offset mismatch must panic");
+    assert_eq!(dst, snapshot, "a rejected prepared offset gather must not write");
 }
 
 // ---------------------------------------------------------------------------
