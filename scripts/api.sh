@@ -118,8 +118,8 @@ api_generate() {
 }
 
 kernel_registry_generate() {
-    rm -rf "${KR_DIR}"
     mkdir -p "${KR_DIR}"
+    rm -f "${KR_DIR}/public.json" "${KR_DIR}/private.json" "${KR_DIR}/registry.json"
     export RUSTDOCFLAGS="-Z unstable-options --document-hidden-items"
     cargo +"${API_NIGHTLY}" rustdoc --lib --all-features --target "${KR_TARGET}" \
         --target-dir "${KR_DIR}/doc-public" \

@@ -6,9 +6,7 @@
 //! and GF(343) rows and the deterministic sample generator are shared:
 //! both halves drive them.
 
-#[path = "extension/reference.rs"]
 mod reference;
-#[path = "extension/rows.rs"]
 mod rows;
 
 use fgf::FiniteField;

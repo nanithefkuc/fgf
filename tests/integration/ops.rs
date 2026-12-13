@@ -41,10 +41,7 @@ impl ExtensionSpec<2> for GoldilocksSquaredSpec {
 }
 type GoldilocksSquared = FiniteField<0xFFFF_FFFF_0000_0001, 2, Extension<GoldilocksSquaredSpec, 2>>;
 
-#[path = "../src/kernel/tests/fixtures.rs"]
-mod fixtures;
-
-use fixtures::noise_odd_seed as noise;
+use crate::fixtures::noise_odd_seed as noise;
 
 macro_rules! each_field {
     ($helper:ident, $($field:ty),+ $(,)?) => { $( $helper::<$field>(); )+ };

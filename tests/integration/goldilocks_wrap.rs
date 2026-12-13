@@ -17,7 +17,7 @@
 use fgf::prime::Goldilocks;
 use fgf::{Elem, ops};
 
-#[path = "common/goldilocks_wrap.rs"]
+#[path = "../common/goldilocks_wrap.rs"]
 mod common;
 use common::{addmulmod, boundary_family, check_lanes, lanes_bytes, mulmod};
 

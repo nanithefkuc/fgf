@@ -45,6 +45,9 @@ use fgf::internals::kernel::FGF_TIERS;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod tier_gate;
 
+#[path = "internals/goldilocks_wrap.rs"]
+mod goldilocks_wrap;
+
 type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
 
 /// Byte lengths straddling the 16/32-byte lane boundaries and tails.

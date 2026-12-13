@@ -5,6 +5,10 @@ on:
     branches: [main, v4, v5]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -20,11 +24,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-features
-      - run: cargo test --no-default-features
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.148
+      - run: cargo nextest run --all-features
+      - run: cargo test --doc --all-features
+      - run: cargo nextest run --no-default-features
+      - run: cargo test --doc --no-default-features
       # `alloc` sits between the two ends above: the prepared coefficient
       # collections without `std`. Neither end builds it.
-      - run: cargo test --no-default-features --features alloc
+      - run: cargo nextest run --no-default-features --features alloc
+      - run: cargo test --doc --no-default-features --features alloc
 
   # Hosted runners must prove the AVX2 floor they execute. Stronger requests
   # are reported as requests, not credited as executed ISA coverage. The
@@ -37,6 +48,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: stable-x86_64
       - uses: extractions/setup-just@v2
       - name: requested vs resolved backend per tier
         run: |
@@ -66,6 +80,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup toolchain install nightly-2026-09-30 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-doc
+          workspaces: |
+            . -> target/kernel-registry/doc-public
+            . -> target/kernel-registry/doc-private
       - uses: extractions/setup-just@v2
       - run: just validate registry
       - uses: actions/upload-artifact@v4
@@ -87,11 +107,13 @@ jobs:
   # SSSE3/SSE4.2 kernel files here.
   #
   # Hosted runner CPUs differ, and `SIMD_BACKEND` only downgrades, so the
-  # GFNI and AVX-512 tiers (`COV_EMULATED_TIERS`) run under Intel SDE with
-  # Sapphire Rapids CPUID, each in its own shard, which still executes those
-  # kernels under `FGF_REQUIRE_TIER`; the native shard runs every other pass.
-  # The SDE archive is pinned by SHA-256 and the toolchain by version;
-  # `cover-merge` refuses shards whose recorded build inputs differ.
+  # GFNI and AVX-512 shards (`COV_EMULATED_TIERS`) probe the host first: if the
+  # runner already executes the shard's tier natively it runs at native speed,
+  # and otherwise falls back to Intel SDE with Sapphire Rapids CPUID. Either
+  # path enforces the tier fail-closed via `FGF_REQUIRE_TIER`; the native shard
+  # runs every other pass. The SDE archive is pinned by SHA-256 and the
+  # toolchain by version; `cover-merge` refuses shards whose recorded build
+  # inputs differ.
   # `coverage` checks every shard succeeded, merges the profiles, prints the
   # informational GFNI, AVX-512, and dispatch group figures, and applies the
   # 95% gate once to the full-ISA scope. Local hosts below v4x that execute
@@ -114,6 +136,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cov-1.99.1
+          workspaces: |
+            . -> target
+            . -> target/llvm-cov-target
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
@@ -124,16 +152,38 @@ jobs:
           for flag in avx2 gfni vaes avx512f avx512bw avx512vl; do
             grep -qw "$flag" /proc/cpuinfo && echo "$flag yes" || echo "$flag no"
           done
-      - name: install Intel SDE
+      - name: probe native tier
+        id: probe
         if: matrix.shard != 'native'
         run: |
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/sde.tar.xz" "$SDE_URL"
-          echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
-          tar -xf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP"
-          echo "SDE_PATH=$RUNNER_TEMP/$SDE_VERSION" >> "$GITHUB_ENV"
+          if SIMD_BACKEND=${{ matrix.shard }} cargo run --example backend_report --all-features -- ${{ matrix.shard }}; then
+            echo "need_sde=false" >> "$GITHUB_OUTPUT"
+            echo "tier ${{ matrix.shard }} executes natively on this runner; skipping Intel SDE"
+          else
+            echo "need_sde=true" >> "$GITHUB_OUTPUT"
+            echo "tier ${{ matrix.shard }} requires Intel SDE emulation on this runner"
+          fi
+      - name: cache Intel SDE
+        id: sde-cache
+        if: matrix.shard != 'native' && steps.probe.outputs.need_sde == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sde
+          key: intel-sde-${{ env.SDE_SHA256 }}
+      - name: install Intel SDE
+        if: matrix.shard != 'native' && steps.probe.outputs.need_sde == 'true'
+        run: |
+          if [ ! -x "$RUNNER_TEMP/sde/$SDE_VERSION/sde64" ]; then
+            mkdir -p "$RUNNER_TEMP/sde"
+            curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/sde.tar.xz" "$SDE_URL"
+            echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
+            tar -xf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP/sde"
+            rm -f "$RUNNER_TEMP/sde.tar.xz"
+          fi
+          echo "SDE_PATH=$RUNNER_TEMP/sde/$SDE_VERSION" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$GITHUB_WORKSPACE/.github/scripts/sde-runner.sh" >> "$GITHUB_ENV"
       - name: emulated tier executes
-        if: matrix.shard != 'native'
+        if: matrix.shard != 'native' && steps.probe.outputs.need_sde == 'true'
         run: SIMD_BACKEND=${{ matrix.shard }} cargo run --example backend_report --all-features -- ${{ matrix.shard }}
       - run: just _cover-shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
@@ -158,6 +208,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cov-1.99.1
+          workspaces: |
+            . -> target/llvm-cov-target
+          save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov@0.9.0,cargo-nextest@0.9.148
@@ -186,6 +242,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cross
       - uses: extractions/setup-just@v2
       # Every feature combination retains portable scalar compilation here.
       - run: just validate cross
@@ -199,6 +258,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: msrv-1.93
       - run: cargo check --locked --all-features --all-targets
 
   # The MSRV consumer matrix: every negative snippet rejects and the positive
@@ -209,6 +271,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: msrv-1.93
       - uses: extractions/setup-just@v2
       - run: rustup toolchain install 1.93 --profile minimal
       - run: just validate msrv
@@ -221,6 +286,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: stable-x86_64
       - uses: extractions/setup-just@v2
       - run: just validate features-internals
 
@@ -235,6 +303,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: i686-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gather-i686
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib
       - uses: extractions/setup-just@v2
       - run: just validate gather32
@@ -247,6 +318,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: stable-x86_64
       - uses: extractions/setup-just@v2
       - run: just validate examples
 
@@ -263,6 +337,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y pkg-config libisal-dev golang-go gcc g++
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: comparisons
+          workspaces: |
+            benches/compare/gf8
+            benches/compare/gf16
+            benches/compare/prime
       - uses: extractions/setup-just@v2
       - run: just validate comparisons
 
@@ -274,6 +355,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: stable-x86_64
       - run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config git
       - run: rustup toolchain install nightly-2026-09-30 --profile minimal
       - uses: extractions/setup-just@v2
@@ -290,6 +374,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: rustup toolchain install nightly-2026-09-30 --profile minimal --target aarch64-unknown-linux-gnu,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: api-nightly
+          workspaces: |
+            . -> target/api
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-public-api@0.52.0,cargo-semver-checks@0.51.0
@@ -306,6 +395,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: stable-x86_64
       - run: cargo fmt --check
       - run: cargo clippy --all-features --all-targets
       # The default set is neither end of the feature walk: without
@@ -331,6 +423,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: miri-nightly
       - uses: extractions/setup-just@v2
       # Runtime detection reports nothing under the interpreter, so the
       # recipe promotes the GFNI tier at compile time and Miri executes the
@@ -350,6 +445,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: stable-x86_64
       - uses: extractions/setup-just@v2
       - run: rustup toolchain install 1.93 --profile minimal
       - run: just validate package

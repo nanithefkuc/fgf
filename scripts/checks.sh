@@ -79,13 +79,21 @@ case "${cmd}" in
 
         failures=0
         run_case() {
-            local config="$1" rlib="$2" snippet="$3"
+            local idx="$1" config="$2" rlib="$3" snippet="$4"
+            local out_dir="${scratch}/out_${idx}"
+            local log_file="${scratch}/case_${idx}.log"
+            local rc_file="${scratch}/case_${idx}.rc"
+            mkdir -p "${out_dir}"
             local header fragment code="" reject="" err directive
             header=$(head -n 1 "${snippet}")
             case "${header}" in
                 "// expect-rejection") fragment="" ;;
                 "// expect: "*) fragment="${header##*expect: }" ;;
-                *) echo "compile-fail: ${snippet}: missing expectation header" >&2; exit 1 ;;
+                *)
+                    echo "compile-fail: ${snippet}: missing expectation header" >"${log_file}"
+                    echo 2 >"${rc_file}"
+                    return
+                    ;;
             esac
             for directive in "$(sed -n '2p' "${snippet}")" "$(sed -n '3p' "${snippet}")"; do
                 case "${directive}" in
@@ -93,30 +101,43 @@ case "${cmd}" in
                     "// reject: "*) reject="${directive##*reject: }" ;;
                 esac
             done
-            if err=$(rustc +"${MSRV}" --edition 2024 --crate-type lib --extern fgf="${rlib}" -L dependency=target/debug/deps --out-dir "${scratch}" "${snippet}" 2>&1); then
-                echo "compile-fail: FAIL [${config}] ${snippet} compiled successfully" >&2
-                failures=$((failures + 1))
+            if err=$(rustc +"${MSRV}" --edition 2024 --crate-type lib --extern fgf="${rlib}" -L dependency=target/debug/deps --out-dir "${out_dir}" "${snippet}" 2>&1); then
+                echo "compile-fail: FAIL [${config}] ${snippet} compiled successfully" >"${log_file}"
+                echo 1 >"${rc_file}"
             elif grep -qE -- 'error\[E0603\]: module `[^`]+` is private' <<<"${err}"; then
-                echo "compile-fail: FAIL [${config}] ${snippet}: rejected for a private module path" >&2
-                failures=$((failures + 1))
+                echo "compile-fail: FAIL [${config}] ${snippet}: rejected for a private module path" >"${log_file}"
+                echo 1 >"${rc_file}"
             elif [[ -n "${fragment}" ]] && ! grep -qF -- "${fragment}" <<<"${err}"; then
-                echo "compile-fail: FAIL [${config}] ${snippet} expected fragment: ${fragment}" >&2
-                failures=$((failures + 1))
+                echo "compile-fail: FAIL [${config}] ${snippet} expected fragment: ${fragment}" >"${log_file}"
+                echo 1 >"${rc_file}"
             elif [[ -n "${code}" ]] && ! grep -qF -- "error[${code}]" <<<"${err}"; then
-                echo "compile-fail: FAIL [${config}] ${snippet} expected code: ${code}" >&2
-                failures=$((failures + 1))
+                echo "compile-fail: FAIL [${config}] ${snippet} expected code: ${code}" >"${log_file}"
+                echo 1 >"${rc_file}"
             elif [[ -n "${reject}" ]] && grep -qF -- "${reject}" <<<"${err}"; then
-                echo "compile-fail: FAIL [${config}] ${snippet} forbidden fragment present: ${reject}" >&2
-                failures=$((failures + 1))
+                echo "compile-fail: FAIL [${config}] ${snippet} forbidden fragment present: ${reject}" >"${log_file}"
+                echo 1 >"${rc_file}"
             elif [[ -z "${fragment}" ]] && grep -qE -- 'error\[E(0405|0412|0422|0423|0425|0432|0433)\]' <<<"${err}"; then
-                echo "compile-fail: FAIL [${config}] ${snippet}: rejected for an unresolved name" >&2
-                failures=$((failures + 1))
+                echo "compile-fail: FAIL [${config}] ${snippet}: rejected for an unresolved name" >"${log_file}"
+                echo 1 >"${rc_file}"
             else
-                echo "compile-fail: ok [${config}] $(basename "${snippet}")"
+                echo "compile-fail: ok [${config}] $(basename "${snippet}")" >"${log_file}"
+                echo 0 >"${rc_file}"
+            fi
+        }
+        jobs_limit=$(nproc 2>/dev/null || echo 4)
+        idx=0
+        running=0
+        queue_case() {
+            idx=$((idx + 1))
+            run_case "${idx}" "$1" "$2" "$3" &
+            running=$((running + 1))
+            if (( running >= jobs_limit )); then
+                wait -n || true
+                running=$((running - 1))
             fi
         }
         for snippet in tests/compile_fail/*.rs; do
-            run_case all-features "${rlib_all}" "${snippet}"
+            queue_case all-features "${rlib_all}" "${snippet}"
         done
         for snippet in \
             tests/compile_fail/sealed_*.rs \
@@ -132,7 +153,20 @@ case "${cmd}" in
             tests/compile_fail/range_error_*.rs
         do
             [[ -e "${snippet}" ]] || continue
-            run_case stable-maximal "${rlib_stable}" "${snippet}"
+            queue_case stable-maximal "${rlib_stable}" "${snippet}"
+        done
+        wait
+        for ((i = 1; i <= idx; i++)); do
+            rc=$(cat "${scratch}/case_${i}.rc")
+            if [[ "${rc}" -eq 0 ]]; then
+                cat "${scratch}/case_${i}.log"
+            elif [[ "${rc}" -eq 2 ]]; then
+                cat "${scratch}/case_${i}.log" >&2
+                exit 1
+            else
+                cat "${scratch}/case_${i}.log" >&2
+                failures=$((failures + 1))
+            fi
         done
         [[ "${failures}" -eq 0 ]] || { echo "compile-fail: ${failures} case(s) failed" >&2; exit 1; }
         ;;
@@ -144,8 +178,15 @@ case "${cmd}" in
     examples)
         all=(field_arithmetic shard_recovery streaming_encode binary_syndrome extension_fields embeddings prime_vectors generic_prime custom_extensions basis_maps packed_no_alloc)
         portable=(field_arithmetic binary_syndrome extension_fields embeddings custom_extensions basis_maps packed_no_alloc)
+        all_flags=()
+        for name in "${all[@]}"; do all_flags+=(--example "${name}"); done
+        portable_flags=()
+        for name in "${portable[@]}"; do portable_flags+=(--example "${name}"); done
+        cargo build "${all_flags[@]}"
         for name in "${all[@]}"; do cargo run --example "${name}"; done
+        cargo build "${all_flags[@]}" --no-default-features --features alloc
         for name in "${all[@]}"; do cargo run --example "${name}" --no-default-features --features alloc; done
+        cargo build "${portable_flags[@]}" --no-default-features
         for name in "${portable[@]}"; do cargo run --example "${name}" --no-default-features; done
         ;;
     gather32)
@@ -258,13 +299,13 @@ case "${cmd}" in
         }
         log=$(mktemp)
         trap 'rm -f "${log}"' EXIT
-        cargo test --all-features -- --nocapture 2>&1 | tee "${log}"
+        cargo test --all-features --lib --tests -- --nocapture 2>&1 | tee "${log}"
         audit "${reported}" "${log}"
         for tier in ${TIERS}; do
             printf 'ISA_REQUEST\t%s\n' "${tier}"
             iter_report=$(SIMD_BACKEND="${tier}" "${bin}")
             printf '%s\n' "${iter_report}"
-            SIMD_BACKEND="${tier}" cargo test --all-features -- --nocapture 2>&1 | tee "${log}"
+            SIMD_BACKEND="${tier}" cargo test --all-features --lib --tests -- --nocapture 2>&1 | tee "${log}"
             audit "${iter_report}" "${log}"
         done
         ;;

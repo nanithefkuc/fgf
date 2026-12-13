@@ -11,10 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use fgf::ops::bits;
 
-#[path = "../src/kernel/tests/fixtures.rs"]
-mod fixtures;
-
-use fixtures::noise_odd_seed as noise;
+use crate::fixtures::noise_odd_seed as noise;
 
 /// Bit `i` of a packed buffer.
 fn bit(buf: &[u8], i: usize) -> bool {
