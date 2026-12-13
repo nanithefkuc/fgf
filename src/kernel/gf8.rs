@@ -577,13 +577,24 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
                 }
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 => x86::gf8::mul_add_scatter_avx2(
-                crate::kernel::x86_v3_token(),
-                rows,
-                row_len,
-                &Resolved(coeffs),
-                src,
-            ),
+            Gf8Strategy::Avx2 => {
+                if let [coeff] = coeffs {
+                    x86::gf8::mul_add_avx2(
+                        crate::kernel::x86_v3_token(),
+                        &mut rows[..row_len],
+                        &R::SCALE[coeff.to_raw() as usize],
+                        src,
+                    );
+                } else {
+                    x86::gf8::mul_add_scatter_avx2(
+                        crate::kernel::x86_v3_token(),
+                        rows,
+                        row_len,
+                        &Resolved(coeffs),
+                        src,
+                    );
+                }
+            }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             Gf8Strategy::Ssse3 => x86::gf8::mul_add_scatter_ssse3(
                 crate::kernel::x86_v2_token(),
@@ -663,7 +674,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             Gf8Strategy::Avx2 => {
-                x86::gf8::mul_add_gather_avx2(
+                x86::gf8::mul_add_gather_avx2_validated(
                     crate::kernel::x86_v3_token(),
                     dst,
                     &Resolved(coeffs),

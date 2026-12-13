@@ -751,7 +751,7 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             {
                 return match fan_paar_byte_backend() {
-                    Backend::V3 => x86::gf8::mul_add_gather_avx2(
+                    Backend::V3 => x86::gf8::mul_add_gather_avx2_validated(
                         x86_v3_token(),
                         dst,
                         &FanPaarResolved(coeffs),

@@ -10,6 +10,7 @@
 //! residue, and the row windows the offset-addressed-row residue, in
 //! [`archmage::rite`] helpers with per-block proofs.
 
+#[cfg(any(test, feature = "internals"))]
 use super::check_gather;
 use super::ssse3::{
     mul_add_ssse3, mul_assign_ssse3, mul_elementwise_assign_ssse3, mul_elementwise_ssse3,
@@ -202,10 +203,6 @@ pub fn mul_add_scatter_avx2(
     if row_len == 0 {
         return;
     }
-    if coeffs.count() == 1 {
-        mul_add_avx2(_token, &mut rows[..row_len], coeffs.table(0), src);
-        return;
-    }
     let vector_len = row_len & !31;
     let base = rows.as_mut_ptr();
     let mask = _mm256_set1_epi8(0x0f);
@@ -255,28 +252,26 @@ pub fn mul_add_scatter_avx2(
                 }
             }
         }
-        if !src_tail.is_empty() {
-            for slot in 0..count {
-                // SAFETY:
-                // MEMORY VALIDITY
-                // SINCE: `vector_len <= row_len` and the row spans
-                //        `coeffs.count() * row_len <= rows.len()` bytes overall, so
-                //        `row_len - vector_len` bytes remain in this row.
-                // THUS: the tail slice lies wholly within its originating row.
-                //
-                // ALIASING
-                // SINCE: the rows are `row_len` apart and disjoint, and only one
-                //        tail borrow is live at a time.
-                // THUS: the mutable borrow conflicts with no live row window.
-                let tail = unsafe {
-                    core::slice::from_raw_parts_mut(
-                        base.add((group + slot) * row_len + vector_len),
-                        row_len - vector_len,
-                    )
-                };
-                // AVX2 implies SSSE3; the remainders keep equal lengths.
-                mul_add_ssse3(_token.v2(), tail, coeffs.table(group + slot), src_tail);
-            }
+        for slot in 0..count {
+            // SAFETY:
+            // MEMORY VALIDITY
+            // SINCE: `vector_len <= row_len` and the row spans
+            //        `coeffs.count() * row_len <= rows.len()` bytes overall, so
+            //        `row_len - vector_len` bytes remain in this row.
+            // THUS: the tail slice lies wholly within its originating row.
+            //
+            // ALIASING
+            // SINCE: the rows are `row_len` apart and disjoint, and only one
+            //        tail borrow is live at a time.
+            // THUS: the mutable borrow conflicts with no live row window.
+            let tail = unsafe {
+                core::slice::from_raw_parts_mut(
+                    base.add((group + slot) * row_len + vector_len),
+                    row_len - vector_len,
+                )
+            };
+            // AVX2 implies SSSE3; the remainders keep equal lengths.
+            mul_add_ssse3(_token.v2(), tail, coeffs.table(group + slot), src_tail);
         }
     }
 }
@@ -616,8 +611,8 @@ fn gather_group_avx2<const N: usize>(
 ///
 /// # Panics
 /// As [`mul_add_gather_gfni`](super::mul_add_gather_gfni).
-#[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[cfg(any(test, feature = "internals"))]
+#[allow(private_bounds)]
 pub fn mul_add_gather_avx2(
     token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -625,6 +620,20 @@ pub fn mul_add_gather_avx2(
     srcs: &[&[u8]],
 ) {
     check_gather("mul_add_gather_avx2", dst, coeffs.count(), srcs);
+    mul_add_gather_avx2_validated(token, dst, coeffs, srcs);
+}
+
+/// The caller has validated that `coeffs.count() == srcs.len()` and every
+/// source matches `dst.len()`. Private so direct kernel consumers cannot skip
+/// validation.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::arcane(import_intrinsics)]
+pub(crate) fn mul_add_gather_avx2_validated(
+    token: archmage::X64V3Token,
+    dst: &mut [u8],
+    coeffs: &(impl Coeffs + ?Sized),
+    srcs: &[&[u8]],
+) {
     if dst.len() < 64 {
         for (slot, &src) in srcs.iter().enumerate() {
             mul_add_avx2(token, dst, coeffs.table(slot), src);
