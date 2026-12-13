@@ -1,15 +1,8 @@
-#![cfg(all(feature = "std", feature = "simd", target_arch = "x86_64"))]
-
-#[path = "common/zero_alloc.rs"]
-mod common;
-
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 use fgf::internals::kernel::FGF_TIERS;
-#[path = "../src/kernel/tests/tier_gate.rs"]
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[path = "../../src/kernel/tests/tier_gate.rs"]
 mod tier_gate;
 
-use common::{TEST_LOCK, count_allocations, noise};
+use crate::common::{TEST_LOCK, count_allocations, noise};
 use fgf::ops;
 
 type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;

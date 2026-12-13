@@ -71,7 +71,7 @@ cov_walk_tiers() {
 cover_runs() {
     export CARGO_PROFILE_TEST_OPT_LEVEL=0
     local run=(cargo llvm-cov nextest --no-report --no-tests=warn) tier
-    cargo llvm-cov clean --workspace
+    cargo llvm-cov clean --profraw-only
     printf 'coverage: excluded=%s threshold=%s%% role=%s\n' \
         "${COV_SCOPE_EXCLUDED}" "${COV_MIN}" "${COV_SCOPE_ROLE}"
     printf '── auto pass (SIMD_BACKEND unset)\n'

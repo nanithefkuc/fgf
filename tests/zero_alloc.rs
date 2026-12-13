@@ -11,6 +11,10 @@ use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, ops};
 mod common;
 use common::{TEST_LOCK, count_allocations, noise};
 
+#[cfg(all(feature = "simd", feature = "internals", target_arch = "x86_64"))]
+#[path = "zero_alloc/internals.rs"]
+mod internals;
+
 type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
 type Rs8 = FiniteField<2, 8, Polynomial<RS>>;
 type Normal8 = FiniteField<2, 8, Normal<0x11B, 0x20>>;

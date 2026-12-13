@@ -58,8 +58,8 @@ COV_EMULATED_TIERS="v4x v3_gfni_crypto"
 
 # Owned-unsafe GFNI Miri targets.
 MIRI_GFNI=(
-    "--test ops gf8_matrix_scattered_matches_contiguous -- --exact"
-    "--test ops gf16_mul_into_matrix_overwrites -- --exact"
+    "--test integration ops::gf8_matrix_scattered_matches_contiguous -- --exact"
+    "--test integration ops::gf16_mul_into_matrix_overwrites -- --exact"
     "--features internals --test internals proven_gf8_mul_kernels_match_scalar -- --exact"
     "--features internals --test internals proven_gf8_rs_kernels_gfni_match_scalar -- --exact"
     "--features internals --test internals proven_gf8_scatter_gather_match_scalar -- --exact"

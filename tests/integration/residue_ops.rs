@@ -205,10 +205,7 @@ const LENS: [usize; 8] = [0, 8, 16, 24, 40, 64, 72, 256];
 /// Row lengths in elements for the multi-row shapes.
 const ROW_ELEMS: [usize; 5] = [1, 2, 3, 8, 64];
 
-#[path = "../src/kernel/tests/fixtures.rs"]
-mod fixtures;
-
-use fixtures::noise_distinct_seed as noise;
+use crate::fixtures::noise_distinct_seed as noise;
 
 fn oracle_add_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
     for (d, s) in dst

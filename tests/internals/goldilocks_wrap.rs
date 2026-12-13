@@ -1,15 +1,11 @@
 //! Direct Goldilocks wrap differentials bounded by the host and request tiers.
 
-#![cfg(all(feature = "std", feature = "simd", target_arch = "x86_64"))]
-#![allow(clippy::cast_possible_truncation)]
-
-#[path = "common/goldilocks_wrap.rs"]
+#[path = "../common/goldilocks_wrap.rs"]
 mod common;
-#[path = "../src/kernel/tests/tier_gate.rs"]
-mod tier_gate;
 
+use crate::tier_gate;
 use common::{addmulmod, boundary_family, check_lanes, lanes_bytes, mulmod};
-use fgf::internals::kernel::{FGF_TIERS, x86};
+use fgf::internals::kernel::x86;
 
 enum CoefficientOperation {
     Into,
