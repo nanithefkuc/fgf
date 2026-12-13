@@ -78,7 +78,7 @@ cover_runs() {
     env -u SIMD_BACKEND FGF_REQUIRE_TIER="${COV_SCOPE_TIER}" "${run[@]}" --all-features
     while read -r tier; do
         printf '── SIMD_BACKEND=%s\n' "${tier}"
-        SIMD_BACKEND="${tier}" FGF_REQUIRE_TIER="${tier}" "${run[@]}" --all-features
+        SIMD_BACKEND="${tier}" FGF_REQUIRE_TIER="${tier}" "${run[@]}" --all-features -E "${COV_TIER_FILTER}"
     done < <(cov_walk_tiers "${COV_SCOPE_TIER}")
     printf '── no-default-features pass\n'
     env -u SIMD_BACKEND "${run[@]}" --no-default-features
@@ -141,6 +141,23 @@ for name, (found, hit) in lines.items():
 PY
 }
 
+cover_filter_lcov() {
+    local src="$1" dst="$2" ignore="$3"
+    python3 - "${src}" "${dst}" "${ignore}" <<'PY'
+import re, sys
+
+src, dst, ignore = sys.argv[1], sys.argv[2], sys.argv[3]
+pat = re.compile(ignore)
+keep = True
+with open(src, encoding="utf-8") as inp, open(dst, "w", encoding="utf-8") as out:
+    for line in inp:
+        if line.startswith("SF:"):
+            keep = not bool(pat.search(line[3:].strip()))
+        if keep:
+            out.write(line)
+PY
+}
+
 cmd="${1:-run}"
 shift || true
 
@@ -148,8 +165,7 @@ case "${cmd}" in
     run)
         cov_resolve ""
         cover_runs
-        cargo llvm-cov report --summary-only --ignore-filename-regex "${COV_SCOPE_IGNORE}"
-        cargo llvm-cov report --fail-under-lines "${COV_MIN}" --ignore-filename-regex "${COV_SCOPE_IGNORE}"
+        cargo llvm-cov report --summary-only --fail-under-lines "${COV_MIN}" --ignore-filename-regex "${COV_SCOPE_IGNORE}"
         ;;
     html)
         cov_resolve ""
@@ -181,7 +197,7 @@ case "${cmd}" in
         emulated=(${COV_EMULATED_TIERS})
         forced() {
             echo "── SIMD_BACKEND=$1"
-            SIMD_BACKEND="$1" FGF_REQUIRE_TIER="$1" "${run[@]}" --all-features
+            SIMD_BACKEND="$1" FGF_REQUIRE_TIER="$1" "${run[@]}" --all-features -E "${COV_TIER_FILTER}"
         }
         cargo llvm-cov clean --workspace
         if [[ "${shard}" == native ]]; then
@@ -240,9 +256,8 @@ case "${cmd}" in
         cargo llvm-cov report --lcov --output-path "${full_lcov}"
         cp "${full_lcov}" lcov-unfiltered.lcov
         cover_groups "${full_lcov}" cover-merge "${COV_IGNORE_FULL}"
-        cargo llvm-cov report --summary-only --ignore-filename-regex "${COV_IGNORE_FULL}"
-        cargo llvm-cov report --lcov --output-path coverage.lcov --ignore-filename-regex "${COV_IGNORE_FULL}"
-        cargo llvm-cov report --fail-under-lines "${COV_MIN}" --ignore-filename-regex "${COV_IGNORE_FULL}"
+        cover_filter_lcov "${full_lcov}" coverage.lcov "${COV_IGNORE_FULL}"
+        cargo llvm-cov report --summary-only --fail-under-lines "${COV_MIN}" --ignore-filename-regex "${COV_IGNORE_FULL}"
         ;;
     native)
         cov_resolve full-isa

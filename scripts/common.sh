@@ -55,6 +55,10 @@ COV_IGNORE_GFNI_NATIVE="${COV_REPORT_AVX512}|${COV_REPORT_DISPATCH}"
 COV_TIER_FULL="v4x"
 COV_TIER_GFNI_NATIVE="v3_gfni_crypto"
 COV_EMULATED_TIERS="v4x v3_gfni_crypto"
+# Forced-tier coverage passes only need tests that exercise SIMD dispatch or
+# direct kernels; pure-scalar algebra/field/relation tests already run in full
+# during the unforced and `--no-default-features` passes.
+COV_TIER_FILTER='binary(internals) | binary(zero_alloc) | binary(gather_validation) | binary(consumers) | test(/^kernel::/) | test(/^ops::/) | test(/^bits::/) | test(/^residue_ops::/) | test(/^goldilocks_wrap::/) | test(/^prime_fields::/) | test(/^prepared_markers::/) | test(/^extension::rows::/)'
 
 # Owned-unsafe GFNI Miri targets.
 MIRI_GFNI=(

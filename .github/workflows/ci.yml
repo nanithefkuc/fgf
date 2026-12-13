@@ -107,11 +107,13 @@ jobs:
   # SSSE3/SSE4.2 kernel files here.
   #
   # Hosted runner CPUs differ, and `SIMD_BACKEND` only downgrades, so the
-  # GFNI and AVX-512 tiers (`COV_EMULATED_TIERS`) run under Intel SDE with
-  # Sapphire Rapids CPUID, each in its own shard, which still executes those
-  # kernels under `FGF_REQUIRE_TIER`; the native shard runs every other pass.
-  # The SDE archive is pinned by SHA-256 and the toolchain by version;
-  # `cover-merge` refuses shards whose recorded build inputs differ.
+  # GFNI and AVX-512 shards (`COV_EMULATED_TIERS`) probe the host first: if the
+  # runner already executes the shard's tier natively it runs at native speed,
+  # and otherwise falls back to Intel SDE with Sapphire Rapids CPUID. Either
+  # path enforces the tier fail-closed via `FGF_REQUIRE_TIER`; the native shard
+  # runs every other pass. The SDE archive is pinned by SHA-256 and the
+  # toolchain by version; `cover-merge` refuses shards whose recorded build
+  # inputs differ.
   # `coverage` checks every shard succeeded, merges the profiles, prints the
   # informational GFNI, AVX-512, and dispatch group figures, and applies the
   # 95% gate once to the full-ISA scope. Local hosts below v4x that execute
@@ -150,15 +152,26 @@ jobs:
           for flag in avx2 gfni vaes avx512f avx512bw avx512vl; do
             grep -qw "$flag" /proc/cpuinfo && echo "$flag yes" || echo "$flag no"
           done
+      - name: probe native tier
+        id: probe
+        if: matrix.shard != 'native'
+        run: |
+          if SIMD_BACKEND=${{ matrix.shard }} cargo run --example backend_report --all-features -- ${{ matrix.shard }}; then
+            echo "need_sde=false" >> "$GITHUB_OUTPUT"
+            echo "tier ${{ matrix.shard }} executes natively on this runner; skipping Intel SDE"
+          else
+            echo "need_sde=true" >> "$GITHUB_OUTPUT"
+            echo "tier ${{ matrix.shard }} requires Intel SDE emulation on this runner"
+          fi
       - name: cache Intel SDE
         id: sde-cache
-        if: matrix.shard != 'native'
+        if: matrix.shard != 'native' && steps.probe.outputs.need_sde == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/sde
           key: intel-sde-${{ env.SDE_SHA256 }}
       - name: install Intel SDE
-        if: matrix.shard != 'native'
+        if: matrix.shard != 'native' && steps.probe.outputs.need_sde == 'true'
         run: |
           if [ ! -x "$RUNNER_TEMP/sde/$SDE_VERSION/sde64" ]; then
             mkdir -p "$RUNNER_TEMP/sde"
@@ -170,7 +183,7 @@ jobs:
           echo "SDE_PATH=$RUNNER_TEMP/sde/$SDE_VERSION" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$GITHUB_WORKSPACE/.github/scripts/sde-runner.sh" >> "$GITHUB_ENV"
       - name: emulated tier executes
-        if: matrix.shard != 'native'
+        if: matrix.shard != 'native' && steps.probe.outputs.need_sde == 'true'
         run: SIMD_BACKEND=${{ matrix.shard }} cargo run --example backend_report --all-features -- ${{ matrix.shard }}
       - run: just _cover-shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
