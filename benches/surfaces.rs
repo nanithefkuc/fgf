@@ -70,6 +70,8 @@ mod registry;
 mod scalar;
 #[path = "surfaces/spread.rs"]
 mod spread;
+#[path = "surfaces/streaming.rs"]
+mod streaming;
 
 use registry::{Case, CaseCtx};
 
@@ -165,6 +167,7 @@ fn build_registry() {
     bulk::register();
     butterfly::register();
     spread::register();
+    streaming::register();
     bits_cases::register();
     maps::register();
     details_math::register();

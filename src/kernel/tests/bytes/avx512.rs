@@ -54,3 +54,44 @@ fn kernels_avx512_match_scalar() {
         assert_eq!(entry(token, &[0xff; 1000]), 8000);
     });
 }
+
+#[test]
+fn xor_gather_avx512_matches_scalar() {
+    tier_gate::run_entry(
+        x86::bytes::xor_gather_avx512,
+        |token: X64V4xToken, entry| {
+            for live in [0usize, 1, 31, 32, 63, 64, 65, 127, 255, 256, 257, 513, 4097] {
+                let region = noise(live + 412, 0x2d1);
+                for offsets in [
+                    vec![],
+                    vec![0u32],
+                    vec![7, 131, 260, 411],
+                    vec![7, 7],
+                    vec![7, 7, 7],
+                ] {
+                    let mut got = noise(live, 0x2d2);
+                    let mut want = got.clone();
+                    for &start in &offsets {
+                        scalar::xor(&mut want, &region[start as usize..start as usize + live]);
+                    }
+                    entry(token.v4(), &region, &mut got, &offsets);
+                    assert_eq!(got, want, "live {live}, offsets {offsets:?}");
+                }
+                let mut got = noise(live, 0x2d2);
+                let before = got.clone();
+                assert!(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        entry(
+                            token.v4(),
+                            &region,
+                            &mut got,
+                            &[0, u32::try_from(region.len() + 1).unwrap()],
+                        );
+                    }))
+                    .is_err()
+                );
+                assert_eq!(got, before);
+            }
+        },
+    );
+}

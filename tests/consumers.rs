@@ -308,6 +308,21 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
     }
     check!(row.clone(); |d| ops::add_gather_offsets::<F>(d, &[0, row.len() as u32], &region); gather_offsets; "add_gather_offsets");
 
+    // Unit-coefficient gathers: slice-addressed add and sub over the same
+    // sources, and the offset-addressed subtraction form over the region.
+    let unit_srcs: [&[u8]; 2] = [&row, &other];
+    let mut unit_add = row.clone();
+    for source in unit_srcs {
+        unit_add = binary_oracle::<F>(&unit_add, source, add);
+    }
+    let mut unit_sub = row.clone();
+    for source in unit_srcs {
+        unit_sub = binary_oracle::<F>(&unit_sub, source, sub);
+    }
+    check!(row.clone(); |d| ops::add_gather::<F>(d, &unit_srcs); unit_add; "add_gather");
+    check!(row.clone(); |d| ops::sub_gather::<F>(d, &unit_srcs); unit_sub; "sub_gather");
+    check!(row.clone(); |d| ops::sub_gather_offsets::<F>(d, &[0, row.len() as u32], &region); unit_sub; "sub_gather_offsets");
+
     // Scatter: one source into several contiguous rows. The add form layers
     // the scaled rows over the seeded base; the overwrite form is those rows.
     let row_len = 2 * width;
@@ -448,6 +463,7 @@ fn exercise_byte_operations<F: FieldBuffer>(a: Elem<F>, b: Elem<F>) {
         ops::mul_into::<F>(&mut [], a, &[]); ops::mul_elementwise_into::<F>(&mut [], &[], &[]); ops::mul_elementwise_assign::<F>(&mut [], &[]);
         ops::mul_add_scatter::<F>(&mut [], 0, &[], &[]); ops::mul_into_scatter::<F>(&mut [], 0, &[], &[]);
         ops::mul_add_gather::<F>(&mut [], &[], &[]); ops::mul_into_gather::<F>(&mut [], &[], &[]);
+        ops::add_gather::<F>(&mut [], &[]); ops::sub_gather::<F>(&mut [], &[]); ops::sub_gather_offsets::<F>(&mut [], &[], &[]);
         ops::mul_add_matrix::<F>(&mut [], width, 0, &[]); ops::mul_into_matrix::<F>(&mut [], width, 0, &[]);
         ops::mul_add_matrix_at::<F>(&mut [], width, &[], &[]); ops::mul_into_matrix_at::<F>(&mut [], width, &[], &[]);
         ops::inv_into::<F>(&mut [], &[]); ops::inv_assign::<F>(&mut []); ops::div_elementwise_into::<F>(&mut [], &[], &[]);

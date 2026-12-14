@@ -61,20 +61,11 @@ fn xor_impl(dst: &mut [u8], src: &[u8]) {
     scalar::xor(dst_tail, src_tail);
 }
 
-/// `dst ^= sum(srcs[i])` holding the destination in registers across the
-/// whole source list.
-///
-/// The gather shape of back-substitution: many sources fold into one short
-/// row, so the destination is read and written once per 32-byte lane, not
-/// once per source. Destinations wider than eight vectors (256 bytes) or
-/// with a sub-vector tail fall back to a per-source [`xor_avx2`], which
-/// owns the tail handling; the consumer this kernel exists for writes
-/// 64-byte rows.
+/// Accumulates offset-addressed sources, validating every source before write.
 ///
 /// # Panics
-/// Panics if any offset plus `dst.len()` exceeds the region length. Every
-/// offset is checked, with overflow-safe arithmetic, before any destination
-/// byte is written — the wide and tail fallback included.
+/// Panics if any offset plus `dst.len()` overflows or exceeds `region.len()`.
+/// Every source is validated before any destination byte is written.
 #[archmage::arcane(import_intrinsics)]
 pub fn xor_gather_avx2(
     token: archmage::X64V3Token,
@@ -82,39 +73,70 @@ pub fn xor_gather_avx2(
     dst: &mut [u8],
     offsets: &[u32],
 ) {
-    // Every source is validated before the shape branch: a rejected later
-    // offset must leave the destination untouched in the per-source fallback
-    // too, and the wrap must be caught where overflow checks are off.
-    let live = dst.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("xor_gather_avx2: offset + length overflows");
+    for &start in offsets {
         assert!(
-            end <= region.len(),
-            "xor_gather_avx2: offset {index} ({start}) + {live} exceeds region of {} bytes",
-            region.len(),
+            (start as usize)
+                .checked_add(dst.len())
+                .is_some_and(|end| end <= region.len()),
+            "xor_gather_avx2: offset + length exceeds region",
         );
     }
-    let whole = dst.len() & !31;
-    let tail = dst.len() - whole;
-    if whole == 0 || whole > 8 * 32 || tail != 0 {
-        for &start in offsets {
-            let start = start as usize;
-            xor_avx2(token, dst, &region[start..start + live]);
-        }
+    xor_gather_avx2_validated(token, region, dst, offsets);
+}
+
+/// The caller has validated every source window against the full destination.
+/// Private so direct kernel consumers cannot skip validation.
+#[archmage::arcane(import_intrinsics)]
+pub(crate) fn xor_gather_avx2_validated(
+    _token: archmage::X64V3Token,
+    region: &[u8],
+    dst: &mut [u8],
+    offsets: &[u32],
+) {
+    if offsets.is_empty() {
         return;
     }
-    let (dst_lanes, _) = dst.as_chunks_mut::<32>();
-    for (lane, dst_lane) in dst_lanes.iter_mut().enumerate() {
-        let mut acc = _mm256_loadu_si256(&*dst_lane);
-        for &start in offsets {
-            let base = start as usize + lane * 32;
-            let src_lane = region[base..base + 32].first_chunk().unwrap();
-            acc = _mm256_xor_si256(acc, _mm256_loadu_si256(src_lane));
+    for (tile_index, tile) in dst.chunks_mut(256).enumerate() {
+        let base = tile_index * 256;
+        let (lanes, tail) = tile.as_chunks_mut::<32>();
+        let mut accum = [_mm256_setzero_si256(); 8];
+        for (acc, lane) in accum.iter_mut().zip(lanes.iter()) {
+            *acc = _mm256_loadu_si256(lane);
         }
-        _mm256_storeu_si256(dst_lane, acc);
+        for &start in offsets {
+            let start = start as usize + base;
+            let (sources, _) = region[start..start + lanes.len() * 32].as_chunks::<32>();
+            for (acc, source) in accum.iter_mut().zip(sources) {
+                *acc = _mm256_xor_si256(*acc, _mm256_loadu_si256(source));
+            }
+        }
+        for (lane, acc) in lanes.iter_mut().zip(accum) {
+            _mm256_storeu_si256(lane, acc);
+        }
+        let tail_start = base + lanes.len() * 32;
+        xor_gather_tail(region, tail, offsets, tail_start);
+    }
+}
+
+/// Fold short remainders a machine word at a time without per-source calls.
+#[inline]
+fn xor_gather_tail(region: &[u8], dst: &mut [u8], offsets: &[u32], base: usize) {
+    let (words, tail) = dst.as_chunks_mut::<8>();
+    for (index, word) in words.iter_mut().enumerate() {
+        let mut accum = u64::from_le_bytes(*word);
+        for &start in offsets {
+            let start = start as usize + base + index * 8;
+            accum ^= u64::from_le_bytes(*region[start..].first_chunk::<8>().unwrap());
+        }
+        *word = accum.to_le_bytes();
+    }
+    let base = base + words.len() * 8;
+    for (index, byte) in tail.iter_mut().enumerate() {
+        let mut accum = *byte;
+        for &start in offsets {
+            accum ^= region[start as usize + base + index];
+        }
+        *byte = accum;
     }
 }
 

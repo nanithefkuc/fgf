@@ -38,12 +38,14 @@ mod gfni;
 mod rows;
 mod ssse3;
 
-pub(crate) use avx2::multiply_vectors_avx2;
+pub(crate) use avx2::{mul_add_gather_avx2_validated, multiply_vectors_avx2};
 pub(crate) use ssse3::multiply_vectors_ssse3;
 
+#[cfg(any(test, feature = "internals"))]
+pub use avx2::mul_add_gather_avx2;
 pub use avx2::{
-    mul_add_avx2, mul_add_gather_avx2, mul_add_matrix_avx2_with, mul_add_scatter_avx2,
-    mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
+    mul_add_avx2, mul_add_matrix_avx2_with, mul_add_scatter_avx2, mul_assign_avx2,
+    mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{

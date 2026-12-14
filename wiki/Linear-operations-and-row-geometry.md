@@ -13,10 +13,12 @@ the same flow with their [lane encoding](Coordinates-and-packed-bytes).
 | `dst = a - b` | Two sources, one output | `sub_into` |
 | `dst -= src` | One source, one output | `sub_assign` |
 | `dst += c * src` | One source, one output | `mul_add` |
+| `dst -= c * src` | One source, one output | `mul_sub` |
 | `dst = c * src` | One source, one output | `mul_into` |
 | `dst *= c` | Destination is also the source | `mul_assign` |
 | `out[o] += c[o] * src` | One source, many outputs | `mul_add_scatter` |
 | `dst = sum(c[s] * src[s])` | Many sources, one output | `mul_into_gather` |
+| `dst -= sum(c[s] * src[s])` | Many sources, one output | `mul_sub_gather` / `mul_sub_gather_offsets` |
 | `out[o] = sum(c[s,o] * src[s])` | Many sources, many outputs | `mul_into_matrix` |
 | `(lo, hi) = (lo + w*hi, lo - w*hi)` | Paired row groups, in place | `butterfly_dit_stage` / `butterfly_dit_stage_with` |
 | `(a, b) = (a + c*b, b + (a + c*b))` | Characteristic-two pair, in place | `butterfly_additive_forward_assign` / `butterfly_additive_inverse_assign` |
@@ -76,13 +78,19 @@ assert_eq!(outputs, [13, 18, 13, 16, 9, 30]);
 ```
 
 For a source replacement, scatter `new_source - old_source` into existing
-outputs. Subtraction is XOR only in binary fields. The
+outputs. Subtraction is XOR only in binary fields; in odd characteristic use
+`mul_sub` directly — emulating it with `mul_add` over negated coefficients
+means preparing that negation on every call. When destination rows live in
+independent allocations, `mul_add_scatter_rows` and its prepared twin
+`mul_add_scatter_rows_with` take them as borrowed mutable slices: the borrow
+checker guarantees disjointness, no staging buffer is needed, and every row
+still validates before any write. The
 [streaming example](https://github.com/nanithefkuc/fgf/blob/v4.0.0/examples/streaming_encode.rs)
 uses this update with wider lanes.
 
 ## Offset destinations preserve unrelated frame bytes
 
-`_at` addresses destination rows by byte offsets within one mutable region. Named rows must be in bounds, start on field-element boundaries relative to that region, and be pairwise disjoint. Unnamed bytes remain outside the operation.
+`_at` addresses destination rows by byte offsets within one mutable region; the offsets are `usize` values, while the source-side `_offsets` lists are `u32` region offsets. Named rows must be in bounds, start on field-element boundaries relative to that region, and be pairwise disjoint. Overlap rejection is API policy rather than a memory-safety rule: the whole geometry is validated before any destination byte changes. Unnamed bytes remain outside the operation.
 
 ```rust
 use fgf::{FiniteField, Elem, ops};
@@ -101,13 +109,20 @@ assert_eq!(frame, [0xee, 1, 2, 0xee, 0xee, 2, 4, 0xee]);
 
 This is accumulation, so the example initializes only the output slots to zero. Offset lists do not relax borrowing: sources still borrow memory disjoint from the destination. `split_at_mut` can separate source and destination regions of one allocation before constructing their views.
 
-`add_gather_offsets`, `mul_add_gather_offsets`, and `mul_into_gather_offsets` address sources in a shared region instead. `_offsets` names source addressing; `_at` names destination addressing. They are not interchangeable suffixes.
+`add_gather_offsets`, `sub_gather_offsets`, `mul_add_gather_offsets`,
+`mul_into_gather_offsets`, `mul_sub_gather_offsets`, and their prepared
+`_with` counterparts address sources in a shared region instead; the
+unsuffixed `add_gather` and `sub_gather` take slice-addressed sources with
+implicit unit coefficients. `_offsets` names source addressing; `_at` names
+destination addressing. They are not interchangeable suffixes.
 
 ## Geometry and errors
 
 `row_len` counts bytes, not elements. Rows must contain whole lanes; term
 coefficient counts and prepared `(sources, outputs)` dimensions must match
-the declared geometry. Invalid spans, counts, or overlapping outputs panic.
+the declared geometry. Invalid spans, counts, or overlapping outputs panic;
+validation covers the full geometry before any write, so a rejected call
+leaves the destination untouched.
 
 Empty overwrite sums produce zero; empty accumulation sums contribute nothing.
 Zero-work calls still validate structure. A multi-call workflow is not

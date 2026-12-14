@@ -125,7 +125,7 @@ macro_rules! wide_tower_dispatch {
                 dst: &mut [u8],
                 offsets: &[u32],
             ) {
-                crate::kernel::xor_gather(region, dst, offsets);
+                crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
             }
 
             #[inline]
@@ -845,7 +845,7 @@ pub mod gf16 {
             dst: &mut [u8],
             offsets: &[u32],
         ) {
-            crate::kernel::xor_gather(region, dst, offsets);
+            crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
         }
 
         #[inline]
