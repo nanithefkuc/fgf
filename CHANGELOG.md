@@ -21,6 +21,17 @@ All notable changes to this project are documented here. The format follows
   byte is written.
   [#223](https://github.com/nanithefkuc/fgf/issues/223).
 
+- Mutable-row weighted and XOR scatter, XOR offset scatter, `mul_sub` and
+  prepared `mul_sub`, prepared weighted offset gather, reusable
+  `CoeffVec`/`CoeffMatrix` refill, and weighted subtracting slice and offset
+  gathers: `ops::mul_add_scatter_rows`, `ops::mul_add_scatter_rows_with`,
+  `ops::bits::xor_scatter_rows`, `ops::bits::xor_scatter_at`,
+  `ops::mul_add_gather_offsets_with`, `ops::mul_sub`, `ops::mul_sub_with`,
+  `ops::mul_sub_gather`, `ops::mul_sub_gather_with`,
+  `ops::mul_sub_gather_offsets`, `ops::mul_sub_gather_offsets_with`,
+  `CoeffVec::refill`, and `CoeffMatrix::refill`.
+  [#224](https://github.com/nanithefkuc/fgf/issues/224).
+
 ### Changed
 
 - Add blocked XOR gather kernels, including AVX-512, and share source-offset

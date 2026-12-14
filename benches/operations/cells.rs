@@ -402,6 +402,23 @@ fn push_bits(
     );
 }
 
+fn add_prepared_sub_gathers<F: FieldBuffer>(
+    cells: &mut Vec<Cell>,
+    field: &'static str,
+    family: &'static str,
+) {
+    for operation in ["mul_sub_gather", "mul_sub_gather_offsets"] {
+        for (target, sources) in [(32usize, 8), (264, 17), (4096, 8)] {
+            let row_len = target.div_ceil(F::BYTES) * F::BYTES;
+            for offset in [0, OFFSET] {
+                push_gather::<F>(
+                    cells, field, family, operation, "prepared", row_len, sources, offset,
+                );
+            }
+        }
+    }
+}
+
 fn add_field<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str, family: &'static str) {
     for (operation, prep, row_len, offset) in [
         ("mul_add", "unprepared", SMALL, 0),
@@ -457,6 +474,8 @@ fn add_field<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str, family:
             cells, field, family, operation, prep, row_len, sources, offset,
         );
     }
+
+    add_prepared_sub_gathers::<F>(cells, field, family);
 
     for (operation, prep, row_len, rows, sources, offset) in [
         ("mul_add_matrix", "unprepared", MID, 8, 8, 0),
@@ -1277,6 +1296,8 @@ pub fn registry() -> Vec<Cell> {
     add_field::<fields::Gf16Rijndael>(&mut cells, fields::GF16_RIJNDAEL, fields::FAMILY_GF);
     add_field::<fields::Gf16FanPaar>(&mut cells, fields::FANPAAR16, fields::FAMILY_GF);
     add_fanpaar_wide(&mut cells);
+    add_prepared_sub_gathers::<fields::FanPaar32>(&mut cells, fields::FANPAAR32, fields::FAMILY_GF);
+    add_prepared_sub_gathers::<fields::FanPaar64>(&mut cells, fields::FANPAAR64, fields::FAMILY_GF);
     add_field::<fields::Gf32Rijndael>(&mut cells, fields::GF32_RIJNDAEL, fields::FAMILY_GF);
     add_field::<fields::Gf64Rijndael>(&mut cells, fields::GF64_RIJNDAEL, fields::FAMILY_GF);
     add_field::<fields::ResidueU8>(&mut cells, fields::RESIDUE_101, fields::FAMILY_PRIME);
@@ -1718,6 +1739,40 @@ fn run_gather<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
                 fixture.dst.duplicate(),
                 |expected| oracle::gather_into::<F>(expected, coeffs, &srcs),
                 |dst| ops::mul_into_gather_with::<F>(dst, view, &srcs),
+            )
+        }
+        ("mul_sub_gather", "prepared") => {
+            let coeffvec = ops::CoeffVec::<F>::new(coeffs);
+            let view = coeffvec.as_ref();
+            let negated: Vec<Elem<F>> = coeffs.iter().map(|coeff| coeff.neg()).collect();
+            run_case(
+                cell,
+                ctx,
+                fixture.dst.duplicate(),
+                |expected| oracle::gather_add::<F>(expected, &negated, &srcs),
+                |dst| ops::mul_sub_gather_with::<F>(dst, view, &srcs),
+            )
+        }
+        ("mul_sub_gather_offsets", "prepared") => {
+            let coeffvec = ops::CoeffVec::<F>::new(coeffs);
+            let view = coeffvec.as_ref();
+            let negated: Vec<Elem<F>> = coeffs.iter().map(|coeff| coeff.neg()).collect();
+            // The fixture's canonical region windows, checked-converted to
+            // offsets outside the timed body.
+            let offsets: Vec<u32> = (0..cell.sources)
+                .map(|index| {
+                    let start = index
+                        .checked_mul(cell.row_len)
+                        .expect("gather offset exceeds usize");
+                    u32::try_from(start).expect("gather offset exceeds u32")
+                })
+                .collect();
+            run_case(
+                cell,
+                ctx,
+                fixture.dst.duplicate(),
+                |expected| oracle::gather_add::<F>(expected, &negated, &srcs),
+                |dst| ops::mul_sub_gather_offsets_with::<F>(dst, view, &offsets, region),
             )
         }
         other => panic!("unregistered gather operation {other:?}"),
