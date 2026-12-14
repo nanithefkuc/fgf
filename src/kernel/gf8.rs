@@ -398,7 +398,16 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
             let coeff = <Elem<FiniteField<2, 8, R>>>::from_raw(coeff.table.coeff);
             return scalar::mul_add::<FiniteField<2, 8, R>>(dst, coeff, src);
         }
-        match row_strategy::<R>() {
+        let strategy = row_strategy::<R>();
+        #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+        let strategy = if strategy == Gf8Strategy::Avx512
+            && dst.len() < crate::kernel::routing::GF8_MUL_ADD_AVX512_MIN
+        {
+            Gf8Strategy::Gfni
+        } else {
+            strategy
+        };
+        match strategy {
             #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
             Gf8Strategy::Avx512 => {
                 x86::gf8::mul_add_avx512(crate::kernel::x86_v4x_token(), dst, *coeff, src);

@@ -1,5 +1,9 @@
 # Benchmarks
 
+[GF(2^8) short-row AXPY paired measurements](benchmarks/gf8-short-rows.md)
+include the same-session comparison, cutoff tradeoffs, reproduction commands,
+and raw public-API samples for [#220](https://github.com/nanithefkuc/fgf/issues/220).
+
 ## Hosts
 
 | Host | Available | CPU | OS | Pinned core | Sessions |
