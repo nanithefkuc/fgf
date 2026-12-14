@@ -2309,7 +2309,7 @@ fn mersenne_kernels_avx512_screen_reaches_every_lane() {
                         let mut got = vec![0u8; LEN];
                         let mut want = vec![0u8; LEN];
                         entry(token.v4(), &mut got, coeff, &y);
-                        prime::mul_add::<Mersenne31>(&mut want, m31, &y);
+                        prime::mul_into::<Mersenne31>(&mut want, m31, &y);
                         check(&label("m31 mul_into"), &got, &want);
                     },
                 );
@@ -2408,7 +2408,7 @@ fn mersenne_kernels_avx512_screen_reaches_every_lane() {
                             let mut got = vec![0u8; LEN];
                             let mut want = vec![0u8; LEN];
                             entry(token.v4(), &mut got, raw, &y);
-                            prime::mul_add::<Mersenne31>(&mut want, rc, &y);
+                            prime::mul_into::<Mersenne31>(&mut want, rc, &y);
                             run_coeff("m31 mul_into", &got, &want);
                         },
                     );

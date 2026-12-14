@@ -558,9 +558,7 @@ pub const fn jacobi_i64(numer: i64, denom: &[u64]) -> i8 {
             }
         }
         rem_val >>= tz;
-        let tmp = rem_val;
-        rem_val = modulus_u64;
-        modulus_u64 = tmp;
+        core::mem::swap(&mut rem_val, &mut modulus_u64);
         if (rem_val & 3) == 3 && (modulus_u64 & 3) == 3 {
             sign_acc = -sign_acc;
         }

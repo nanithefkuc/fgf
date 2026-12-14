@@ -934,23 +934,74 @@ fn error_variants_panics_and_zero_allocation_guarantees() {
 
 #[cfg(not(miri))]
 mod rustc_ui_checks {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
 
     struct RustcEnv {
         rustc: String,
-        deps_dir: PathBuf,
+        profile_dir: PathBuf,
+        dep_dirs: Vec<PathBuf>,
         rlib: PathBuf,
+    }
+
+    fn derive_profile_dir(exe_dir: &Path) -> PathBuf {
+        if exe_dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+            return exe_dir.parent().unwrap_or(exe_dir).to_path_buf();
+        }
+        if exe_dir.file_name().and_then(|n| n.to_str()) == Some("out") {
+            let build_dir = exe_dir
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent);
+            if matches!(
+                build_dir
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str()),
+                Some("build")
+            ) {
+                return build_dir
+                    .and_then(Path::parent)
+                    .unwrap_or(exe_dir)
+                    .to_path_buf();
+            }
+        }
+        exe_dir.to_path_buf()
+    }
+
+    fn build_rustc_cmd(
+        rustc: &str,
+        rlib: &Path,
+        dep_dirs: &[PathBuf],
+        out_path: &Path,
+        src_path: &Path,
+    ) -> Command {
+        let mut cmd = Command::new(rustc);
+        cmd.args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            "--extern",
+            &format!("fgf={}", rlib.display()),
+        ]);
+        for dir in dep_dirs {
+            cmd.arg("-L").arg(format!("dependency={}", dir.display()));
+        }
+        cmd.arg("-o").arg(out_path).arg(src_path);
+        cmd
     }
 
     fn rustc_env() -> &'static RustcEnv {
         static ENV: OnceLock<RustcEnv> = OnceLock::new();
         ENV.get_or_init(|| {
             let exe = std::env::current_exe().expect("current_exe");
-            let deps_dir = exe.parent().expect("deps dir").to_path_buf();
+            let exe_dir = exe.parent().expect("exe parent dir");
+            let profile_dir = derive_profile_dir(exe_dir);
 
-            let rustc = if let Ok(tc) = std::env::var("RUSTUP_TOOLCHAIN") {
+            let rustc = if let Some(r) = std::env::var("RUSTC").ok().filter(|s| !s.is_empty()) {
+                r
+            } else if let Ok(tc) = std::env::var("RUSTUP_TOOLCHAIN") {
                 let out = Command::new("rustup")
                     .args(["which", "--toolchain", &tc, "rustc"])
                     .output()
@@ -964,56 +1015,106 @@ mod rustc_ui_checks {
                 String::from("rustc")
             };
 
-            let mut candidates: Vec<PathBuf> = std::fs::read_dir(&deps_dir)
-                .expect("read deps dir")
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("libfgf-") && n.ends_with(".rlib"))
-                })
-                .collect();
+            let mut dep_dirs = Vec::new();
+            let mut candidates = Vec::new();
+
+            let deps_dir = profile_dir.join("deps");
+            if let Ok(deps_entries) = std::fs::read_dir(&deps_dir) {
+                dep_dirs.push(deps_dir);
+                for entry in deps_entries.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|e| e.to_str()) == Some("rlib")
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("libfgf-"))
+                    {
+                        candidates.push(p);
+                    }
+                }
+            }
+
+            if let Ok(pkg_entries) = std::fs::read_dir(profile_dir.join("build")) {
+                for pkg in pkg_entries.flatten() {
+                    let is_fgf_pkg = pkg.file_name().to_str() == Some("fgf");
+                    let Ok(hash_entries) = std::fs::read_dir(pkg.path()) else {
+                        continue;
+                    };
+                    for hash in hash_entries.flatten() {
+                        let out = hash.path().join("out");
+                        let Ok(out_entries) = std::fs::read_dir(&out) else {
+                            continue;
+                        };
+                        let mut has_artifact = false;
+                        for entry in out_entries.flatten() {
+                            let p = entry.path();
+                            let ext = p.extension().and_then(|e| e.to_str());
+                            if matches!(ext, Some("rlib" | "rmeta" | "so" | "dylib" | "dll")) {
+                                has_artifact = true;
+                            }
+                            if is_fgf_pkg
+                                && ext == Some("rlib")
+                                && p.file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| n.starts_with("libfgf-"))
+                            {
+                                candidates.push(p);
+                            }
+                        }
+                        if has_artifact {
+                            dep_dirs.push(out);
+                        }
+                    }
+                }
+            }
+
             candidates.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
             candidates.reverse();
 
-            let scratch = deps_dir
-                .parent()
-                .unwrap()
-                .join(format!("v5_maps_ui_{}", std::process::id()));
+            let unhashed = profile_dir.join("libfgf.rlib");
+            if unhashed.is_file() {
+                candidates.push(unhashed);
+            }
+
+            let scratch = profile_dir.join(format!("v5_maps_ui_{}", std::process::id()));
             std::fs::create_dir_all(&scratch).expect("create scratch");
             let probe_src = scratch.join("_probe.rs");
             let probe_out = scratch.join("lib_probe.rlib");
             std::fs::write(&probe_src, "use fgf::Field;\n").expect("write probe");
 
+            let candidate_count = candidates.len();
+            let mut last_err = String::new();
             let matched = candidates
                 .into_iter()
                 .find(|rlib| {
-                    Command::new(&rustc)
-                        .args([
-                            "--edition",
-                            "2024",
-                            "--crate-type",
-                            "lib",
-                            "--extern",
-                            &format!("fgf={}", rlib.display()),
-                            "-L",
-                            &format!("dependency={}", deps_dir.display()),
-                            "-o",
-                        ])
-                        .arg(&probe_out)
-                        .arg(&probe_src)
-                        .output()
-                        .is_ok_and(|o| o.status.success())
+                    match build_rustc_cmd(&rustc, rlib, &dep_dirs, &probe_out, &probe_src).output()
+                    {
+                        Ok(o) if o.status.success() => true,
+                        Ok(o) => {
+                            last_err = String::from_utf8_lossy(&o.stderr).into_owned();
+                            false
+                        }
+                        Err(err) => {
+                            last_err = err.to_string();
+                            false
+                        }
+                    }
                 })
-                .expect("matching compiled libfgf-*.rlib for active rustc toolchain");
+                .unwrap_or_else(|| {
+                    panic!(
+                        "matching compiled libfgf-*.rlib for active rustc toolchain `{rustc}` \
+                         (profile_dir={}, candidates={candidate_count}, dep_dirs={}):\n{last_err}",
+                        profile_dir.display(),
+                        dep_dirs.len()
+                    )
+                });
 
             let _ = std::fs::remove_file(&probe_src);
             let _ = std::fs::remove_file(&probe_out);
 
             RustcEnv {
                 rustc,
-                deps_dir,
+                profile_dir,
+                dep_dirs,
                 rlib: matched,
             }
         })
@@ -1022,29 +1123,14 @@ mod rustc_ui_checks {
     fn compile_snippet(name: &str, code: &str, expect_ok: bool, expect_substr: &str) {
         let env = rustc_env();
         let scratch = env
-            .deps_dir
-            .parent()
-            .unwrap()
+            .profile_dir
             .join(format!("v5_maps_ui_{}", std::process::id()));
         std::fs::create_dir_all(&scratch).expect("create scratch");
         let src_path = scratch.join(format!("{name}.rs"));
         let out_path = scratch.join(format!("lib{name}.rlib"));
         std::fs::write(&src_path, code).expect("write snippet");
 
-        let out = Command::new(&env.rustc)
-            .args([
-                "--edition",
-                "2024",
-                "--crate-type",
-                "lib",
-                "--extern",
-                &format!("fgf={}", env.rlib.display()),
-                "-L",
-                &format!("dependency={}", env.deps_dir.display()),
-                "-o",
-            ])
-            .arg(&out_path)
-            .arg(&src_path)
+        let out = build_rustc_cmd(&env.rustc, &env.rlib, &env.dep_dirs, &out_path, &src_path)
             .output()
             .expect("spawn rustc");
 

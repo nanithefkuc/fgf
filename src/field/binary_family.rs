@@ -134,12 +134,8 @@ pub(crate) const fn gf2_poly_inv_mod(a: u64, poly: u128) -> u64 {
         let u_deg = u.ilog2();
         let v_deg = v.ilog2();
         if u_deg < v_deg {
-            let tmp_u = u;
-            u = v;
-            v = tmp_u;
-            let tmp_g = g1;
-            g1 = g2;
-            g2 = tmp_g;
+            core::mem::swap(&mut u, &mut v);
+            core::mem::swap(&mut g1, &mut g2);
         }
         let diff = u.ilog2() - v.ilog2();
         u ^= v << diff;

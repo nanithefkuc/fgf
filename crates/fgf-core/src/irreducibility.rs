@@ -226,12 +226,8 @@ const fn invert_gf2_matrix(cols: [u8; 8], degree: u32) -> Option<[u8; 8]> {
             return None;
         }
         if piv != row {
-            let ta = a[row];
-            a[row] = a[piv];
-            a[piv] = ta;
-            let tm = inv_cols[row];
-            inv_cols[row] = inv_cols[piv];
-            inv_cols[piv] = tm;
+            a.swap(row, piv);
+            inv_cols.swap(row, piv);
         }
         let mut j = 0usize;
         while j < n {
@@ -1015,9 +1011,7 @@ const fn poly_gcd_is_one(
         if cur == 0 {
             return true;
         }
-        let tmp = r0;
-        r0 = r1;
-        r1 = tmp;
+        (r0, r1) = (r1, r0);
         deg0 = deg1;
         deg1 = cur;
     }

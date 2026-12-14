@@ -1529,15 +1529,9 @@ pub const fn gf2_poly_inv_mod(a: u64, poly: u128) -> u64 {
         let mut du = u.ilog2();
         let mut dv = v.ilog2();
         if du < dv {
-            let tu = u;
-            u = v;
-            v = tu;
-            let tg = g1;
-            g1 = g2;
-            g2 = tg;
-            let td = du;
-            du = dv;
-            dv = td;
+            core::mem::swap(&mut u, &mut v);
+            core::mem::swap(&mut g1, &mut g2);
+            core::mem::swap(&mut du, &mut dv);
         }
         let shift = du - dv;
         u ^= v << shift;
