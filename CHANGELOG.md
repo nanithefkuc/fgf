@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-14
+
 ### Added
 
 - Unit-coefficient gathers with no coefficient staging and no allocation:
