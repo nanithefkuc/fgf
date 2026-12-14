@@ -26,35 +26,39 @@ fn xor_avx2_peels_half_lane() {
     });
 }
 
-/// The gathered byte XOR against offset-addressed sources: the fused
-/// lane loop, the per-source tail fallback, and the wide fallback,
-/// over empty, single-source, unaligned, and region-end source lists.
+/// Offset gathers cover partial lanes, multiple tiles, duplicates and empty folds.
 #[test]
 fn xor_gather_avx2_matches_scalar() {
     tier_gate::run_entry(x86::xor_gather_avx2, |token, entry| {
-        // 32 and 256 bytes take the fused loop, 100 the sub-vector tail
-        // fallback, and 288 the wide fallback.
-        for live in [32usize, 100, 256, 288] {
-            // The last source of `[0, 32, 412]` ends exactly at the region end.
+        for live in [
+            0usize, 1, 31, 32, 33, 63, 64, 65, 100, 255, 256, 257, 288, 513, 4097,
+        ] {
             let region = noise(live + 412, 0x2d1);
             for offsets in [
-                vec![0u32],
-                vec![0u32, 32, 412],
-                vec![7u32, 131, 260, 411],
                 vec![],
+                vec![0u32],
+                vec![7, 131, 260, 411],
+                vec![7, 7],
+                vec![7, 7, 7],
             ] {
                 let mut got = noise(live, 0x2d2);
                 let mut want = got.clone();
-                entry(token, &region, &mut got, &offsets);
                 for &start in &offsets {
-                    let start = start as usize;
-                    scalar::xor(&mut want, &region[start..start + live]);
+                    scalar::xor(&mut want, &region[start as usize..start as usize + live]);
                 }
-                assert_eq!(
-                    got, want,
-                    "xor_gather_avx2: live {live}, offsets {offsets:?}"
-                );
+                entry(token, &region, &mut got, &offsets);
+                assert_eq!(got, want, "live {live}, offsets {offsets:?}");
             }
+            let mut got = noise(live, 0x2d2);
+            let before = got.clone();
+            let invalid = [0, u32::try_from(region.len() + 1).unwrap()];
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    entry(token, &region, &mut got, &invalid);
+                }))
+                .is_err()
+            );
+            assert_eq!(got, before);
         }
     });
 }

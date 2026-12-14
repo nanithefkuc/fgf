@@ -12,7 +12,14 @@ mod avx2;
 mod avx512;
 mod sse2;
 
-pub use avx2::{xor_avx2, xor_broadcast_avx2, xor_gather_avx2};
+#[cfg(any(test, feature = "internals"))]
+pub use avx2::xor_gather_avx2;
+pub(crate) use avx2::xor_gather_avx2_validated;
+pub use avx2::{xor_avx2, xor_broadcast_avx2};
+#[cfg(all(feature = "simd512", any(test, feature = "internals")))]
+pub use avx512::xor_gather_avx512;
+#[cfg(feature = "simd512")]
+pub(crate) use avx512::xor_gather_avx512_validated;
 #[cfg(feature = "simd512")]
 pub use avx512::{count_ones_avx512, xor_avx512};
 pub use sse2::{xor_broadcast_sse2, xor_sse2};

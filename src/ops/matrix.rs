@@ -632,19 +632,38 @@ fn check_at<F: FieldBuffer>(name: &str, dst_len: usize, row_len: usize, row_star
             F::NAME,
         );
     }
-    // Pairwise disjointness. `O(r^2)` in the erasure count `r`, but this is a
-    // per-solve setup cost paid once per pattern, not per byte, and it
-    // allocates nothing. Overlap is a caller error: the kernel writes each row
-    // through a raw pointer and cannot tolerate aliasing.
-    for (a, &sa) in row_starts.iter().enumerate() {
-        for &sb in &row_starts[a + 1..] {
-            let (lo, hi) = if sa <= sb { (sa, sb) } else { (sb, sa) };
+
+    // Pairwise disjointness. Fast path: if offsets are strictly increasing,
+    // check adjacent pairs in O(r). Otherwise fall back to O(r^2) all-pairs.
+    // Overlap is a caller error: the kernel writes each row through a raw
+    // pointer and cannot tolerate aliasing.
+    if is_strictly_increasing(row_starts) {
+        for window in row_starts.windows(2) {
+            let gap = window[1] - window[0];
             assert!(
-                hi - lo >= row_len,
-                "{name}: rows at {sa} and {sb} overlap for {row_len}-byte rows",
+                gap >= row_len,
+                "{name}: rows at {} and {} overlap for {row_len}-byte rows",
+                window[0],
+                window[1],
             );
         }
+    } else {
+        for (a, &sa) in row_starts.iter().enumerate() {
+            for &sb in &row_starts[a + 1..] {
+                let (lo, hi) = if sa <= sb { (sa, sb) } else { (sb, sa) };
+                assert!(
+                    hi - lo >= row_len,
+                    "{name}: rows at {sa} and {sb} overlap for {row_len}-byte rows",
+                );
+            }
+        }
     }
+}
+
+/// Check if a slice is strictly monotonically increasing.
+#[inline]
+fn is_strictly_increasing(slice: &[usize]) -> bool {
+    slice.windows(2).all(|w| w[0] < w[1])
 }
 
 /// Whether every term's coefficients are zero, making accumulation a no-op.
@@ -656,6 +675,8 @@ fn all_zero<F: FieldBuffer>(terms: &[(&[Elem<F>], &[u8])]) -> bool {
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::field::binary::Polynomial;
     use crate::field::binary::poly::AES;
@@ -668,5 +689,33 @@ mod tests {
         let coeffs = [E8::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x07); 2];
         let mut rows = [0u8; 8];
         mul_add_matrix::<FiniteField<2, 8, Polynomial<AES>>>(&mut rows, 0, 3, &[(&coeffs, &[])]);
+    }
+
+    #[test]
+    fn scattered_rows_preserve_order_and_reject_overlaps_before_write() {
+        type F = FiniteField<2, 8, Polynomial<AES>>;
+        let coeffs = [E8::<F>::ONE; 3];
+        for starts in [[0, 8, 16], [16, 0, 8]] {
+            let mut dst = [0xa5; 24];
+            let src = [0x3c; 8];
+            mul_add_matrix_at::<F>(&mut dst, 8, &starts, &[(&coeffs, &src)]);
+            assert_eq!(dst, [0x99; 24]);
+        }
+        for starts in [
+            [0, 7, 16],
+            [16, 0, 7],
+            [0, 0, 16],
+            [0, 8, 24],
+            [0, 8, usize::MAX],
+        ] {
+            let mut dst = [0xa5; 24];
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    mul_add_matrix_at::<F>(&mut dst, 8, &starts, &[(&coeffs, &[0x3c; 8])]);
+                }))
+                .is_err()
+            );
+            assert_eq!(dst, [0xa5; 24]);
+        }
     }
 }

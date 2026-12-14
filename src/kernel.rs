@@ -957,7 +957,9 @@ pub(crate) mod x86;
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 pub(crate) mod matrix_provider;
-pub(crate) use bytes::{xor, xor_gather};
+pub(crate) use bytes::xor;
+#[cfg(test)]
+pub(crate) use bytes::xor_gather;
 // Used by the simd512-gated blocked kernels and by tests (`just lint`
 // builds `--all-targets`, where tests use it); a lib-only build without
 // `simd512` has no other user.

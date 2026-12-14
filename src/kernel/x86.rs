@@ -33,7 +33,9 @@ pub mod mersenne31;
 pub mod quad_mersenne31;
 pub mod residue;
 
-pub(crate) use bytes::{xor_avx2, xor_gather_avx2, xor_sse2};
+#[cfg(test)]
+pub(crate) use bytes::xor_gather_avx2;
+pub(crate) use bytes::{xor_avx2, xor_sse2};
 
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
