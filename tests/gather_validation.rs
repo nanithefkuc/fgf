@@ -9,12 +9,12 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use fgf::binary::AES;
-use fgf::binary::Polynomial;
+use fgf::binary::Aes8;
+use fgf::extension::QuadMersenne31;
 use fgf::prime::Goldilocks;
-use fgf::{Elem, FiniteField, ops};
+use fgf::{Elem, FieldElem, ops};
 
-type Gf8 = FiniteField<2, 8, Polynomial<AES>>;
+type Gf8 = Aes8;
 
 #[path = "../src/kernel/tests/fixtures.rs"]
 mod fixtures;
@@ -111,6 +111,50 @@ fn zero_coefficients_still_validate_the_offset_table() {
     });
     rejects_without_mutating(&dst, |got| {
         ops::mul_into_gather_offsets::<Goldilocks>(got, &zeros, &[0, region.len() as u32], &region);
+    });
+}
+
+/// Thirty-two valid windows match the full multi-entry batch; the thirty-third
+/// (final) entry sits off-by-one past the region tail (`region.len() - dst.len() + 1`),
+/// proving the entire offset table is validated before any destination sentinel byte changes.
+#[test]
+fn last_offset_off_by_one_in_large_table_never_mutates() {
+    // Binary XOR field (`Gf8`)
+    let dst = noise(16, 0x61);
+    let region = noise(32 * dst.len(), 0x62);
+    let last_bad = (region.len() - dst.len() + 1) as u32;
+    let offsets: Vec<u32> = (0..32)
+        .map(|t| (t * dst.len()) as u32)
+        .chain(std::iter::once(last_bad))
+        .collect();
+    let ones_gf8 = vec![Elem::<Gf8>::ONE; 33];
+    rejects_without_mutating(&dst, |got| {
+        ops::add_gather_offsets::<Gf8>(got, &offsets, &region);
+    });
+    rejects_without_mutating(&dst, |got| {
+        ops::mul_add_gather_offsets::<Gf8>(got, &ones_gf8, &offsets, &region);
+    });
+    rejects_without_mutating(&dst, |got| {
+        ops::mul_into_gather_offsets::<Gf8>(got, &ones_gf8, &offsets, &region);
+    });
+
+    // Extension field (`QuadMersenne31`)
+    let dst_qm = noise(16, 0x63);
+    let region_qm = noise(32 * dst_qm.len(), 0x64);
+    let last_bad_qm = (region_qm.len() - dst_qm.len() + 1) as u32;
+    let offsets_qm: Vec<u32> = (0..32)
+        .map(|t| (t * dst_qm.len()) as u32)
+        .chain(std::iter::once(last_bad_qm))
+        .collect();
+    let ones_qm = vec![Elem::<QuadMersenne31>::ONE; 33];
+    rejects_without_mutating(&dst_qm, |got| {
+        ops::add_gather_offsets::<QuadMersenne31>(got, &offsets_qm, &region_qm);
+    });
+    rejects_without_mutating(&dst_qm, |got| {
+        ops::mul_add_gather_offsets::<QuadMersenne31>(got, &ones_qm, &offsets_qm, &region_qm);
+    });
+    rejects_without_mutating(&dst_qm, |got| {
+        ops::mul_into_gather_offsets::<QuadMersenne31>(got, &ones_qm, &offsets_qm, &region_qm);
     });
 }
 

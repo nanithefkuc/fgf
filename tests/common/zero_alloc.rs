@@ -11,26 +11,31 @@ struct CountingAllocator;
 thread_local! {
     static TRACKING: Cell<bool> = const { Cell::new(false) };
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
 }
+
+#[allow(dead_code)]
 pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+fn record_alloc(size: usize) {
+    TRACKING.with(|t| {
+        if t.get() {
+            ALLOCATIONS.with(|c| c.set(c.get() + 1));
+            ALLOC_BYTES.with(|b| b.set(b.get() + size));
+        }
+    });
+}
+
+#[allow(unsafe_code)]
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        TRACKING.with(|t| {
-            if t.get() {
-                ALLOCATIONS.with(|c| c.set(c.get() + 1));
-            }
-        });
+        record_alloc(layout.size());
         // SAFETY: forwarding the allocator contract unchanged to `System`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        TRACKING.with(|t| {
-            if t.get() {
-                ALLOCATIONS.with(|c| c.set(c.get() + 1));
-            }
-        });
+        record_alloc(layout.size());
         // SAFETY: forwarding the allocator contract unchanged to `System`.
         unsafe { System.alloc_zeroed(layout) }
     }
@@ -41,11 +46,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        TRACKING.with(|t| {
-            if t.get() {
-                ALLOCATIONS.with(|c| c.set(c.get() + 1));
-            }
-        });
+        record_alloc(new_size);
         // SAFETY: forwarding the allocator contract unchanged to `System`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -54,15 +55,34 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-#[path = "../../src/kernel/tests/fixtures.rs"]
-mod fixtures;
-
-pub(super) use fixtures::noise_odd_seed as noise;
-
-pub(super) fn count_allocations(body: impl FnOnce()) -> usize {
+#[allow(dead_code)]
+pub(super) fn measure_allocs<R>(body: impl FnOnce() -> R) -> (R, usize, usize) {
+    // Resolve the process backend once before counting so first-use env lookup
+    // does not skew zero-allocation checks on steady-state calls.
+    let _ = fgf::backend();
     ALLOCATIONS.with(|c| c.set(0));
+    ALLOC_BYTES.with(|b| b.set(0));
     TRACKING.with(|t| t.set(true));
-    body();
+    let out = body();
     TRACKING.with(|t| t.set(false));
-    ALLOCATIONS.with(|c| c.get())
+    (
+        out,
+        ALLOCATIONS.with(|c| c.get()),
+        ALLOC_BYTES.with(|b| b.get()),
+    )
+}
+
+#[allow(dead_code)]
+pub(super) fn count_allocations(body: impl FnOnce()) -> usize {
+    measure_allocs(body).1
+}
+
+#[allow(dead_code)]
+pub(super) fn assert_zero_alloc<R>(label: &str, body: impl FnOnce() -> R) -> R {
+    let (out, calls, bytes) = measure_allocs(body);
+    assert_eq!(
+        calls, 0,
+        "{label} performed {calls} heap allocations ({bytes} bytes)"
+    );
+    out
 }

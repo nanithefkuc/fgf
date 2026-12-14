@@ -1,16 +1,21 @@
-// expect: extension degree is not the base degree times the relative degree
-//! A degree-two relation over GF(7) named as a degree-three field.
-use fgf::{Elem, FiniteField};
-use fgf::extension::{Components, Extension, ExtensionSpec, Relation};
+// expect: ExtensionSpec<3>
+// expect-code: E0277
+use fgf::__private::{ComponentsStorage, DisplayKind, ExtensionSpec};
+use fgf::extension::Extension;
+use fgf::prime::Mersenne31;
+use fgf::{Elem, FieldElem, Uint};
 
-struct Spec;
-impl ExtensionSpec<2> for Spec {
-    type Base = FiniteField<7, 1>;
-    type Storage = Components;
-    const NAME: &'static str = "wrong degree";
-    const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
+struct BadDegSpec;
+impl ExtensionSpec<2> for BadDegSpec {
+    type Base = Mersenne31;
+    type Storage = ComponentsStorage;
+    type Int = Uint<2>;
+    const GROUP_ORDER: Uint<2> = Uint::ZERO;
+    const NAME: &'static str = "MismatchDeg";
+    const RELATION_WORDS: &'static [u64] = &[1, 0];
+    const TWO_ADICITY: u32 = 1;
+    const DISPLAY: DisplayKind = DisplayKind::Standard;
+    const FINGERPRINT: u128 = 0;
 }
 
-fn main() {
-    let _ = Elem::<FiniteField<7, 3, Extension<Spec, 2>>>::ONE;
-}
+const BAD: Elem<Extension<BadDegSpec, 3>> = Elem::<Extension<BadDegSpec, 3>>::ONE;

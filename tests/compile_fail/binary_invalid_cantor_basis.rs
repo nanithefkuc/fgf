@@ -1,7 +1,4 @@
-// expect: basis map is not bijective
-use fgf::binary::Cantor;
-use fgf::{Elem, FiniteField};
-
-type Row = FiniteField<2, 8, Cantor<0x11B, 0>>;
-
-const _: Elem<Row> = Elem::<Row>::ONE;
+// expect: invalid Cantor basis seed
+fgf::field! {
+    pub BadCantor = binary(0x11B, basis = cantor(0));
+}

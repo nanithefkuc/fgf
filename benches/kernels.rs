@@ -27,28 +27,114 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use fgf::binary::AES;
-use fgf::binary::{Polynomial, RS};
+use fgf::binary::{Aes8, FanPaar16, FanPaar32, FanPaar64, Rijndael16, Rijndael32, Rijndael64, Rs8};
 use fgf::extension::QuadMersenne31;
-use fgf::internals::kernel::ResidueStrategy;
 use fgf::prime::{Goldilocks, Mersenne31};
-use fgf::{Elem, FieldBuffer, FiniteField, backend, backend_for, ops};
+use fgf::{Elem, FieldBuffer, backend, backend_for, ops};
 
-type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
-type Gf32 = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::Rijndael32, 2>>;
-type Gf64 = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::Rijndael64, 2>>;
-type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
-type FanPaar32Field = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::FanPaar32, 2>>;
-type FanPaar64Field = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::FanPaar64, 2>>;
-type Word1e9p7 = FiniteField<1_000_000_007, 1>;
-type WordMax = FiniteField<4_294_967_291, 1>;
-type Byte101 = FiniteField<101, 1>;
-type Byte127 = FiniteField<127, 1>;
-type Byte131 = FiniteField<131, 1>;
-type Half65521 = FiniteField<65_521, 1>;
-type Word1280000003 = FiniteField<1_280_000_003, 1>;
-type RowP2 = FiniteField<2, 1>;
-type WideMax = FiniteField<18_446_744_073_709_551_557, 1>;
+type Gf16 = Rijndael16;
+type Gf32 = Rijndael32;
+type Gf64 = Rijndael64;
+type FanPaar16Field = FanPaar16;
+type FanPaar32Field = FanPaar32;
+type FanPaar64Field = FanPaar64;
+
+fgf::field! {
+    Word1e9p7 = prime(1_000_000_007);
+    WordMax = prime(4_294_967_291);
+    Byte101 = prime(101);
+    Byte127 = prime(127);
+    Byte131 = prime(131);
+    Half65521 = prime(65_521);
+    Word1280000003 = prime(1_280_000_003);
+    WideMax = prime(18_446_744_073_709_551_557);
+    Word65537 = prime(65_537);
+    Word858m = prime(858_993_433);
+    Word536m = prime(536_870_909);
+    Word268m = prime(268_435_399);
+    Word67m = prime(67_108_859);
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod selector_probe {
+    use fgf::{Backend, FieldBuffer, backend_for};
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum VectorOp {
+        Into,
+        Add,
+        Assign,
+        Elementwise,
+        ElementwiseAssign,
+    }
+
+    pub(crate) const fn routes_vector(bytes: usize, p: u64) -> bool {
+        (bytes == 1 && p <= 127) || bytes == 4 || (bytes == 8 && p % 2 == 1)
+    }
+
+    pub(crate) fn single_row_backend<F: FieldBuffer>(
+        p: u64,
+        len: usize,
+        op: VectorOp,
+    ) -> (Backend, bool) {
+        let b = backend_for::<F>();
+        let bytes = F::BYTES;
+        if !routes_vector(bytes, p)
+            || (matches!(op, VectorOp::Elementwise | VectorOp::ElementwiseAssign) && bytes != 4)
+            || !matches!(
+                b,
+                Backend::V3 | Backend::V3GfniCrypto | Backend::V4 | Backend::V4x
+            )
+        {
+            return (Backend::Scalar, false);
+        }
+        #[cfg(feature = "simd512")]
+        if matches!(b, Backend::V4 | Backend::V4x) {
+            let avx512_min = match (bytes, op) {
+                (4, VectorOp::Assign) => 1024,
+                (8, VectorOp::Assign) => 256,
+                _ => 64,
+            };
+            if len >= avx512_min {
+                return (b, true);
+            }
+        }
+        let avx2_min = match (bytes, op) {
+            (1, VectorOp::Into | VectorOp::Assign) | (8, VectorOp::Into) => 64,
+            (1, VectorOp::Add) => 8,
+            (4, VectorOp::Elementwise) => 64,
+            (4, _) => 32,
+            (8, VectorOp::Assign) => 128,
+            (8, VectorOp::Add) => 256,
+            _ => 64,
+        };
+        if len >= avx2_min {
+            (b, true)
+        } else {
+            (Backend::Scalar, false)
+        }
+    }
+
+    pub(crate) fn delayed_matrix_backend<F: FieldBuffer>(
+        k: u64,
+        row_len: usize,
+        nterms: usize,
+    ) -> (Backend, bool) {
+        let b = backend_for::<F>();
+        if k >= 4
+            && row_len >= 256
+            && nterms >= 8
+            && matches!(
+                b,
+                Backend::V3 | Backend::V3GfniCrypto | Backend::V4 | Backend::V4x
+            )
+        {
+            (b, true)
+        } else {
+            (Backend::Scalar, false)
+        }
+    }
+}
 
 fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
@@ -149,8 +235,8 @@ fn print_field_backends() {
     fn field<F: fgf::FieldBuffer>(label: &str) {
         println!("FIELD_BACKEND\t{label}\t{}", backend_for::<F>().name());
     }
-    field::<FiniteField<2, 8, Polynomial<AES>>>("gf8b");
-    field::<FiniteField<2, 8, Polynomial<RS>>>("gf8d");
+    field::<Aes8>("gf8b");
+    field::<Rs8>("gf8d");
     field::<Gf16>("gf16b");
     field::<Gf32>("gf32b");
     field::<Gf64>("gf64b");
@@ -168,7 +254,6 @@ fn print_field_backends() {
     field::<Word1280000003>("word1280000003");
     field::<WordMax>("wordmax");
     field::<WideMax>("widemax");
-    field::<RowP2>("rowp2");
 }
 
 /// Run `body` until it has been timed enough times to trust the median, and
@@ -217,7 +302,7 @@ fn bench(label: &str, bytes: usize, mut body: impl FnMut()) -> f64 {
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 fn bench_blocked_vs_axpy() {
     use fgf::internals::kernel::tables::{TowerCoeff, TowerTables};
-    use fgf::internals::kernel::x86;
+    use fgf::internals::kernel::x86_64;
     use fgf::internals::kernel::{SimdToken, X64V2Token, X64V3GfniCryptoToken};
 
     // Genuine capability tokens, summoned once: each tier that the host
@@ -242,7 +327,7 @@ fn bench_blocked_vs_axpy() {
 
             println!("  gather {nsrc} sources x {} KiB:", row_len / 1024);
             let blocked = bench("  gather blocked           ssse3", traffic, || {
-                x86::gf16::mul_add_gather_ssse3(
+                x86_64::gf16::mul_add_gather_ssse3(
                     ssse3,
                     black_box(&mut dst),
                     &coeffs,
@@ -251,7 +336,7 @@ fn bench_blocked_vs_axpy() {
             });
             let axpy = bench("  gather AXPY              ssse3", traffic, || {
                 for (&coeff, &src) in coeffs.iter().zip(&srcs) {
-                    x86::gf16::mul_add_ssse3(
+                    x86_64::gf16::mul_add_ssse3(
                         ssse3,
                         black_box(&mut dst),
                         &TowerTables::new(coeff),
@@ -263,7 +348,7 @@ fn bench_blocked_vs_axpy() {
 
             if let Some(gfni) = gfni {
                 let blocked = bench("  gather blocked            gfni", traffic, || {
-                    x86::gf16::mul_add_gather_gfni(
+                    x86_64::gf16::mul_add_gather_gfni(
                         gfni,
                         black_box(&mut dst),
                         &coeffs,
@@ -272,7 +357,7 @@ fn bench_blocked_vs_axpy() {
                 });
                 let axpy = bench("  gather AXPY               gfni", traffic, || {
                     for (&coeff, &src) in coeffs.iter().zip(&srcs) {
-                        x86::gf16::mul_add_gfni(
+                        x86_64::gf16::mul_add_gfni(
                             gfni,
                             black_box(&mut dst),
                             TowerCoeff::new(coeff),
@@ -288,7 +373,7 @@ fn bench_blocked_vs_axpy() {
 }
 
 /// Destination sizes straddling the non-temporal store threshold
-/// (`x86::NT_STORE_MIN`, 2 MiB): one below it as a control, two above.
+/// (`x86_64::NT_STORE_MIN`, 2 MiB): one below it as a control, two above.
 fn main() {
     println!("fgf kernel benchmark — backend: {}", backend().name());
     print_host_lines();
@@ -435,7 +520,7 @@ fn prime_direct_elementwise<F>(
     #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
     let _ = p;
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    let params = fgf::internals::kernel::x86::residue::U32Params::new(p as u32);
+    let params = fgf::internals::kernel::x86_64::residue::U32Params::new(p as u32);
     // Rows the kernel rejects print no direct cell.
     let kernel_accepts = F::BYTES == 4;
     let mut medians = Vec::with_capacity(PRIME_PLACEMENTS.len());
@@ -458,7 +543,7 @@ fn prime_direct_elementwise<F>(
                         return;
                     };
                     {
-                        use fgf::internals::kernel::x86::residue as direct;
+                        use fgf::internals::kernel::x86_64::residue as direct;
                         if assign {
                             direct::avx2::single::u32::mul_elementwise_assign_avx2(
                                 token,
@@ -480,12 +565,9 @@ fn prime_direct_elementwise<F>(
                 }
             }
             if assign {
-                fgf::internals::kernel::scalar::mul_elementwise_assign::<F>(
-                    black_box(&mut *dst),
-                    black_box(&*b),
-                );
+                ops::mul_elementwise_assign::<F>(black_box(&mut *dst), black_box(&*b));
             } else {
-                fgf::internals::kernel::prime::mul_elementwise::<F>(
+                ops::mul_elementwise_into::<F>(
                     black_box(&mut *dst),
                     black_box(&*a),
                     black_box(&*b),
@@ -505,7 +587,7 @@ fn prime_direct_elementwise<F>(
 /// row's prepared words, or the portable composition below the tile shape.
 /// Times through the same placement rotation as the production column.
 #[allow(clippy::cast_possible_truncation, clippy::too_many_arguments)]
-fn prime_direct_matrix<const P: u64>(
+fn prime_direct_matrix<F: FieldBuffer>(
     label: &str,
     traffic: usize,
     backing: &mut [u8],
@@ -516,7 +598,8 @@ fn prime_direct_matrix<const P: u64>(
     src0: &[Vec<u8>],
     dst0: &[u8],
     coeff_raw: &[u64],
-    gather_vecs: &[ops::CoeffVec<FiniteField<P, 1>>],
+    gather_vecs: &[ops::CoeffVec<F>],
+    p: u64,
     add: bool,
 ) {
     // The direct column calls the delayed body wherever the kernel's own
@@ -524,24 +607,24 @@ fn prime_direct_matrix<const P: u64>(
     // outputs), independent of the routing selector.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     let takes = {
-        let k = ((1u128 << 32) / P as u128) as u64;
+        let k = ((1u128 << 32) / p as u128) as u64;
         k >= 2
     };
     #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-    let _ = coeff_raw;
+    let _ = (coeff_raw, p);
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    let flat: Vec<fgf::internals::kernel::x86::residue::PreparedResidue> = coeff_raw
+    let flat: Vec<u64> = coeff_raw
         .iter()
         .map(|&c| {
-            let q = ((c as u128 * (1u128 << 32)) / P as u128) as u64;
-            fgf::internals::kernel::x86::residue::PreparedResidue::from_word(c | (q << 32))
+            let q = ((c as u128 * (1u128 << 32)) / p as u128) as u64;
+            c | (q << 32)
         })
         .collect();
     // Rows the kernel rejects (delay depth below two) print no direct
     // cell; the production and gathers columns still time.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     let kernel_accepts = {
-        let k = ((1u128 << 32) / P as u128) as u64;
+        let k = ((1u128 << 32) / p as u128) as u64;
         k >= 2
     };
     #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
@@ -561,13 +644,14 @@ fn prime_direct_matrix<const P: u64>(
         medians.push(bench(&format!("{label} place{off}"), traffic, || {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             {
-                use fgf::internals::kernel::{FlatMatrix, SimdToken, X64V3Token};
+                use fgf::internals::kernel::matrix_provider::FlatMatrix;
+                use fgf::internals::kernel::{SimdToken, X64V3Token};
                 if takes {
                     let Some(token) = X64V3Token::summon() else {
                         return;
                     };
                     {
-                        use fgf::internals::kernel::x86::residue as direct;
+                        use fgf::internals::kernel::x86_64::residue as direct;
                         let terms = FlatMatrix {
                             coefficients: &flat,
                             nrows: 4,
@@ -580,7 +664,7 @@ fn prime_direct_matrix<const P: u64>(
                                 row_len,
                                 4,
                                 &terms,
-                                P as u32,
+                                p as u32,
                             );
                         } else {
                             direct::avx2::matrix::mul_into_matrix_avx2_with(
@@ -589,7 +673,7 @@ fn prime_direct_matrix<const P: u64>(
                                 row_len,
                                 4,
                                 &terms,
-                                P as u32,
+                                p as u32,
                             );
                         }
                         return;
@@ -601,13 +685,13 @@ fn prime_direct_matrix<const P: u64>(
             // the same prepared per-output vectors as the control column.
             for (j, vec) in gather_vecs.iter().enumerate() {
                 if add {
-                    ops::mul_add_gather_with::<FiniteField<P, 1>>(
+                    ops::mul_add_gather_with::<F>(
                         &mut rows_area[j * row_len..(j + 1) * row_len],
                         vec.as_ref(),
                         &src_refs,
                     );
                 } else {
-                    ops::mul_into_gather_with::<FiniteField<P, 1>>(
+                    ops::mul_into_gather_with::<F>(
                         &mut rows_area[j * row_len..(j + 1) * row_len],
                         vec.as_ref(),
                         &src_refs,
@@ -691,13 +775,11 @@ fn prime_direct_single<F>(
     F: FieldBuffer,
 {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    use fgf::internals::kernel::routing as selector;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     let bytes = F::BYTES;
     // The direct column calls the vector body for every kernel-covered
     // class at every measured length, independent of the routing floors.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    let takes = selector::routes_vector(bytes, p);
+    let takes = selector_probe::routes_vector(bytes, p);
     // Prepared word parts for the direct vector call, derived exactly as
     // dispatch derives them: Shoup pair halves on four-byte rows,
     // Montgomery word on eight-byte odd rows, canonical byte on byte rows.
@@ -709,7 +791,7 @@ fn prime_direct_single<F>(
     let params = direct_u32_params(p);
     // Rows the kernel rejects print no direct cell.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    let kernel_accepts = selector::routes_vector(F::BYTES, p);
+    let kernel_accepts = selector_probe::routes_vector(F::BYTES, p);
     #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
     let kernel_accepts = false;
     let mut medians = Vec::with_capacity(PRIME_PLACEMENTS.len());
@@ -741,16 +823,15 @@ fn prime_direct_single<F>(
             );
             #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
             {
-                use fgf::internals::kernel::prime as portable;
                 match op {
                     DirectOp::Into | DirectOp::Once => {
-                        portable::mul_into::<F>(black_box(&mut *dst), coeff, black_box(&*src))
+                        ops::mul_into::<F>(black_box(&mut *dst), coeff, black_box(&*src))
                     }
                     DirectOp::Add => {
-                        portable::mul_add::<F>(black_box(&mut *dst), coeff, black_box(&*src))
+                        ops::mul_add::<F>(black_box(&mut *dst), coeff, black_box(&*src))
                     }
                     DirectOp::Assign => {
-                        portable::mul_assign::<F>(black_box(&mut *dst), coeff);
+                        ops::mul_assign::<F>(black_box(&mut *dst), coeff);
                         black_box(&mut *dst).copy_from_slice(black_box(dst0));
                     }
                 }
@@ -768,8 +849,8 @@ fn prime_direct_single<F>(
 /// The four-byte modulus parameters for the direct elementwise call,
 /// derived exactly as the row's monomorphized body derives them.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn direct_u32_params(p: u64) -> fgf::internals::kernel::x86::residue::U32Params {
-    fgf::internals::kernel::x86::residue::U32Params::new(p as u32)
+fn direct_u32_params(p: u64) -> fgf::internals::kernel::x86_64::residue::U32Params {
+    fgf::internals::kernel::x86_64::residue::U32Params::new(p as u32)
 }
 
 /// Split the reduced coefficient into the direct call's word parts.
@@ -797,7 +878,7 @@ fn direct_single_body<F>(
     q32: u32,
     c_mont: u64,
     c8: u8,
-    params: fgf::internals::kernel::x86::residue::U32Params,
+    params: fgf::internals::kernel::x86_64::residue::U32Params,
     p: u64,
     bytes: usize,
     takes: bool,
@@ -805,7 +886,6 @@ fn direct_single_body<F>(
 ) where
     F: FieldBuffer,
 {
-    use fgf::internals::kernel::prime as portable;
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     {
         use fgf::internals::kernel::{SimdToken, X64V3Token};
@@ -814,7 +894,7 @@ fn direct_single_body<F>(
                 return;
             };
             {
-                use fgf::internals::kernel::x86::residue as direct;
+                use fgf::internals::kernel::x86_64::residue as direct;
                 match (bytes, p, op) {
                     (1, _, DirectOp::Into) | (1, _, DirectOp::Once) => {
                         direct::avx2::single::u8::mul_into_avx2(token, dst, src, c8, p as u8);
@@ -867,10 +947,10 @@ fn direct_single_body<F>(
     }
     // Portable body: the exact fallback dispatch runs below a floor.
     match op {
-        DirectOp::Into | DirectOp::Once => portable::mul_into::<F>(dst, coeff, src),
-        DirectOp::Add => portable::mul_add::<F>(dst, coeff, src),
+        DirectOp::Into | DirectOp::Once => ops::mul_into::<F>(dst, coeff, src),
+        DirectOp::Add => ops::mul_add::<F>(dst, coeff, src),
         DirectOp::Assign => {
-            portable::mul_assign::<F>(dst, coeff);
+            ops::mul_assign::<F>(dst, coeff);
             dst.copy_from_slice(staged);
         }
     }
@@ -967,8 +1047,7 @@ where
         // the production oracle above already covers.
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         {
-            use fgf::internals::kernel::routing as selector_oracle;
-            if !selector_oracle::routes_vector(bytes, p) {
+            if !selector_probe::routes_vector(bytes, p) {
                 // Kernel rejects this class; no direct cell exists and the
                 // production oracle above covers the portable path.
             } else {
@@ -1050,15 +1129,13 @@ where
         // production column takes the vector body for this geometry.
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         {
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            use fgf::internals::kernel::routing as selector;
-            use fgf::internals::kernel::routing::VectorOp;
-            let into_backend = selector::single_row_backend(bytes, p, len, VectorOp::Into);
-            let add_backend = selector::single_row_backend(bytes, p, len, VectorOp::Add);
-            let assign_backend = selector::single_row_backend(bytes, p, len, VectorOp::Assign);
-            let takes_into = into_backend != ResidueStrategy::Scalar;
-            let takes_add = add_backend != ResidueStrategy::Scalar;
-            let takes_assign = assign_backend != ResidueStrategy::Scalar;
+            use selector_probe::VectorOp;
+            let (into_backend, takes_into) =
+                selector_probe::single_row_backend::<F>(p, len, VectorOp::Into);
+            let (add_backend, takes_add) =
+                selector_probe::single_row_backend::<F>(p, len, VectorOp::Add);
+            let (assign_backend, takes_assign) =
+                selector_probe::single_row_backend::<F>(p, len, VectorOp::Assign);
             println!(
                 "PRIME_ROUTES\tprime with {row} into {lanes}\tbackend={} takes_vector={takes_into} via=selector",
                 into_backend.name()
@@ -1255,8 +1332,7 @@ where
         // the selector like the timed column.
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         {
-            use fgf::internals::kernel::routing as selector_oracle;
-            if !selector_oracle::routes_vector(bytes, p) || bytes != 4 {
+            if !selector_probe::routes_vector(bytes, p) || bytes != 4 {
                 // Kernel rejects this class; no direct cell exists.
             } else {
                 let params = direct_u32_params(p);
@@ -1265,7 +1341,7 @@ where
                 {
                     use fgf::internals::kernel::{SimdToken, X64V3Token};
                     if let Some(token) = X64V3Token::summon() {
-                        use fgf::internals::kernel::x86::residue as direct_body;
+                        use fgf::internals::kernel::x86_64::residue as direct_body;
                         direct_body::avx2::single::u32::mul_elementwise_avx2(
                             token,
                             &mut direct,
@@ -1304,21 +1380,17 @@ where
         );
         {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            use fgf::internals::kernel::routing as selector;
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            use fgf::internals::kernel::routing::VectorOp;
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            let operation_backend =
-                selector::single_row_backend(bytes, p, len, VectorOp::Elementwise);
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            let assign_backend =
-                selector::single_row_backend(bytes, p, len, VectorOp::ElementwiseAssign);
+            let (operation_backend, takes, assign_backend, takes_assign) = {
+                use selector_probe::VectorOp;
+                let (op_b, t_op) =
+                    selector_probe::single_row_backend::<F>(p, len, VectorOp::Elementwise);
+                let (as_b, t_as) =
+                    selector_probe::single_row_backend::<F>(p, len, VectorOp::ElementwiseAssign);
+                (op_b, t_op, as_b, t_as)
+            };
             #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-            let operation_backend = ResidueStrategy::Scalar;
-            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-            let assign_backend = ResidueStrategy::Scalar;
-            let takes = operation_backend != ResidueStrategy::Scalar;
-            let takes_assign = assign_backend != ResidueStrategy::Scalar;
+            let (operation_backend, takes, assign_backend, takes_assign) =
+                (fgf::Backend::Scalar, false, fgf::Backend::Scalar, false);
             println!(
                 "PRIME_ROUTES\tprime elementwise {row} {lanes}\tbackend={} takes_vector={takes} via=selector",
                 operation_backend.name()
@@ -1398,20 +1470,15 @@ where
 /// Before timing, every path's output is checked against the independent
 /// `u128` schoolbook.
 #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
-fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    use fgf::internals::kernel::routing as selector;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    let k = selector::delay_depth::<P>();
-    #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-    let k = ((1u128 << 32) / P as u128) as u64;
+fn prime_matrix_panel<F: FieldBuffer>(row: &str, p: u64, counts: &[usize], seed: u64) {
+    let k = ((1u128 << 32) / p as u128) as u64;
     println!(
         "prime matrix {row} — backend {} K={k}:",
-        backend_for::<FiniteField<P, 1>>().name()
+        backend_for::<F>().name()
     );
     println!(
         "PRIME_ROW\tmatrix-{row}\t{} K={k}",
-        backend_for::<FiniteField<P, 1>>().name()
+        backend_for::<F>().name()
     );
     for add in [false, true] {
         let disposition = if add { "add" } else { "into" };
@@ -1419,18 +1486,23 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
             for &lanes in &[64usize, 4096] {
                 let row_len = lanes * 4;
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                let matrix_backend = selector::delayed_matrix_backend(4, k, row_len, nsources, add);
-                #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-                let matrix_backend = ResidueStrategy::Scalar;
-                let routes = matrix_backend != ResidueStrategy::Scalar;
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                let operation_backend = if routes {
-                    matrix_backend
-                } else {
-                    selector::single_row_backend(4, P, row_len, selector::VectorOp::Add)
+                let (operation_backend, matrix_backend, routes) = {
+                    let (mb, r) = selector_probe::delayed_matrix_backend::<F>(k, row_len, nsources);
+                    let ob = if r {
+                        mb
+                    } else {
+                        selector_probe::single_row_backend::<F>(
+                            p,
+                            row_len,
+                            selector_probe::VectorOp::Add,
+                        )
+                        .0
+                    };
+                    (ob, mb, r)
                 };
                 #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-                let operation_backend = ResidueStrategy::Scalar;
+                let (operation_backend, matrix_backend, routes) =
+                    (fgf::Backend::Scalar, fgf::Backend::Scalar, false);
                 let geometry = format!("prime matrix {disposition} {row} s{nsources} o4 L{lanes}");
                 let once_geometry =
                     format!("prime matrix once {disposition} {row} s{nsources} o4 L{lanes}");
@@ -1455,28 +1527,28 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                 let dst0 = noise(row_len * 4, seed ^ 0x51f7);
                 let coeff_raw: Vec<u64> = (0..nsources * 4)
                     .map(|i| {
-                        let mut c = (i as u64).wrapping_mul(53).wrapping_add(17) % P;
+                        let mut c = (i as u64).wrapping_mul(53).wrapping_add(17) % p;
                         if c < 2 {
                             c += 2;
                         }
                         c
                     })
                     .collect();
-                let coeff_elems: Vec<Elem<FiniteField<P, 1>>> = coeff_raw
+                let coeff_elems: Vec<Elem<F>> = coeff_raw
                     .iter()
-                    .map(|&c| Elem::<FiniteField<P, 1>>::from_raw(c))
+                    .map(|&c| <Elem<F> as fgf::FieldElem>::from_residue(c).unwrap())
                     .collect();
-                let modulus = P as u128;
+                let modulus = p as u128;
                 let mut exp = vec![0u64; 4 * lanes];
                 for j in 0..4 {
                     for i in 0..lanes {
                         let mut acc = 0u128;
                         for t in 0..nsources {
-                            let s = u128::from(prime_lane(&src0[t], 4, i) % P);
+                            let s = u128::from(prime_lane(&src0[t], 4, i) % p);
                             acc = (acc + s * u128::from(coeff_raw[t * 4 + j])) % modulus;
                         }
                         if add {
-                            let d = u128::from(prime_lane(&dst0, 4, j * lanes + i) % P);
+                            let d = u128::from(prime_lane(&dst0, 4, j * lanes + i) % p);
                             acc = (acc + d) % modulus;
                         }
                         exp[j * lanes + i] = acc as u64;
@@ -1492,39 +1564,31 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         );
                     }
                 };
-                let matrix = ops::CoeffMatrix::<FiniteField<P, 1>>::from_source_major(
-                    nsources,
-                    4,
-                    &coeff_elems,
-                );
-                let gather_vecs: Vec<ops::CoeffVec<FiniteField<P, 1>>> = (0..4)
+                let matrix = ops::CoeffMatrix::<F>::from_source_major(nsources, 4, &coeff_elems);
+                let gather_vecs: Vec<ops::CoeffVec<F>> = (0..4)
                     .map(|j| {
-                        let col: Vec<Elem<FiniteField<P, 1>>> =
+                        let col: Vec<Elem<F>> =
                             (0..nsources).map(|t| coeff_elems[t * 4 + j]).collect();
                         ops::CoeffVec::new(&col)
                     })
                     .collect();
                 let mut probe = dst0.clone();
                 if add {
-                    ops::mul_add_matrix_with::<FiniteField<P, 1>>(
-                        &mut probe, row_len, &matrix, &src_refs0,
-                    );
+                    ops::mul_add_matrix_with::<F>(&mut probe, row_len, &matrix, &src_refs0);
                 } else {
-                    ops::mul_into_matrix_with::<FiniteField<P, 1>>(
-                        &mut probe, row_len, &matrix, &src_refs0,
-                    );
+                    ops::mul_into_matrix_with::<F>(&mut probe, row_len, &matrix, &src_refs0);
                 }
                 check_rows(&probe, &format!("prime oracle {geometry}"));
                 probe.copy_from_slice(&dst0);
                 for (j, vec) in gather_vecs.iter().enumerate() {
                     if add {
-                        ops::mul_add_gather_with::<FiniteField<P, 1>>(
+                        ops::mul_add_gather_with::<F>(
                             &mut probe[j * row_len..(j + 1) * row_len],
                             vec.as_ref(),
                             &src_refs0,
                         );
                     } else {
-                        ops::mul_into_gather_with::<FiniteField<P, 1>>(
+                        ops::mul_into_gather_with::<F>(
                             &mut probe[j * row_len..(j + 1) * row_len],
                             vec.as_ref(),
                             &src_refs0,
@@ -1534,58 +1598,40 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                 check_rows(&probe, &format!("prime oracle {gather_geometry}"));
                 probe.copy_from_slice(&dst0);
                 if add {
-                    let once_matrix = ops::CoeffMatrix::<FiniteField<P, 1>>::from_source_major(
-                        nsources,
-                        4,
-                        &coeff_elems,
-                    );
-                    ops::mul_add_matrix_with::<FiniteField<P, 1>>(
-                        &mut probe,
-                        row_len,
-                        &once_matrix,
-                        &src_refs0,
-                    );
+                    let once_matrix =
+                        ops::CoeffMatrix::<F>::from_source_major(nsources, 4, &coeff_elems);
+                    ops::mul_add_matrix_with::<F>(&mut probe, row_len, &once_matrix, &src_refs0);
                 } else {
-                    let once_matrix = ops::CoeffMatrix::<FiniteField<P, 1>>::from_source_major(
-                        nsources,
-                        4,
-                        &coeff_elems,
-                    );
-                    ops::mul_into_matrix_with::<FiniteField<P, 1>>(
-                        &mut probe,
-                        row_len,
-                        &once_matrix,
-                        &src_refs0,
-                    );
+                    let once_matrix =
+                        ops::CoeffMatrix::<F>::from_source_major(nsources, 4, &coeff_elems);
+                    ops::mul_into_matrix_with::<F>(&mut probe, row_len, &once_matrix, &src_refs0);
                 }
                 check_rows(&probe, &format!("prime oracle {once_geometry}"));
                 // Direct-column oracle: the same delayed-or-portable body
                 // the timed direct column calls.
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 {
-                    let flat: Vec<fgf::internals::kernel::x86::residue::PreparedResidue> =
-                        coeff_raw
-                            .iter()
-                            .map(|&c| {
-                                let q = ((c as u128 * (1u128 << 32)) / P as u128) as u64;
-                                fgf::internals::kernel::x86::residue::PreparedResidue::from_word(
-                                    c | (q << 32),
-                                )
-                            })
-                            .collect();
+                    let flat: Vec<u64> = coeff_raw
+                        .iter()
+                        .map(|&c| {
+                            let q = ((c as u128 * (1u128 << 32)) / p as u128) as u64;
+                            c | (q << 32)
+                        })
+                        .collect();
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     {
-                        use fgf::internals::kernel::{FlatMatrix, SimdToken, X64V3Token};
+                        use fgf::internals::kernel::matrix_provider::FlatMatrix;
+                        use fgf::internals::kernel::{SimdToken, X64V3Token};
                         // Oracle the delayed body wherever the kernel
                         // accepts it (depth at least two), independent of
                         // the routing floors.
-                        let k = ((1u128 << 32) / P as u128) as u64;
+                        let k = ((1u128 << 32) / p as u128) as u64;
                         if k >= 2 {
                             let Some(token) = X64V3Token::summon() else {
                                 return;
                             };
                             {
-                                use fgf::internals::kernel::x86::residue as direct_body;
+                                use fgf::internals::kernel::x86_64::residue as direct_body;
                                 let terms = FlatMatrix {
                                     coefficients: &flat,
                                     nrows: 4,
@@ -1594,11 +1640,11 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                                 probe.copy_from_slice(&dst0);
                                 if add {
                                     direct_body::avx2::matrix::mul_add_matrix_avx2_with(
-                                        token, &mut probe, row_len, 4, &terms, P as u32,
+                                        token, &mut probe, row_len, 4, &terms, p as u32,
                                     );
                                 } else {
                                     direct_body::avx2::matrix::mul_into_matrix_avx2_with(
-                                        token, &mut probe, row_len, 4, &terms, P as u32,
+                                        token, &mut probe, row_len, 4, &terms, p as u32,
                                     );
                                 }
                                 check_rows(&probe, &format!("prime direct oracle {geometry}"));
@@ -1625,15 +1671,13 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &src0,
                         &dst0,
                         |rows, srcs| {
-                            ops::mul_add_matrix_with::<FiniteField<P, 1>>(
-                                rows, row_len, &matrix, srcs,
-                            );
+                            ops::mul_add_matrix_with::<F>(rows, row_len, &matrix, srcs);
                         },
                     );
                     // Direct column: the delayed body through `internals`
                     // with the exact token, or the portable composition
                     // below the tile shape.
-                    prime_direct_matrix::<P>(
+                    prime_direct_matrix::<F>(
                         &direct_geometry,
                         traffic,
                         &mut backing,
@@ -1645,6 +1689,7 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &dst0,
                         &coeff_raw,
                         &gather_vecs,
+                        p,
                         true,
                     );
                     prime_time_matrix_placed(
@@ -1659,7 +1704,7 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &dst0,
                         |rows, srcs| {
                             for (j, vec) in gather_vecs.iter().enumerate() {
-                                ops::mul_add_gather_with::<FiniteField<P, 1>>(
+                                ops::mul_add_gather_with::<F>(
                                     &mut rows[j * row_len..(j + 1) * row_len],
                                     vec.as_ref(),
                                     srcs,
@@ -1679,17 +1724,8 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &dst0,
                         |rows, srcs| {
                             let once_matrix =
-                                ops::CoeffMatrix::<FiniteField<P, 1>>::from_source_major(
-                                    nsources,
-                                    4,
-                                    &coeff_elems,
-                                );
-                            ops::mul_add_matrix_with::<FiniteField<P, 1>>(
-                                rows,
-                                row_len,
-                                &once_matrix,
-                                srcs,
-                            );
+                                ops::CoeffMatrix::<F>::from_source_major(nsources, 4, &coeff_elems);
+                            ops::mul_add_matrix_with::<F>(rows, row_len, &once_matrix, srcs);
                         },
                     );
                 } else {
@@ -1704,15 +1740,13 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &src0,
                         &dst0,
                         |rows, srcs| {
-                            ops::mul_into_matrix_with::<FiniteField<P, 1>>(
-                                rows, row_len, &matrix, srcs,
-                            );
+                            ops::mul_into_matrix_with::<F>(rows, row_len, &matrix, srcs);
                         },
                     );
                     // Direct column: the delayed body through `internals`
                     // with the exact token, or the portable composition
                     // below the tile shape.
-                    prime_direct_matrix::<P>(
+                    prime_direct_matrix::<F>(
                         &direct_geometry,
                         traffic,
                         &mut backing,
@@ -1724,6 +1758,7 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &dst0,
                         &coeff_raw,
                         &gather_vecs,
+                        p,
                         false,
                     );
                     prime_time_matrix_placed(
@@ -1738,7 +1773,7 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &dst0,
                         |rows, srcs| {
                             for (j, vec) in gather_vecs.iter().enumerate() {
-                                ops::mul_into_gather_with::<FiniteField<P, 1>>(
+                                ops::mul_into_gather_with::<F>(
                                     &mut rows[j * row_len..(j + 1) * row_len],
                                     vec.as_ref(),
                                     srcs,
@@ -1758,17 +1793,8 @@ fn prime_matrix_panel<const P: u64>(row: &str, counts: &[usize], seed: u64) {
                         &dst0,
                         |rows, srcs| {
                             let once_matrix =
-                                ops::CoeffMatrix::<FiniteField<P, 1>>::from_source_major(
-                                    nsources,
-                                    4,
-                                    &coeff_elems,
-                                );
-                            ops::mul_into_matrix_with::<FiniteField<P, 1>>(
-                                rows,
-                                row_len,
-                                &once_matrix,
-                                srcs,
-                            );
+                                ops::CoeffMatrix::<F>::from_source_major(nsources, 4, &coeff_elems);
+                            ops::mul_into_matrix_with::<F>(rows, row_len, &once_matrix, srcs);
                         },
                     );
                 }
@@ -1816,7 +1842,6 @@ fn bench_prime_single_rows() {
         18_446_744_073_709_551_556,
         0xc107,
     );
-    prime_single_row_panel::<RowP2>("rowp2", 2, Elem::<RowP2>::from_raw(1), 1, 0xc108);
 }
 
 /// Four-byte generic residue elementwise products at two resident lengths.
@@ -1834,14 +1859,14 @@ fn bench_prime_elementwise() {
 /// four-prepared-gathers control. Rows the kernel rejects print no direct
 /// cell; the production column keeps the selector.
 fn bench_prime_matrix() {
-    prime_matrix_panel::<1_000_000_007>("word1e9p7", &[4, 8, 16, 32], 0xd001);
-    prime_matrix_panel::<65_537>("word65537", &[4, 8, 16, 32], 0xd004);
-    prime_matrix_panel::<1_280_000_003>("word1280000003", &[4, 8, 16, 32], 0xd002);
-    prime_matrix_panel::<4_294_967_291>("wordmax", &[4, 8, 16, 32], 0xd003);
-    prime_matrix_panel::<858_993_433>("word858m", &[4, 8, 16, 32], 0xd005);
-    prime_matrix_panel::<536_870_909>("word536m", &[4, 8, 16, 32], 0xd006);
-    prime_matrix_panel::<268_435_399>("word268m", &[4, 8, 16, 32], 0xd007);
-    prime_matrix_panel::<67_108_859>("word67m", &[4, 8, 16, 32], 0xd008);
+    prime_matrix_panel::<Word1e9p7>("word1e9p7", 1_000_000_007, &[4, 8, 16, 32], 0xd001);
+    prime_matrix_panel::<Word65537>("word65537", 65_537, &[4, 8, 16, 32], 0xd004);
+    prime_matrix_panel::<Word1280000003>("word1280000003", 1_280_000_003, &[4, 8, 16, 32], 0xd002);
+    prime_matrix_panel::<WordMax>("wordmax", 4_294_967_291, &[4, 8, 16, 32], 0xd003);
+    prime_matrix_panel::<Word858m>("word858m", 858_993_433, &[4, 8, 16, 32], 0xd005);
+    prime_matrix_panel::<Word536m>("word536m", 536_870_909, &[4, 8, 16, 32], 0xd006);
+    prime_matrix_panel::<Word268m>("word268m", 268_435_399, &[4, 8, 16, 32], 0xd007);
+    prime_matrix_panel::<Word67m>("word67m", 67_108_859, &[4, 8, 16, 32], 0xd008);
 }
 
 /// Remaining panels: the direct-kernel prime comparisons and the

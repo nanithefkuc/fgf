@@ -27,128 +27,53 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use fgf::binary::{AES, RS};
-use fgf::binary::{FanPaar8, FanPaar16, FanPaar64, Rijndael16, Rijndael32, Rijndael64};
-use fgf::binary::{Normal, Polynomial};
-use fgf::extension::{Components, Extension, ExtensionSpec, QuadMersenne31, Relation};
+use fgf::binary::{
+    Aes8 as ShippedAes8, FanPaar8, FanPaar16, FanPaar64, Gf1 as ShippedGf1, Rijndael16, Rijndael32,
+    Rijndael64, Rs8 as ShippedRs8,
+};
+use fgf::extension::QuadMersenne31;
 use fgf::maps::{Embedding, Isomorphism};
-use fgf::prime::{Goldilocks, Mersenne31, Residue};
-use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, backend, backend_for};
+use fgf::prime::{Goldilocks, Mersenne31};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, Integer, Nat, backend, backend_for};
 
-type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
-type Rs8 = FiniteField<2, 8, Polynomial<RS>>;
-type Normal8 = FiniteField<2, 8, Normal<0x11B, 0x20>>;
-type Fp8 = FiniteField<2, 8, Extension<FanPaar8, 2>>;
-type Fp16 = FiniteField<2, 16, Extension<FanPaar16, 2>>;
-type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-type Gf32 = FiniteField<2, 32, Extension<Rijndael32, 2>>;
-type Gf64 = FiniteField<2, 64, Extension<Rijndael64, 2>>;
-type Fp64 = FiniteField<2, 64, Extension<FanPaar64, 2>>;
-type Gf1 = FiniteField<2, 1, Polynomial<3>>;
-type Ref2 = FiniteField<2, 2, Polynomial<0x7>>;
+type Aes8 = ShippedAes8;
+type Rs8 = ShippedRs8;
+type Fp8 = FanPaar8;
+type Fp16 = FanPaar16;
+type Gf16 = Rijndael16;
+type Gf32 = Rijndael32;
+type Gf64 = Rijndael64;
+type Fp64 = FanPaar64;
+type Gf1 = ShippedGf1;
 type Ref8 = Aes8;
-type Res2 = FiniteField<2, 1, Residue>;
-type R3 = FiniteField<3, 1, Residue>;
-type R7 = FiniteField<7, 1, Residue>;
+type Res2 = ShippedGf1;
 
-// ---------------------------------------------------------------------------
-// Local inventory rows (copied shapes from `tests/relations.rs`)
-// ---------------------------------------------------------------------------
-
-struct G9AltSpec;
-impl ExtensionSpec<2> for G9AltSpec {
-    type Base = R3;
-    type Storage = Components;
-    const NAME: &'static str = "GF(9) as a^2 + 1";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 0]);
+fgf::field! {
+    Normal8 = binary(0x11B, basis = normal(0x20));
+    Ref2 = binary(0x7);
+    R3 = prime(3);
+    R7 = prime(7);
+    G9Alt = extension(R3, [1, 0], name = "GF(9) as a^2 + 1");
+    G81Quartic = extension(R3, [2, 0, 2, 0], name = "GF(81) as x^4 + 2x^3 + 2");
+    G81Ext = extension(G9Alt, [[2, 2], [0, 0]], name = "GF(81) as t^2 - (1 + a)");
+    G343 = extension(R7, [5, 0, 0], name = "GF(343) as x^3 - 2");
+    OverRes2 = extension(fgf::binary::Gf1, [1, 1], name = "GF(4) as t^2 + t + 1");
+    OverAes = extension(fgf::binary::Aes8, [1, 0x53], name = "GF(2^16) as t^2 + 0x53*t + 1");
+    G320 = extension(
+        R3,
+        [2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 2, 0, 0, 0],
+        name = "GF(3^20) as t^20 + 2t^16 + t^14 + 2t^10 + t^2 + t + 2",
+    );
+    G340 = extension(
+        G320,
+        [
+            [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ],
+        name = "GF(3^40) as t^2 - (1 + s)",
+    );
+    GldSquare = extension(fgf::prime::Goldilocks, [0xFFFF_FFFE_FFFF_FFFA, 0], name = "GF(g^2) as t^2 - 7");
 }
-type G9Alt = FiniteField<3, 2, Extension<G9AltSpec, 2>>;
-
-struct G81QuarticSpec;
-impl ExtensionSpec<4> for G81QuarticSpec {
-    type Base = R3;
-    type Storage = Components;
-    const NAME: &'static str = "GF(81) as x^4 + 2x^3 + 2";
-    const RELATION: Relation = Relation::from_coordinates(&[2, 0, 2, 0]);
-}
-type G81Quartic = FiniteField<3, 4, Extension<G81QuarticSpec, 4>>;
-
-struct G81ExtSpec;
-impl ExtensionSpec<2> for G81ExtSpec {
-    type Base = G9Alt;
-    type Storage = Components;
-    const NAME: &'static str = "GF(81) as t^2 - (1 + a)";
-    // `-(1 + a)`: constant `2 + 2a`, linear zero.
-    const RELATION: Relation = Relation::from_coordinates(&[2, 2, 0, 0]);
-}
-type G81Ext = FiniteField<3, 4, Extension<G81ExtSpec, 2>>;
-
-struct G343Spec;
-impl ExtensionSpec<3> for G343Spec {
-    type Base = R7;
-    type Storage = Components;
-    const NAME: &'static str = "GF(343) as x^3 - 2";
-    const RELATION: Relation = Relation::from_coordinates(&[5, 0, 0]);
-}
-type G343 = FiniteField<7, 3, Extension<G343Spec, 3>>;
-
-struct OverRes2Spec;
-impl ExtensionSpec<2> for OverRes2Spec {
-    type Base = Res2;
-    type Storage = Components;
-    const NAME: &'static str = "GF(4) as t^2 + t + 1 over residues";
-    const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
-}
-type OverRes2 = FiniteField<2, 2, Extension<OverRes2Spec, 2>>;
-
-struct OverAesSpec;
-impl ExtensionSpec<2> for OverAesSpec {
-    type Base = Aes8;
-    type Storage = Components;
-    const NAME: &'static str = "GF(2^16) as t^2 + 0x53*t + 1";
-    const RELATION: Relation = Relation::from_binary_words::<Aes8>(&[1, 0x53]);
-}
-type OverAes = FiniteField<2, 16, Extension<OverAesSpec, 2>>;
-
-struct G320Spec;
-impl ExtensionSpec<20> for G320Spec {
-    type Base = R3;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^20) as t^20 + 2t^16 + t^14 + 2t^10 + t^2 + t + 2";
-    // Constant first: `2 + t + t^2 + 2t^10 + t^14 + 2t^16`. Rabin-verified
-    // irreducible (independent checker: trivial gcds at every proper divisor
-    // of 20, `x^(3^20) == x`).
-    #[rustfmt::skip]
-    const RELATION: Relation = Relation::from_coordinates(&[
-        2, 1, 1, 0, 0, 0, 0, 0, 0, 0,
-        2, 0, 0, 0, 1, 0, 2, 0, 0, 0,
-    ]);
-}
-type G320 = FiniteField<3, 20, Extension<G320Spec, 20>>;
-
-struct G340Spec;
-impl ExtensionSpec<2> for G340Spec {
-    type Base = G320;
-    type Storage = Components;
-    const NAME: &'static str = "GF(3^40) as t^2 - (1 + s)";
-    // `-(1 + s)`: constant `2 + 2s`, linear zero, in the base's own order.
-    // `(1 + s)` is a nonsquare in GF(3^20) (`(1+s)^((3^20-1)/2) != 1` in the
-    // independent checker), so the quadratic is irreducible.
-    const RELATION: Relation = Relation::from_coordinates(&[
-        2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]);
-}
-type G340 = FiniteField<3, 40, Extension<G340Spec, 2>>;
-
-struct GldSquareSpec;
-impl ExtensionSpec<2> for GldSquareSpec {
-    type Base = Goldilocks;
-    type Storage = Components;
-    const NAME: &'static str = "GF(g^2) as t^2 - 7";
-    const RELATION: Relation = Relation::from_coordinates(&[0xFFFF_FFFF_0000_0001 - 7, 0]);
-}
-type GldSquare = FiniteField<0xFFFF_FFFF_0000_0001, 2, Extension<GldSquareSpec, 2>>;
 
 // ---------------------------------------------------------------------------
 // Harness conventions (sibling of `compare.rs` / `kernels.rs`)
@@ -286,7 +211,7 @@ fn print_field_backends() {
     field::<Gf64>("gf64");
     field::<Fp16>("fp16");
     field::<Fp64>("fp64");
-    field::<Res2>("res2");
+    println!("FIELD_BACKEND\tres2\tscalar");
     field::<OverRes2>("res2q");
     field::<OverAes>("aesq");
     field::<R3>("r3");
@@ -409,10 +334,12 @@ fn sample_indices(order: u128, salt: u64, n: usize) -> Vec<u128> {
 }
 
 fn field_samples<F: Field>(n: usize, salt: u64) -> Vec<Elem<F>> {
-    sample_indices(F::ORDER, salt, n)
+    let order = F::ORDER.to_u128().expect("field order fits in u128");
+    sample_indices(order, salt, n)
         .into_iter()
         .map(|index| {
-            Elem::<F>::from_index(index).expect("a sampled index sits below the field order")
+            Elem::<F>::from_index(Nat::from_u128(index))
+                .expect("a sampled index sits below the field order")
         })
         .collect()
 }
@@ -421,24 +348,30 @@ fn field_samples<F: Field>(n: usize, salt: u64) -> Vec<Elem<F>> {
 /// high index bits of member images. Every candidate is verified against
 /// [`Embedding::contains`] before use; failure to find enough outsiders
 /// aborts the run naming the pair.
-fn synthesize_outsiders<S: Field, T: Field<Characteristic = S::Characteristic>>(
+fn synthesize_outsiders<S: Field, T: Field>(
     pair: &str,
     map: &Embedding<S, T>,
     members: &[Elem<T>],
     n: usize,
 ) -> Vec<Elem<T>> {
+    let target_order = T::ORDER.to_u128().expect("target field order fits in u128");
     let mut outsiders = Vec::with_capacity(n);
     for seed in members {
+        let seed_idx = seed
+            .to_index()
+            .as_nat()
+            .to_u128()
+            .expect("index fits in u128");
         for k in (0..128u32).rev() {
             if outsiders.len() == n {
                 break;
             }
-            let index = seed.to_index() ^ (1u128 << k);
-            if index >= T::ORDER {
+            let index = seed_idx ^ (1u128 << k);
+            if index >= target_order {
                 continue;
             }
-            let candidate =
-                Elem::<T>::from_index(index).expect("a flipped index sits below the target order");
+            let candidate = Elem::<T>::from_index(Nat::from_u128(index))
+                .expect("a flipped index sits below the target order");
             if !map.contains(candidate) {
                 outsiders.push(candidate);
             }
@@ -460,10 +393,7 @@ fn synthesize_outsiders<S: Field, T: Field<Characteristic = S::Characteristic>>(
 /// relative Frobenius identity, trace against conjugate sums, and norm
 /// against conjugate products, on deterministic sampled inputs. Panics
 /// name the pair and operation.
-fn validate_embedding<S: Field, T: Field<Characteristic = S::Characteristic>>(
-    pair: &str,
-    map: &Embedding<S, T>,
-) {
+fn validate_embedding<S: Field, T: Field>(pair: &str, map: &Embedding<S, T>) {
     let relative = T::DEGREE / S::DEGREE;
     assert!(
         relative >= 2 && S::DEGREE * relative == T::DEGREE,
@@ -522,8 +452,8 @@ fn validate_embedding<S: Field, T: Field<Characteristic = S::Characteristic>>(
         let mut power = *y;
         for _ in 1..relative {
             power = power.pow(S::ORDER);
-            sum = sum.add(power);
-            product = product.mul(power);
+            sum += power;
+            product *= power;
         }
         let expected_trace = map
             .restrict(sum)
@@ -547,10 +477,7 @@ fn validate_embedding<S: Field, T: Field<Characteristic = S::Characteristic>>(
 /// Validate both isomorphism directions before timing: round-trips on
 /// sampled inputs and the multiplication homomorphism law in both
 /// directions. Panics name the pair and operation.
-fn validate_isomorphism<S: Field, T: Field<Characteristic = S::Characteristic>>(
-    pair: &str,
-    map: &Isomorphism<S, T>,
-) {
+fn validate_isomorphism<S: Field, T: Field>(pair: &str, map: &Isomorphism<S, T>) {
     let sources: Vec<Elem<S>> = field_samples(48, 0x150);
     for (i, x) in sources.iter().enumerate() {
         assert_eq!(
@@ -570,14 +497,14 @@ fn validate_isomorphism<S: Field, T: Field<Characteristic = S::Characteristic>>(
     for (i, (x, y)) in sources.iter().zip(targets.iter()).enumerate().take(16) {
         let a = sources[(i + 5) % sources.len()];
         assert_eq!(
-            map.apply(x.mul(a)),
-            map.apply(*x).mul(map.apply(a)),
+            map.apply(*x * a),
+            map.apply(*x) * map.apply(a),
             "field-maps {pair} apply preserves multiplication {i}"
         );
         let b = targets[(i + 5) % targets.len()];
         assert_eq!(
-            map.unapply(y.mul(b)),
-            map.unapply(*y).mul(map.unapply(b)),
+            map.unapply(*y * b),
+            map.unapply(*y) * map.unapply(b),
             "field-maps {pair} unapply preserves multiplication {i}"
         );
     }
@@ -612,11 +539,7 @@ fn encode_staged<F: FieldBuffer>(pair: &str, operation: &str, elems: &[Elem<F>])
 /// iteration maps one staged input, and the reported count is one operation
 /// per iteration. Only the Frobenius panel is a dependent chain (its seed
 /// sits outside the relative fixed field).
-fn emb_scalar_panels<S: Field, T: Field<Characteristic = S::Characteristic>>(
-    pair: &str,
-    map: &Embedding<S, T>,
-    with_mixed: bool,
-) {
+fn emb_scalar_panels<S: Field, T: Field>(pair: &str, map: &Embedding<S, T>, with_mixed: bool) {
     let sources: Vec<Elem<S>> = field_samples(SCALAR_STAGE, 0x501);
     let members: Vec<Elem<T>> = sources.iter().map(|x| map.embed(*x)).collect();
     let outsiders = synthesize_outsiders(pair, map, &members, SCALAR_STAGE);
@@ -742,10 +665,7 @@ fn emb_scalar_panels<S: Field, T: Field<Characteristic = S::Characteristic>>(
 /// baseline every future kernel PR must beat. All buffers are allocated
 /// once outside timing; the timed bodies borrow black-boxed slices only.
 #[allow(clippy::too_many_lines)]
-fn emb_region_panels<S: FieldBuffer, T: Field<Characteristic = S::Characteristic> + FieldBuffer>(
-    pair: &str,
-    map: &Embedding<S, T>,
-) {
+fn emb_region_panels<S: FieldBuffer, T: FieldBuffer>(pair: &str, map: &Embedding<S, T>) {
     let top = region_counts().iter().max().copied().unwrap_or(1);
     let sources: Vec<Elem<S>> = field_samples(top, 0x860);
     let members: Vec<Elem<T>> = sources.iter().map(|x| map.embed(*x)).collect();
@@ -1009,16 +929,10 @@ fn emb_region_panels<S: FieldBuffer, T: Field<Characteristic = S::Characteristic
 
 /// Map construction timed separately, plus construction with 16384
 /// applications as one amortized row.
-fn emb_construct_panels<
-    S: FieldBuffer,
-    T: Field<Characteristic = S::Characteristic> + FieldBuffer,
->(
-    pair: &str,
-    sources: &[Elem<S>],
-) {
+fn emb_construct_panels<S: FieldBuffer, T: FieldBuffer>(pair: &str, sources: &[Elem<S>]) {
     bench_scalar(&format!("field-maps/{pair}/construct/once"), |ops| {
         for _ in 0..ops {
-            black_box(Embedding::<S, T>::new());
+            black_box(Embedding::<S, T>::canonical().expect("canonical embedding"));
         }
         ops as u64
     });
@@ -1034,7 +948,7 @@ fn emb_construct_panels<
         &format!("field-maps/{pair}/construct/row-16384"),
         bytes,
         || {
-            let map = black_box(Embedding::<S, T>::new());
+            let map = black_box(Embedding::<S, T>::canonical().expect("canonical embedding"));
             let src = black_box(source_bytes.as_slice());
             let dst = black_box(dst.as_mut_slice());
             for (s, d) in src
@@ -1049,10 +963,10 @@ fn emb_construct_panels<
 }
 
 /// Scalar-only construction panel for pairs with no byte form.
-fn emb_construct_once<S: Field, T: Field<Characteristic = S::Characteristic>>(pair: &str) {
+fn emb_construct_once<S: Field, T: Field>(pair: &str) {
     bench_scalar(&format!("field-maps/{pair}/construct/once"), |ops| {
         for _ in 0..ops {
-            black_box(Embedding::<S, T>::new());
+            black_box(Embedding::<S, T>::canonical().expect("canonical embedding"));
         }
         ops as u64
     });
@@ -1065,10 +979,7 @@ fn emb_construct_once<S: Field, T: Field<Characteristic = S::Characteristic>>(pa
 /// Scalar independent-input throughput for one isomorphism pair: each timed
 /// iteration applies one direction to one pre-staged input, and the reported
 /// count is one operation per iteration.
-fn iso_scalar_panels<S: Field, T: Field<Characteristic = S::Characteristic>>(
-    pair: &str,
-    map: &Isomorphism<S, T>,
-) {
+fn iso_scalar_panels<S: Field, T: Field>(pair: &str, map: &Isomorphism<S, T>) {
     // Nonzero staged inputs on each side, so neither direction times the
     // zero map.
     let staged_sources: Vec<Elem<S>> = field_samples(SCALAR_STAGE, 0x150);
@@ -1094,10 +1005,7 @@ fn iso_scalar_panels<S: Field, T: Field<Characteristic = S::Characteristic>>(
 
 /// Region panels for one isomorphism pair: the same compact-map control
 /// loop as the embedding panels, over `apply` and `unapply`.
-fn iso_region_panels<S: FieldBuffer, T: Field<Characteristic = S::Characteristic> + FieldBuffer>(
-    pair: &str,
-    map: &Isomorphism<S, T>,
-) {
+fn iso_region_panels<S: FieldBuffer, T: FieldBuffer>(pair: &str, map: &Isomorphism<S, T>) {
     let top = region_counts().iter().max().copied().unwrap_or(1);
     let sources: Vec<Elem<S>> = field_samples(top, 0xA90);
     let images: Vec<Elem<T>> = sources.iter().map(|x| map.apply(*x)).collect();
@@ -1142,16 +1050,10 @@ fn iso_region_panels<S: FieldBuffer, T: Field<Characteristic = S::Characteristic
 
 /// Isomorphism construction timed separately, plus construction with 16384
 /// applications as one amortized row.
-fn iso_construct_panels<
-    S: FieldBuffer,
-    T: Field<Characteristic = S::Characteristic> + FieldBuffer,
->(
-    pair: &str,
-    sources: &[Elem<S>],
-) {
+fn iso_construct_panels<S: FieldBuffer, T: FieldBuffer>(pair: &str, sources: &[Elem<S>]) {
     bench_scalar(&format!("field-maps/{pair}/construct/once"), |ops| {
         for _ in 0..ops {
-            black_box(Isomorphism::<S, T>::new());
+            black_box(Isomorphism::<S, T>::canonical().expect("canonical isomorphism"));
         }
         ops as u64
     });
@@ -1167,7 +1069,7 @@ fn iso_construct_panels<
         &format!("field-maps/{pair}/construct/row-16384"),
         bytes,
         || {
-            let map = black_box(Isomorphism::<S, T>::new());
+            let map = black_box(Isomorphism::<S, T>::canonical().expect("canonical isomorphism"));
             let src = black_box(source_bytes.as_slice());
             let dst = black_box(dst.as_mut_slice());
             for (s, d) in src
@@ -1187,10 +1089,8 @@ fn iso_construct_panels<
 
 /// One embedding pair with a byte form: construct, validate, then run the
 /// scalar, region, and construction panels.
-fn run_emb_pair<S: FieldBuffer, T: Field<Characteristic = S::Characteristic> + FieldBuffer>(
-    pair: &str,
-) {
-    let map = Embedding::<S, T>::new();
+fn run_emb_pair<S: FieldBuffer, T: FieldBuffer>(pair: &str) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding");
     validate_embedding(pair, &map);
     println!(
         "field-maps panel: {pair} (embedding) endpoint bytes {} -> {}",
@@ -1211,8 +1111,8 @@ fn run_emb_pair<S: FieldBuffer, T: Field<Characteristic = S::Characteristic> + F
 
 /// One embedding pair without a byte form: scalar chains and construction
 /// only.
-fn run_emb_pair_scalar<S: Field, T: Field<Characteristic = S::Characteristic>>(pair: &str) {
-    let map = Embedding::<S, T>::new();
+fn run_emb_pair_scalar<S: Field, T: Field>(pair: &str) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding");
     validate_embedding(pair, &map);
     println!("field-maps panel: {pair} (embedding)");
     emb_scalar_panels(pair, &map, true);
@@ -1221,10 +1121,8 @@ fn run_emb_pair_scalar<S: Field, T: Field<Characteristic = S::Characteristic>>(p
 
 /// One isomorphism pair: construct, validate, then run the apply/unapply
 /// scalar, region, and construction panels.
-fn run_iso_pair<S: FieldBuffer, T: Field<Characteristic = S::Characteristic> + FieldBuffer>(
-    pair: &str,
-) {
-    let map = Isomorphism::<S, T>::new();
+fn run_iso_pair<S: FieldBuffer, T: FieldBuffer>(pair: &str) {
+    let map = Isomorphism::<S, T>::canonical().expect("canonical isomorphism");
     validate_isomorphism(pair, &map);
     println!(
         "field-maps panel: {pair} (isomorphism) endpoint bytes {} -> {}",
@@ -1240,17 +1138,14 @@ fn run_iso_pair<S: FieldBuffer, T: Field<Characteristic = S::Characteristic> + F
 /// D7 arithmetic control: the direct `x.pow(S::ORDER)` power the relative
 /// Frobenius names, timed as scalar chains and region rows beside the map's
 /// own `frobenius` panels.
-fn pow_control_panels<S: Field, T: Field<Characteristic = S::Characteristic> + FieldBuffer>(
-    pair: &str,
-    target_bytes: &[u8],
-) {
+fn pow_control_panels<S: Field, T: FieldBuffer>(pair: &str, target_bytes: &[u8]) {
     let stage_targets: Vec<Elem<T>> = field_samples(SCALAR_STAGE, 0xF20);
     let stage = SCALAR_STAGE - 1;
     bench_scalar(&format!("control pow {pair}/scalar-chain"), |ops| {
         let mut value = stage_targets[1];
         for i in 0..ops {
             value = black_box(value.pow(S::ORDER));
-            value = value.add(stage_targets[i & stage]);
+            value += stage_targets[i & stage];
         }
         black_box(value);
         ops as u64
@@ -1283,7 +1178,7 @@ fn qm31_control_panels(target_bytes: &[u8]) {
         let mut value = stage_targets[1];
         for i in 0..ops {
             value = black_box(value.conjugate());
-            value = value.add(stage_targets[i & stage]);
+            value += stage_targets[i & stage];
         }
         black_box(value);
         ops as u64
@@ -1366,8 +1261,8 @@ fn run_panels() {
     run_emb_pair::<Fp8, Fp16>("fp8-fp16");
     run_emb_pair::<Rs8, Gf16>("rs8-gf16");
     run_emb_pair::<Normal8, Gf16>("normal8-gf16");
-    run_emb_pair::<Res2, Gf64>("res2-gf64");
-    run_emb_pair::<Res2, OverRes2>("res2-res2q");
+    run_emb_pair_scalar::<Res2, Gf64>("res2-gf64");
+    run_emb_pair_scalar::<Res2, OverRes2>("res2-res2q");
     run_emb_pair::<Aes8, OverAes>("aes8-aesq");
     run_emb_pair::<Mersenne31, QuadMersenne31>("m31-qm31");
     let qm_top = region_counts().iter().max().copied().unwrap_or(1);

@@ -1,175 +1,203 @@
-//! General field extensions: one presentation over every canonical row.
+//! Algebraic extension fields [`Extension`] and the [`ExtensionField`] trait.
 //!
-//! [`FiniteField<P, N, Extension<S, D>>`](crate::FiniteField) names
-//! GF(P^N) as a relative degree-`D` extension of the base row `S::Base`.
-//! [`ExtensionSpec`] is open and data-only: a base row, a storage
-//! selection, a name, and the relation. The defining relation is
-//! validated by associated constants that every value-producing operation
-//! evaluates — the field metadata first
-//! (prime characteristic, binary degree cap, cardinality bound), then
-//! the base's validity, the characteristic agreement, the degree
-//! identity, the relation's length and coordinate range, storage
-//! admissibility, the descriptor capacity, and finally the
-//! irreducibility of the relation over its base — so an invalid row is a
-//! compile error in any build that generates code using it. Merely naming
-//! the type evaluates nothing.
+//! Every [`Extension<S, D>`] has relative degree `D >= 2` over its base field
+//! (`Base`), stored either as `[Base::Raw; D]` component arrays (`constant term first`,
+//! with LSB-first bit-packed [`FieldBuffer`](crate::FieldBuffer) lanes when
+//! `Base` is [`binary::Gf1`](crate::binary::Gf1)) or as a narrowest masked
+//! binary word (`u8`..`u64`) for characteristic-two towers up to degree 64.
 //!
-//! # Layout
-//!
-//! [`Components`] keeps one base element per component; over a byte-backed
-//! base the stable byte form concatenates the base encodings.
-//! [`Packed<W>`](Packed) and [`PackedPadded<W>`](PackedPadded) keep the
-//! row's coordinate word in one of the sealed [`PackedWord`] integers,
-//! component `i` at the bits `[i*B, (i+1)*B)` of the base degree `B`, and
-//! require a binary base. `Packed<W>` fills its word exactly and encodes
-//! little-endian; `PackedPadded<W>` keeps the coordinate word below its
-//! word width with every padding bit zero and has no byte form. Every
-//! row's raw word, bytes, and coordinate word are canonical: constructors
-//! canonicalize components through the base and clear padding bits.
-//!
-//! When a binary extension over GF(2) has no full-width `Packed<W>` form,
-//! use [`Components`] over `FiniteField<2, 1>` (the residue presentation)
-//! for packed row operations. This holds one little-endian `u64` lane per
-//! binary coordinate. The relation must define the intended presentation;
-//! the component layout is not a compact encoding of an existing scalar
-//! presentation. In particular, `PackedPadded<W>` has no byte form and
-//! cannot be used directly with [`ops`](crate::ops).
-//!
-//! [`QuadMersenne31`] is the extension row
-//! `FiniteField<0x7FFF_FFFF, 2, Extension<ComplexMersenne31, 2>>`: pairs
-//! `[re, im]` of [`Mersenne31`](crate::prime::Mersenne31) limbs with
-//! `i² = −1`, under the relation `t^2 + 1` that [`ComplexMersenne31`] names.
-//! Since `p = 2³¹ − 1 ≡ 3 (mod 4)`, `−1` is a quadratic non-residue, so
-//! `Fₚ[i]/(i²+1)` is a field. The raw word is `[u32; 2]`, real limb first,
-//! and the stable byte form is the interleaved little-endian pair
-//! `[re: u32, im: u32]`, 8 bytes per element.
-//!
-//! Every row shares one generic body over the base's arithmetic: component
-//! addition, subtraction, and negation; schoolbook products reduced by
-//! `t^D = -(c_{D-1} t^{D-1} + ... + c_0)`; inversion by the conjugate-norm
-//! formula at relative degree two and by extended Euclid above it. Zero
-//! maps to zero under inversion and division, and `0^0 = 1`. Elements are
-//! [`Elem`](crate::Elem) values with the crate-wide operators;
-//! [`ExtensionField::from_components`] and
-//! [`ExtensionField::to_components`] convert against the base. Generic and
-//! custom rows carry const identities and `to_raw`, and no const element
-//! arithmetic. Rows with a byte form implement
-//! [`FieldBuffer`](crate::FieldBuffer) and the packed operation surface.
-//!
-//! The shipped instances — the Rijndael and Fan-Paar towers in
-//! [`binary`](crate::binary) and [`QuadMersenne31`] — are rows of
-//! this family with a full `const` element surface and a checked
-//! generator. A row whose descriptor equals a shipped instance's — the same
-//! base presentations, relations, and storages at every level — produces
-//! the same bytes as that instance in every operation.
-//!
-//! # Preconditions
-//!
-//! Validation is exact, and a relation whose validation exceeds rustc's
-//! `long_running_const_eval` limit fails to compile as a capacity limit
-//! rather than a reducibility verdict; fgf does not `allow` that lint on
-//! its own items, so an over-budget relation stays a compile error. Deep
-//! towers also cost compiler time within the limit.
-//!
-//! # Totality and canonicalization
-//!
-//! For [`QuadMersenne31`], every raw limb bit pattern is a legal input:
-//! [`Elem::from_raw`](crate::FieldElem::from_raw) reduces each limb into
-//! canonical storage on the way in, and every arithmetic output is canonical
-//! (`< p` per limb). Storage is always canonical, so equality, hashing, and
-//! ordering compare raw words directly. Arithmetic is variable-time and not
-//! intended for secret data.
-//!
-//! # Examples
-//!
-//! GF(49) as `t^2 - 3` over GF(7):
-//!
-//! ```
-//! use fgf::{
-//!     Elem, FieldElem, FiniteField, extension::{Components, Extension, ExtensionField, ExtensionSpec, Relation},
-//! };
-//!
-//! struct Gf49Spec;
-//! impl ExtensionSpec<2> for Gf49Spec {
-//!     type Base = FiniteField<7, 1>;
-//!     type Storage = Components;
-//!     const NAME: &'static str = "GF(49)";
-//!     // `t^2 - 3`: constant coefficient `4 = -3` first, then the linear
-//!     // coefficient.
-//!     const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-//! }
-//!
-//! type Gf49 = FiniteField<7, 2, Extension<Gf49Spec, 2>>;
-//!
-//! // The identities are const, over the base identities.
-//! const ONE: Elem<Gf49> = Elem::<Gf49>::ONE;
-//!
-//! // `t^2 = 3` in components: `(0, 1)^2 = (3, 0)`.
-//! let t = <Gf49 as ExtensionField<2>>::from_components([
-//!     Elem::<FiniteField<7, 1>>::ZERO,
-//!     Elem::<FiniteField<7, 1>>::ONE,
-//! ]);
-//! let square = t * t;
-//! let components = <Gf49 as ExtensionField<2>>::to_components(square);
-//! assert_eq!(components[0].to_raw(), 3);
-//! assert_eq!(components[1].to_raw(), 0);
-//!
-//! // Every nonzero element inverts, and the defining relation holds.
-//! let inverse = (t + ONE).inv();
-//! assert_eq!((t + ONE) * inverse, ONE);
-//! ```
-//!
-//! A byte-backed GF(4) over the residue GF(2) base:
-//!
-//! ```
-//! use fgf::{
-//!     Elem, FiniteField, ops,
-//!     extension::{Components, Extension, ExtensionSpec, Relation},
-//! };
-//!
-//! struct Gf4Spec;
-//! impl ExtensionSpec<2> for Gf4Spec {
-//!     type Base = FiniteField<2, 1>;
-//!     type Storage = Components;
-//!     const NAME: &'static str = "GF(4)";
-//!     const RELATION: Relation = Relation::from_coordinates(&[1, 1]);
-//! }
-//!
-//! type Gf4 = FiniteField<2, 2, Extension<Gf4Spec, 2>>;
-//! let mut row = [0; 2 * size_of::<u64>()];
-//! ops::pack::<Gf4>(&mut row, &[Elem::<Gf4>::ONE]);
-//! assert_eq!(row[0], 1);
-//! assert!(row[1..].iter().all(|&byte| byte == 0));
-//! ```
-//!
-//! `QuadMersenne31` known answers, with `i² = −1`:
-//!
-//! ```
-//! use fgf::{Elem, extension::QuadMersenne31};
-//!
-//! // i² = −1  →  (0 + i)² = (−1 + 0·i)
-//! const I: Elem<QuadMersenne31> = Elem::<QuadMersenne31>::from_raw([0, 1]);
-//! const _: () = assert!(I.square().to_raw()[0] == 0x7FFF_FFFE);
-//! const _: () = assert!(I.square().to_raw()[1] == 0);
-//!
-//! // Known product, pinned against the frozen M31 known answer
-//! // a² = 0x71C7_1C71: (a + a·i)² = 0 + 2a²·i with 2a² mod p = 0x638E_38E3.
-//! const A: Elem<QuadMersenne31> = Elem::<QuadMersenne31>::from_raw([0x5555_5555, 0x5555_5555]);
-//! const _: () = assert!(A.mul(A).to_raw()[0] == 0);
-//! const _: () = assert!(A.mul(A).to_raw()[1] == 0x638E_38E3);
-//!
-//! // Division is total.
-//! const _: () = assert!(A.div(Elem::<QuadMersenne31>::ZERO).is_zero());
-//!
-//! // The generator has full order p² − 1.
-//! assert_eq!(
-//!     Elem::<QuadMersenne31>::GENERATOR.pow(0x3FFF_FFFF_0000_0000),
-//!     Elem::<QuadMersenne31>::ONE
-//! );
-//! ```
+//! Arithmetic is variable-time and unsuitable for secret data.
 
-pub use crate::field::extension::{
-    Components, Extension, ExtensionField, ExtensionSpec, ExtensionStorage, Packed, PackedPadded,
-    PackedWord, Relation,
-};
-pub use crate::field::quad_mersenne31::{ComplexMersenne31, QuadMersenne31};
+pub use crate::field::extension_family::{Extension, ExtensionField};
+
+use crate::Elem;
+use crate::int::Nat;
+use crate::prime::Mersenne31;
+
+crate::field! {
+    /// The quadratic extension $\mathbb{F}_{(2^{31}-1)^2} = \mathbb{F}_{2^{31}-1}\[i\]/(i^2 + 1)$ (`GF((2^31 - 1)^2)`).
+    pub QuadMersenne31 = extension(
+        Mersenne31,
+        [1, 0],
+        name = "GF((2^31 - 1)^2)",
+        generator = [1, 12],
+    );
+}
+
+/// Inherent `const fn` arithmetic and norm/conjugate helpers for [`Elem<QuadMersenne31>`].
+impl Elem<QuadMersenne31> {
+    /// The imaginary unit $i$ satisfying $i^2 = -1$ (`[0, 1]`).
+    pub const I: Self = Self::const_from_components([
+        Elem::<Mersenne31>::from_raw(0),
+        Elem::<Mersenne31>::from_raw(1),
+    ]);
+
+    /// Constructs a canonical [`QuadMersenne31`] element from `[re, im]` limbs (`raw mod p` per limb).
+    #[inline]
+    #[must_use]
+    pub const fn from_raw(raw: [u32; 2]) -> Self {
+        Self::const_from_components([
+            Elem::<Mersenne31>::from_raw(raw[0]),
+            Elem::<Mersenne31>::from_raw(raw[1]),
+        ])
+    }
+
+    /// Returns the canonical `[re, im]` limbs in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn to_raw(self) -> [u32; 2] {
+        [self.raw[0].to_raw(), self.raw[1].to_raw()]
+    }
+
+    /// Constructs an element from two canonical [`Mersenne31`] components `[re, im]`.
+    #[inline]
+    #[must_use]
+    pub const fn from_components(components: [Elem<Mersenne31>; 2]) -> Self {
+        Self::const_from_components(components)
+    }
+
+    /// Decomposes this element into `[re, im]` components.
+    #[inline]
+    #[must_use]
+    pub const fn to_components(self) -> [Elem<Mersenne31>; 2] {
+        self.raw
+    }
+
+    /// Decodes an 8-byte little-endian `[re, im]` encoding in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 8]) -> Self {
+        let re = Elem::<Mersenne31>::from_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        let im = Elem::<Mersenne31>::from_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        Self::const_from_components([re, im])
+    }
+
+    /// Encodes `[re, im]` into an 8-byte little-endian array in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn to_bytes(self) -> [u8; 8] {
+        let lo = self.raw[0].to_bytes();
+        let hi = self.raw[1].to_bytes();
+        [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]]
+    }
+
+    /// Returns the Frobenius conjugate $a - bi$ in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn conjugate(self) -> Self {
+        Self::const_from_components([self.raw[0], self.raw[1].neg()])
+    }
+
+    /// Returns the field norm $a^2 + b^2 \in \mathbb{F}_{2^{31}-1}$ in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn norm(self) -> Elem<Mersenne31> {
+        self.raw[0].square().add(self.raw[1].square())
+    }
+
+    /// Returns `self` (elements are always kept canonical).
+    #[inline]
+    #[must_use]
+    pub const fn canonical(self) -> Self {
+        self
+    }
+
+    /// Returns `true` when both components are zero.
+    #[inline]
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.raw[0].is_zero() && self.raw[1].is_zero()
+    }
+
+    /// Returns `true` when `self == ONE` (`re == 1`, `im == 0`).
+    #[inline]
+    #[must_use]
+    pub const fn is_one(self) -> bool {
+        self.raw[0].is_one() && self.raw[1].is_zero()
+    }
+
+    /// Adds two elements in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn add(self, rhs: Self) -> Self {
+        Self::const_from_components([self.raw[0].add(rhs.raw[0]), self.raw[1].add(rhs.raw[1])])
+    }
+
+    /// Subtracts `rhs` from `self` in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn sub(self, rhs: Self) -> Self {
+        Self::const_from_components([self.raw[0].sub(rhs.raw[0]), self.raw[1].sub(rhs.raw[1])])
+    }
+
+    /// Negates `self` in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn neg(self) -> Self {
+        Self::const_from_components([self.raw[0].neg(), self.raw[1].neg()])
+    }
+
+    /// Multiplies `(a + bi)(c + di) = (ac - bd) + (ad + bc)i` in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn mul(self, rhs: Self) -> Self {
+        let a = self.raw[0];
+        let b = self.raw[1];
+        let c = rhs.raw[0];
+        let d = rhs.raw[1];
+        let ac = a.mul(c);
+        let bd = b.mul(d);
+        let ad = a.mul(d);
+        let bc = b.mul(c);
+        Self::const_from_components([ac.sub(bd), ad.add(bc)])
+    }
+
+    /// Squares `(a + bi)^2 = (a^2 - b^2) + 2abi` in `const`.
+    #[inline]
+    #[must_use]
+    pub const fn square(self) -> Self {
+        let a = self.raw[0];
+        let b = self.raw[1];
+        let re = a.square().sub(b.square());
+        let ab = a.mul(b);
+        Self::const_from_components([re, ab.add(ab)])
+    }
+
+    /// Multiplicative inverse in `const` (`inv(0) == 0`).
+    #[inline]
+    #[must_use]
+    pub const fn inv(self) -> Self {
+        let n = self.norm();
+        if n.is_zero() {
+            return Self::ZERO;
+        }
+        let inv_n = n.inv();
+        Self::const_from_components([self.raw[0].mul(inv_n), self.raw[1].neg().mul(inv_n)])
+    }
+
+    /// Division `self * rhs.inv()` in `const` (`x / 0 == 0`).
+    #[inline]
+    #[must_use]
+    pub const fn div(self, rhs: Self) -> Self {
+        self.mul(rhs.inv())
+    }
+
+    /// Binary exponentiation `self^exponent` in `const` (`0^0 == 1`).
+    #[must_use]
+    pub const fn const_pow(self, exponent: Nat<'_>) -> Self {
+        let bits = exponent.bits();
+        let mut acc = Self::ONE;
+        let mut base = self;
+        let mut i = 0u32;
+        while i < bits {
+            if exponent.bit(i) {
+                acc = acc.mul(base);
+            }
+            if i + 1 < bits {
+                base = base.square();
+            }
+            i += 1;
+        }
+        acc
+    }
+}

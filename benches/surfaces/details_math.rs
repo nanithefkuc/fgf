@@ -10,7 +10,7 @@
 
 use std::hint::black_box;
 
-use fgf::Elem;
+use fgf::{Elem, FieldElem, Nat};
 
 use crate::fixture;
 use crate::registry::{self, Case, CaseCtx, Scope};
@@ -21,7 +21,7 @@ const API_TO_COMPONENTS: &[&str] = &["fgf::Elem::to_components (inherent const)"
 const API_CONJUGATE: &[&str] = &["fgf::Elem::conjugate (inherent const)"];
 const API_NORM: &[&str] = &["fgf::Elem::norm (inherent const)"];
 const API_MUL_ALPHA: &[&str] = &["fgf::Elem::mul_alpha (inherent const)"];
-const API_FROM_RESIDUE: &[&str] = &["fgf::Elem::from_residue (inherent const)"];
+const API_CONST_FROM_RESIDUE: &[&str] = &["fgf::Elem::const_from_residue (inherent const)"];
 const API_TO_RESIDUE: &[&str] = &["fgf::Elem::to_residue (inherent const)"];
 /// Repeated hot-loop work over prebuilt scalar fixtures.
 fn steady_case(
@@ -352,56 +352,59 @@ pub fn register() {
     // --- inherent residue constructors over the prime rows -------------------
 
     registry::add(steady_case(
-        API_FROM_RESIDUE,
+        API_CONST_FROM_RESIDUE,
         "m31",
-        "from-residue",
-        "from residue",
+        "const-from-residue",
+        "const from residue",
         1,
         |case, ctx| {
             type F = M31;
             const MODULUS: u64 = 0x7FFF_FFFF;
             let residue = u64::from(0x1234_5678u32);
             assert_eq!(
-                Elem::<F>::from_residue(residue),
+                Elem::<F>::const_from_residue(Nat::from_u64(residue)),
                 Ok(Elem::<F>::from_raw(0x1234_5678)),
                 "{}: residue below the modulus",
                 case.case
             );
             assert!(
-                Elem::<F>::from_residue(MODULUS).is_err(),
+                Elem::<F>::const_from_residue(Nat::from_u64(MODULUS)).is_err(),
                 "{}: the modulus is rejected",
                 case.case
             );
             registry::time(case, ctx, "scalar", || {
-                let value = Elem::<F>::from_residue(black_box(residue)).expect("valid residue");
+                let value = Elem::<F>::const_from_residue(black_box(Nat::from_u64(residue)))
+                    .expect("valid residue");
                 fixture::observe(value.to_raw());
             });
         },
     ));
 
     registry::add(steady_case(
-        API_FROM_RESIDUE,
+        API_CONST_FROM_RESIDUE,
         "gf1e9p7",
-        "from-residue",
-        "from residue",
+        "const-from-residue",
+        "const from residue",
         1,
         |case, ctx| {
             type F = Gf1e9p7;
             const MODULUS: u64 = 1_000_000_007;
-            let residue = 987_654_321u64;
+            let residue = 987_654_321u32;
             assert_eq!(
-                Elem::<F>::from_residue(residue),
+                Elem::<F>::const_from_residue(Nat::from_u64(u64::from(residue))),
                 Ok(Elem::<F>::from_raw(residue)),
                 "{}: residue below the modulus",
                 case.case
             );
             assert!(
-                Elem::<F>::from_residue(MODULUS).is_err(),
+                Elem::<F>::const_from_residue(Nat::from_u64(MODULUS)).is_err(),
                 "{}: the modulus is rejected",
                 case.case
             );
             registry::time(case, ctx, "scalar", || {
-                let value = Elem::<F>::from_residue(black_box(residue)).expect("valid residue");
+                let value =
+                    Elem::<F>::const_from_residue(black_box(Nat::from_u64(u64::from(residue))))
+                        .expect("valid residue");
                 fixture::observe(value.to_raw());
             });
         },
@@ -418,7 +421,7 @@ pub fn register() {
             let value = Elem::<F>::from_raw(0x1234_5678);
             assert_eq!(
                 value.to_residue(),
-                Some(u64::from(0x1234_5678u32)),
+                Some(0x1234_5678u32),
                 "{}: canonical limb reads back",
                 case.case
             );
@@ -445,7 +448,7 @@ pub fn register() {
             let value = Elem::<F>::from_raw(987_654_321);
             assert_eq!(
                 value.to_residue(),
-                Some(987_654_321),
+                Some(987_654_321u32),
                 "{}: canonical limb reads back",
                 case.case
             );

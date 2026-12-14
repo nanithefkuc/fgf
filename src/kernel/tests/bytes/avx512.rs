@@ -33,7 +33,7 @@ fn kernels_avx512_match_scalar() {
                 let src = &src_storage[prefix..];
                 let mut want = dst.to_vec();
                 scalar::xor(&mut want, src);
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor(dst, src);
                 assert_eq!(&*dst, want, "dispatched xor: len {len}, prefix {prefix}");
             }
         }

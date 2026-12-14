@@ -27,7 +27,7 @@ pub fn dot_product<F: FieldBuffer>(a: &[u8], b: &[u8]) -> Elem<F> {
     check_width::<F>("dot_product", "a", a.len());
     let mut acc = Elem::<F>::ZERO;
     for (x, y) in a.chunks_exact(F::BYTES).zip(b.chunks_exact(F::BYTES)) {
-        acc = acc.add(F::decode(x).mul(F::decode(y)));
+        acc += F::decode(x) * F::decode(y);
     }
     acc
 }

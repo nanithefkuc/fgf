@@ -7,7 +7,10 @@ use crate::kernel::tests::tier_gate;
 
 /// Scattered rows at ascending and reversed offsets against scalar arithmetic.
 #[allow(clippy::type_complexity)]
-fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &str) {
+fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &str)
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     if tier_gate::summon::<X64V3GfniCryptoToken>().is_none() {
         return;
     }
@@ -21,10 +24,10 @@ fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &st
             let sources: Vec<Vec<u8>> = (0..3usize)
                 .map(|t| noise(row_len, 0x900 + t as u64))
                 .collect();
-            let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<POLY>>>>> = (0..3usize)
+            let coeff_sets: Vec<Vec<Elem<Gf8Field<POLY>>>> = (0..3usize)
                 .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<POLY>(t, j)).collect())
                 .collect();
-            let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<POLY>>>], &[u8])> = coeff_sets
+            let terms: Vec<(&[Elem<Gf8Field<POLY>>], &[u8])> = coeff_sets
                 .iter()
                 .zip(&sources)
                 .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -34,7 +37,7 @@ fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &st
             let mut want = got.clone();
             for &(coeffs, src) in &terms {
                 for (j, &coeff) in coeffs.iter().enumerate() {
-                    scalar::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(
+                    scalar::mul_add::<Gf8Field<POLY>>(
                         &mut want[starts[j]..starts[j] + row_len],
                         coeff,
                         src,
@@ -42,9 +45,9 @@ fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &st
                 }
             }
             tier_gate::run_entry(
-                x86::gf8::mul_add_matrix_at_gfni_with::<NATIVE, _>,
+                x86::gf8::mul_add_matrix_at_gfni_with::<NATIVE, _, _>,
                 |token, entry| {
-                    entry(token, &mut got, row_len, &starts, &matrix);
+                    entry(token, &mut got, row_len, starts.as_slice(), &matrix);
                     assert_eq!(
                         got, want,
                         "{name} matrix_scattered: row_len {row_len}, nrows {nrows}"
@@ -58,7 +61,7 @@ fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &st
             }
             for &(coeffs, src) in &terms {
                 for (j, &coeff) in coeffs.iter().enumerate() {
-                    scalar::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(
+                    scalar::mul_add::<Gf8Field<POLY>>(
                         &mut zeroed[starts[j]..starts[j] + row_len],
                         coeff,
                         src,
@@ -66,9 +69,9 @@ fn check_gf8_scattered_gfni_rows<const POLY: u128, const NATIVE: bool>(name: &st
                 }
             }
             tier_gate::run_entry(
-                x86::gf8::mul_into_matrix_at_gfni_with::<NATIVE, _>,
+                x86::gf8::mul_into_matrix_at_gfni_with::<NATIVE, _, _>,
                 |token, entry| {
-                    entry(token, &mut overwrote, row_len, &starts, &matrix);
+                    entry(token, &mut overwrote, row_len, starts.as_slice(), &matrix);
                     assert_eq!(
                         overwrote, zeroed,
                         "{name} matrix_scattered overwrite: row_len {row_len}, nrows {nrows}"
@@ -84,7 +87,9 @@ fn check_gfni_columns<const POLY: u128, const NATIVE: bool>(
     offset: usize,
     flat_overwrite: bool,
     labels: [&str; 5],
-) {
+) where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     if tier_gate::summon::<X64V3GfniCryptoToken>().is_none() {
         return;
     }
@@ -161,7 +166,7 @@ fn check_gfni_columns<const POLY: u128, const NATIVE: bool>(
         |dst, row_len, starts, terms, want| {
             prepared_pairs!(terms, |pairs| {
                 tier_gate::run_entry(
-                    x86::gf8::mul_add_matrix_at_gfni_with::<NATIVE, _>,
+                    x86::gf8::mul_add_matrix_at_gfni_with::<NATIVE, _, _>,
                     |token, entry| {
                         entry(token, dst, row_len, starts, &pairs[..]);
                         assert_eq!(dst, want, "{}", labels[3]);
@@ -179,7 +184,7 @@ fn check_gfni_columns<const POLY: u128, const NATIVE: bool>(
         |dst, row_len, starts, terms, want| {
             prepared_pairs!(terms, |pairs| {
                 tier_gate::run_entry(
-                    x86::gf8::mul_into_matrix_at_gfni_with::<NATIVE, _>,
+                    x86::gf8::mul_into_matrix_at_gfni_with::<NATIVE, _, _>,
                     |token, entry| {
                         entry(token, dst, row_len, starts, &pairs[..]);
                         assert_eq!(dst, want, "{}", labels[4]);
@@ -238,7 +243,7 @@ fn rs_kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_add_gfni::<false>, |token, entry| {
         check_gf8_exhaustive_mul_add(
             "gf8 rs gfni",
-            |c: Elem<FiniteField<2, 8, Polynomial<RS>>>| Prepared::new(c),
+            |c: Elem<Rs8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -247,7 +252,7 @@ fn rs_kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
         check_gf8_exhaustive_mul_assign(
             "gf8 rs gfni",
-            |c: Elem<FiniteField<2, 8, Polynomial<RS>>>| Prepared::new(c),
+            |c: Elem<Rs8>| prepare_gf8(c),
             |dst, c| {
                 entry(token, dst, c);
             },
@@ -256,7 +261,7 @@ fn rs_kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
         check_gf8_exhaustive_mul_into(
             "gf8 rs gfni",
-            |c: Elem<FiniteField<2, 8, Polynomial<RS>>>| Prepared::new(c),
+            |c: Elem<Rs8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -270,15 +275,15 @@ fn rs_kernels_gfni_match_reference() {
             // destination instead of overwriting it must fail this check.
             let mut buffer = noise(NT_LEN + 1, 0x2b9);
             for &coeff in &[
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::ZERO,
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0x53),
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0xff),
+                Elem::<Rs8>::ZERO,
+                Elem::<Rs8>::ONE,
+                Elem::<Rs8>::from_raw(0x53),
+                Elem::<Rs8>::from_raw(0xff),
             ] {
                 let mut want = src.to_vec();
-                scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>(&mut want, coeff);
+                scalar::mul_assign::<Rs8>(&mut want, coeff);
                 let got = &mut buffer[offset..offset + NT_LEN];
-                entry(token, got, Prepared::new(coeff), src);
+                entry(token, got, prepare_gf8(coeff), src);
                 assert_eq!(&*got, want, "gf8 rs gfni NT mul_into: offset {offset}");
             }
         }
@@ -345,15 +350,13 @@ fn mul_add_gfni_peels_half_lane() {
                 let base = dst_storage.as_ptr().align_offset(64);
                 let dst = &mut dst_storage[base + offset..base + offset + len];
                 let src = &src_storage[offset..offset + len];
-                for coeff in
-                    [0u8, 1, 0x53, 0xff].map(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw)
-                {
+                for coeff in [0u8, 1, 0x53, 0xff].map(Elem::<Aes8>::from_raw) {
                     let mut want = dst.to_vec();
-                    scalar::mul_add::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff, src);
-                    entry(token, dst, Prepared::new(coeff), src);
+                    scalar::mul_add::<Aes8>(&mut want, coeff, src);
+                    entry(token, dst, prepare_gf8(coeff), src);
                     assert_eq!(&*dst, want, "mul_add_gfni: len {len}, offset {offset}");
                     dst.copy_from_slice(src);
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(dst, coeff);
+                    scalar::mul_assign::<Aes8>(dst, coeff);
                 }
             }
         }
@@ -366,15 +369,13 @@ fn mul_add_gfni_peels_half_lane() {
                 let base = dst_storage.as_ptr().align_offset(64);
                 let dst = &mut dst_storage[base + offset..base + offset + len];
                 let src = &src_storage[offset..offset + len];
-                for coeff in
-                    [0u8, 1, 0x53, 0xff].map(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw)
-                {
+                for coeff in [0u8, 1, 0x53, 0xff].map(Elem::<Aes8>::from_raw) {
                     let mut want = dst.to_vec();
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff);
-                    entry(token, dst, Prepared::new(coeff));
+                    scalar::mul_assign::<Aes8>(&mut want, coeff);
+                    entry(token, dst, prepare_gf8(coeff));
                     assert_eq!(&*dst, want, "mul_assign_gfni: len {len}, offset {offset}");
                     dst.copy_from_slice(src);
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(dst, coeff);
+                    scalar::mul_assign::<Aes8>(dst, coeff);
                 }
             }
         }
@@ -387,12 +388,10 @@ fn mul_add_gfni_peels_half_lane() {
                 let base = dst_storage.as_ptr().align_offset(64);
                 let dst = &mut dst_storage[base + offset..base + offset + len];
                 let src = &src_storage[offset..offset + len];
-                for coeff in
-                    [0u8, 1, 0x53, 0xff].map(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw)
-                {
+                for coeff in [0u8, 1, 0x53, 0xff].map(Elem::<Aes8>::from_raw) {
                     let mut want = src.to_vec();
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff);
-                    entry(token, dst, Prepared::new(coeff), src);
+                    scalar::mul_assign::<Aes8>(&mut want, coeff);
+                    entry(token, dst, prepare_gf8(coeff), src);
                     assert_eq!(&*dst, want, "mul_into_gfni: len {len}, offset {offset}");
                 }
             }
@@ -413,15 +412,13 @@ fn rs_mul_add_gfni_peels_half_lane() {
                 let base = dst_storage.as_ptr().align_offset(64);
                 let dst = &mut dst_storage[base + offset..base + offset + len];
                 let src = &src_storage[offset..offset + len];
-                for coeff in
-                    [0u8, 1, 0x53, 0xff].map(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw)
-                {
+                for coeff in [0u8, 1, 0x53, 0xff].map(Elem::<Rs8>::from_raw) {
                     let mut want = dst.to_vec();
-                    scalar::mul_add::<FiniteField<2, 8, Polynomial<RS>>>(&mut want, coeff, src);
-                    entry(token, dst, Prepared::new(coeff), src);
+                    scalar::mul_add::<Rs8>(&mut want, coeff, src);
+                    entry(token, dst, prepare_gf8(coeff), src);
                     assert_eq!(&*dst, want, "rs mul_add_gfni: len {len}, offset {offset}");
                     dst.copy_from_slice(src);
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>(dst, coeff);
+                    scalar::mul_assign::<Rs8>(dst, coeff);
                 }
             }
         }
@@ -434,18 +431,16 @@ fn rs_mul_add_gfni_peels_half_lane() {
                 let base = dst_storage.as_ptr().align_offset(64);
                 let dst = &mut dst_storage[base + offset..base + offset + len];
                 let src = &src_storage[offset..offset + len];
-                for coeff in
-                    [0u8, 1, 0x53, 0xff].map(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw)
-                {
+                for coeff in [0u8, 1, 0x53, 0xff].map(Elem::<Rs8>::from_raw) {
                     let mut want = dst.to_vec();
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>(&mut want, coeff);
-                    entry(token, dst, Prepared::new(coeff));
+                    scalar::mul_assign::<Rs8>(&mut want, coeff);
+                    entry(token, dst, prepare_gf8(coeff));
                     assert_eq!(
                         &*dst, want,
                         "rs mul_assign_gfni: len {len}, offset {offset}"
                     );
                     dst.copy_from_slice(src);
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>(dst, coeff);
+                    scalar::mul_assign::<Rs8>(dst, coeff);
                 }
             }
         }
@@ -458,12 +453,10 @@ fn rs_mul_add_gfni_peels_half_lane() {
                 let base = dst_storage.as_ptr().align_offset(64);
                 let dst = &mut dst_storage[base + offset..base + offset + len];
                 let src = &src_storage[offset..offset + len];
-                for coeff in
-                    [0u8, 1, 0x53, 0xff].map(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw)
-                {
+                for coeff in [0u8, 1, 0x53, 0xff].map(Elem::<Rs8>::from_raw) {
                     let mut want = src.to_vec();
-                    scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>(&mut want, coeff);
-                    entry(token, dst, Prepared::new(coeff), src);
+                    scalar::mul_assign::<Rs8>(&mut want, coeff);
+                    entry(token, dst, prepare_gf8(coeff), src);
                     assert_eq!(&*dst, want, "rs mul_into_gfni: len {len}, offset {offset}");
                 }
             }
@@ -485,8 +478,8 @@ fn mul_add_scatter_gfni_rejects_short_rows_buffer() {
             &mut [0u8; 4],
             4,
             &[
-                Prepared::new(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1)),
-                Prepared::new(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(2)),
+                prepare_gf8(Elem::<Aes8>::from_raw(1)),
+                prepare_gf8(Elem::<Aes8>::from_raw(2)),
             ],
             &[0u8; 4],
         );
@@ -510,8 +503,8 @@ fn rs_mul_add_scatter_gfni_rejects_short_rows_buffer() {
             &mut [0u8; 4],
             4,
             &[
-                Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(1)),
-                Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(2)),
+                prepare_gf8(Elem::<Rs8>::from_raw(1)),
+                prepare_gf8(Elem::<Rs8>::from_raw(2)),
             ],
             &[0u8; 4],
         );

@@ -1,79 +1,227 @@
 //! The frozen characteristic-two canonical-image rule.
 //!
-//! The generic embedding chooses no map between unrelated odd-characteristic
-//! presentations, but in characteristic two every covered pair keeps the
-//! historical canonical map: the source's canonical map into the reference
+//! Generic embeddings choose no map between unrelated odd-characteristic
+//! presentations, whereas in characteristic two every covered pair keeps the
+//! frozen canonical ladder map: the source's canonical map into the reference
 //! of its degree, the frozen consecutive inclusions up to the target's
-//! degree, and the inverse of the target's canonical map. The canonical map
-//! factors through one frozen reference per degree: GF(2) as
-//! `Polynomial<3>`, `Polynomial<0x7>` at degree two, `Polynomial<0x13>` at
-//! degree four, the AES field at degree eight, and the Rijndael towers
-//! above it. Consecutive inclusions are frozen: the identity into degree
-//! two, the smallest raw reference root of the source polynomial below the
-//! AES field, and the low component above it.
+//! degree, and the inverse of the target's canonical map.
 //!
-//! For a presentation `R`, the canonical map `phi_R` into the reference of
-//! the same degree sends a flat polynomial's indeterminate to the smallest
-//! raw reference root of its polynomial, converts an ordered basis through
-//! its polynomial coordinates, and transports a tower through its base
-//! before mapping the indeterminate to a root of the transported relation.
-//! Presentations of degree at most eight tabulate that root search over the
-//! bounded field; larger towers solve the transported quadratic through
-//! recursive Artin-Schreier reduction in the reference tower, with no
-//! elimination and no enumeration above the byte field.
-//!
-//! The column maps below are transient construction aids: they compute the
-//! canonical images of the source's level generators once, and the prepared
-//! embedding stores only those images. No column table survives
-//! construction.
+//! References per degree:
+//! - degree 1: `GF(2)` (`Gf1`)
+//! - degree 2: `GF(2)[x]/(x^2 + x + 1)` (`0x7`)
+//! - degree 4: `GF(2)[x]/(x^4 + x + 1)` (`0x13`)
+//! - degree 8: `Aes8` (`0x11B`)
+//! - degree 16: `Rijndael16`
+//! - degree 32: `Rijndael32`
+//! - degree 64: `Rijndael64`
 
-use super::super::binary::description::{BinaryDescription, NodeData, apply};
-use super::super::binary::tower;
+use crate::__private::{DescNode, Descriptor, FieldDesc};
+use crate::binary::{Aes8, Rijndael16, Rijndael32, Rijndael64};
+use crate::field::binary_family::{apply_basis_u8, gf2_poly_inv_mod, gf2_poly_mul_mod, low_mask};
 
-/// The reference description of the frozen ladder at degree one.
-static REFERENCE_1: BinaryDescription = BinaryDescription::polynomial(1, 3);
-/// The reference description of the frozen ladder at degree two.
-static REFERENCE_2: BinaryDescription = BinaryDescription::polynomial(2, 0x7);
-/// The reference description of the frozen ladder at degree four.
-static REFERENCE_4: BinaryDescription = BinaryDescription::polynomial(4, 0x13);
-/// The reference description of the frozen ladder at degree eight.
-static REFERENCE_8: BinaryDescription = BinaryDescription::polynomial(8, 0x11B);
+const REFERENCE_1: Descriptor = Descriptor::gf1();
+const REFERENCE_2: Descriptor = Descriptor::polynomial(2, 0x7);
+const REFERENCE_4: Descriptor = Descriptor::polynomial(4, 0x13);
+const REFERENCE_8: Descriptor = <Aes8 as FieldDesc>::DESC;
+const REFERENCE_16: Descriptor = <Rijndael16 as FieldDesc>::DESC;
+const REFERENCE_32: Descriptor = <Rijndael32 as FieldDesc>::DESC;
+const REFERENCE_64: Descriptor = <Rijndael64 as FieldDesc>::DESC;
 
-/// The frozen reference of `degree`.
-fn reference(degree: u32) -> &'static BinaryDescription {
+/// The frozen reference descriptor of `degree`.
+fn reference(degree: u32) -> &'static Descriptor {
     match degree {
         1 => &REFERENCE_1,
         2 => &REFERENCE_2,
         4 => &REFERENCE_4,
         8 => &REFERENCE_8,
-        16 => tower::RIJNDAEL16_DESC,
-        32 => tower::RIJNDAEL32_DESC,
-        64 => tower::RIJNDAEL64_DESC,
+        16 => &REFERENCE_16,
+        32 => &REFERENCE_32,
+        64 => &REFERENCE_64,
         _ => panic!("no reference field of degree {degree}"),
     }
 }
 
-/// Whether the frozen reference ladder covers `description`: a ladder
-/// degree at the root, and every relation node of absolute degree above
-/// eight quadratic, so the reference towers above the byte field apply
-/// unchanged. Flat presentations always pass.
-pub(super) fn covers(description: &BinaryDescription) -> bool {
-    use super::super::extension::descriptor::Node;
-    let descriptor = description.as_descriptor();
-    if !matches!(descriptor.degree(), 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+/// Multiplies `a * b` in the binary presentation rooted at `at` in `desc`.
+#[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
+fn desc_mul_at(desc: &Descriptor, at: u8, a: u64, b: u64) -> u64 {
+    match desc.nodes[at as usize] {
+        DescNode::Gf1 => (a & 1) & (b & 1),
+        DescNode::Polynomial { poly, .. } => gf2_poly_mul_mod(a, b, poly),
+        DescNode::Basis {
+            base,
+            to_base,
+            from_base,
+            ..
+        } => {
+            let ap = u64::from(apply_basis_u8(to_base, a as u8));
+            let bp = u64::from(apply_basis_u8(to_base, b as u8));
+            let prod = desc_mul_at(desc, base, ap, bp) as u8;
+            u64::from(apply_basis_u8(from_base, prod))
+        }
+        DescNode::Extension {
+            base,
+            relative_degree: 2,
+            base_degree,
+            coefficients,
+            characteristic_is_two: true,
+            ..
+        } => {
+            let h = u32::from(base_degree);
+            let mask = low_mask(h);
+            let a0 = a & mask;
+            let a1 = (a >> h) & mask;
+            let b0 = b & mask;
+            let b1 = (b >> h) & mask;
+            let c0 = coefficients[0];
+            let c1 = coefficients[1];
+            let v0 = desc_mul_at(desc, base, a0, b0);
+            let v1 = desc_mul_at(desc, base, a1, b1);
+            let mid = desc_mul_at(desc, base, a0 ^ a1, b0 ^ b1) ^ v0 ^ v1;
+            let lo = v0 ^ desc_mul_at(desc, base, c0, v1);
+            let hi = if c1 == 0 {
+                mid
+            } else {
+                mid ^ desc_mul_at(desc, base, c1, v1)
+            };
+            lo | (hi << h)
+        }
+        DescNode::Extension {
+            base,
+            relative_degree,
+            base_degree,
+            coefficients,
+            characteristic_is_two: true,
+            ..
+        } => {
+            let d = usize::from(relative_degree);
+            let h = u32::from(base_degree);
+            let mask = low_mask(h);
+            let mut acc = [0u64; 64];
+            let mut i = d;
+            while i > 0 {
+                i -= 1;
+                let top = acc[d - 1];
+                let mut k = d - 1;
+                while k > 0 {
+                    acc[k] = acc[k - 1];
+                    k -= 1;
+                }
+                acc[0] = 0;
+                if top != 0 {
+                    for (k, acc_slot) in acc.iter_mut().enumerate().take(d) {
+                        if coefficients[k] != 0 {
+                            *acc_slot ^= desc_mul_at(desc, base, top, coefficients[k]);
+                        }
+                    }
+                }
+                let ai = (a >> ((i as u32) * h)) & mask;
+                if ai != 0 {
+                    for (k, acc_slot) in acc.iter_mut().enumerate().take(d) {
+                        let bk = (b >> ((k as u32) * h)) & mask;
+                        if bk != 0 {
+                            *acc_slot ^= desc_mul_at(desc, base, ai, bk);
+                        }
+                    }
+                }
+            }
+            let mut out = 0u64;
+            for (k, &v) in acc.iter().enumerate().take(d) {
+                out |= v << ((k as u32) * h);
+            }
+            out
+        }
+        DescNode::Prime { .. } | DescNode::Extension { .. } | DescNode::Unused => {
+            unreachable!("ladder descriptor multiplication only runs on binary nodes")
+        }
+    }
+}
+
+#[inline]
+fn desc_mul(desc: &Descriptor, a: u64, b: u64) -> u64 {
+    desc_mul_at(desc, desc.root, a, b)
+}
+
+/// Computes `a^{-1}` in the binary presentation rooted at `at` in `desc` (`inv(0) == 0`).
+#[allow(clippy::cast_possible_truncation)]
+fn desc_inv_at(desc: &Descriptor, at: u8, a: u64) -> u64 {
+    if a == 0 {
+        return 0;
+    }
+    match desc.nodes[at as usize] {
+        DescNode::Gf1 => a & 1,
+        DescNode::Polynomial { poly, .. } => gf2_poly_inv_mod(a, poly),
+        DescNode::Basis {
+            base,
+            to_base,
+            from_base,
+            ..
+        } => {
+            let ap = u64::from(apply_basis_u8(to_base, a as u8));
+            let inv = desc_inv_at(desc, base, ap) as u8;
+            u64::from(apply_basis_u8(from_base, inv))
+        }
+        DescNode::Extension {
+            base,
+            relative_degree: 2,
+            base_degree,
+            coefficients,
+            characteristic_is_two: true,
+            ..
+        } => {
+            let h = u32::from(base_degree);
+            let mask = low_mask(h);
+            let a0 = a & mask;
+            let a1 = (a >> h) & mask;
+            let c0 = coefficients[0];
+            let c1 = coefficients[1];
+            let conj0 = a0 ^ desc_mul_at(desc, base, c1, a1);
+            let a1_sq = desc_mul_at(desc, base, a1, a1);
+            let norm = desc_mul_at(desc, base, a0, conj0) ^ desc_mul_at(desc, base, c0, a1_sq);
+            let inv_norm = desc_inv_at(desc, base, norm);
+            let lo = desc_mul_at(desc, base, conj0, inv_norm);
+            let hi = desc_mul_at(desc, base, a1, inv_norm);
+            lo | (hi << h)
+        }
+        _ => unreachable!("ladder descriptor inversion only runs on reference towers"),
+    }
+}
+
+#[inline]
+fn desc_inv(desc: &Descriptor, a: u64) -> u64 {
+    desc_inv_at(desc, desc.root, a)
+}
+
+/// Computes absolute trace `Tr_{F / GF(2)}(a)` in `desc`.
+fn desc_trace(desc: &Descriptor, a: u64) -> u64 {
+    let deg = desc.degree();
+    let mut acc = 0u64;
+    let mut cur = a;
+    for _ in 0..deg {
+        acc ^= cur;
+        cur = desc_mul(desc, cur, cur);
+    }
+    acc
+}
+
+/// Whether the frozen reference ladder covers `desc`: a binary ladder degree
+/// at the root, and every extension node of absolute degree above eight quadratic.
+pub(super) fn covers(desc: &Descriptor) -> bool {
+    if !desc.is_binary() {
         return false;
     }
-    let mut index = 0;
-    while index < descriptor.node_count() {
-        let covered = match descriptor.node(index) {
-            Node::Extension {
-                base_degree,
+    if !matches!(desc.degree(), 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < usize::from(desc.len) {
+        let covered = match desc.nodes[index] {
+            DescNode::Extension {
                 relative_degree,
+                total_degree,
+                characteristic_is_two: true,
                 ..
-            } => {
-                let absolute = (*base_degree as usize).saturating_mul(*relative_degree);
-                *relative_degree == 2 || absolute <= 8
-            }
+            } => relative_degree == 2 || total_degree <= 8,
+            DescNode::Extension { .. } | DescNode::Prime { .. } | DescNode::Unused => false,
             _ => true,
         };
         if !covered {
@@ -84,33 +232,25 @@ pub(super) fn covers(description: &BinaryDescription) -> bool {
     true
 }
 
-/// The canonical images of the source's level-generator words in the
+/// Computes the canonical images of the source's level-generator words in the
 /// target's coordinates, in level order.
 ///
-/// Returns `None` when either presentation lies outside the ladder's
-/// coverage. The images reproduce the historical binary embedding exactly:
-/// the composite of the source map, the frozen inclusion, and the inverse
-/// target map applied to each generator word.
-///
-/// # Panics
-///
-/// Panics when a covered presentation's transported relation has no
-/// reference root. That is a crate defect, not an input condition.
+/// Returns `None` when either presentation lies outside the ladder's coverage.
 pub(super) fn canonical_images(
-    source: &BinaryDescription,
-    target: &BinaryDescription,
+    source: &Descriptor,
+    target: &Descriptor,
     generator_words: &[u64],
 ) -> Option<[u64; 8]> {
     if !covers(source) || !covers(target) {
         return None;
     }
-    let from = build_phi(source);
-    let to = build_phi(target);
+    let from = build_phi(source, source.root);
+    let to = build_phi(target, target.root);
     let inclusion = ladder_inclusion(from.degree, to.degree);
     let mut images = [0u64; 8];
     for (slot, word) in images.iter_mut().zip(generator_words.iter()) {
-        let reference = fold(&inclusion, fold(&from.forward, *word));
-        *slot = fold(&to.inverse, reference);
+        let reference_val = fold(&inclusion, fold(&from.forward, *word));
+        *slot = fold(&to.inverse, reference_val);
     }
     Some(images)
 }
@@ -127,13 +267,11 @@ fn fold(columns: &[u64; 64], word: u64) -> u64 {
 }
 
 /// Evaluates the full polynomial `poly` at `x` inside `field`.
-///
-/// Horner descent from bit `top`, so leading zero coefficients are free.
-fn evaluate(field: &BinaryDescription, top: u32, poly: u128, x: u64) -> u64 {
+fn evaluate(field: &Descriptor, top: u32, poly: u128, x: u64) -> u64 {
     let mut acc = 0;
     let mut bit = top;
     loop {
-        acc = field.mul(acc, x);
+        acc = desc_mul(field, acc, x);
         if (poly >> bit) & 1 == 1 {
             acc ^= 1;
         }
@@ -145,8 +283,8 @@ fn evaluate(field: &BinaryDescription, top: u32, poly: u128, x: u64) -> u64 {
     acc
 }
 
-/// The smallest nonzero raw root of `poly` in the reference of degree `n`.
-fn smallest_root(field: &BinaryDescription, n: u32, poly: u128) -> u64 {
+/// Smallest nonzero raw root of `poly` in the reference of degree `n`.
+fn smallest_root(field: &Descriptor, n: u32, poly: u128) -> u64 {
     for candidate in 1..(1u64 << n) {
         if evaluate(field, n, poly, candidate) == 0 {
             return candidate;
@@ -155,19 +293,13 @@ fn smallest_root(field: &BinaryDescription, n: u32, poly: u128) -> u64 {
     panic!("an irreducible polynomial has no root in the reference field")
 }
 
-/// Solve `w^2 + w = c` in the reference of degree `h`.
-///
-/// Degrees up to eight enumerate the bounded field directly. Larger
-/// degrees recurse through the reference tower `Ref_h = Ref_k[s]`: the
-/// high component fixes `q` up to one branch selected by an absolute
-/// trace, and the low component recurses.
-// The single-character locals mirror the tower identities they name.
+/// Solves `w^2 + w = c` in the reference of degree `h`.
 #[allow(clippy::many_single_char_names)]
 fn solve_artin_schreier(h: u32, c: u64) -> u64 {
     let ref_h = reference(h);
     if h <= 8 {
         for candidate in 0..(1u64 << h) {
-            if ref_h.mul(candidate, candidate) ^ candidate == c {
+            if desc_mul(ref_h, candidate, candidate) ^ candidate == c {
                 return candidate;
             }
         }
@@ -175,21 +307,28 @@ fn solve_artin_schreier(h: u32, c: u64) -> u64 {
     }
     let k = h / 2;
     let ref_k = reference(k);
-    let NodeData::Quadratic { a, b, .. } = ref_h.root_data() else {
+    let DescNode::Extension {
+        coefficients,
+        relative_degree: 2,
+        ..
+    } = ref_h.nodes[ref_h.root as usize]
+    else {
         panic!("the reference above degree eight is a quadratic tower");
     };
+    let b = coefficients[0];
+    let a = coefficients[1];
     let mask = (1u64 << k) - 1;
     let c0 = c & mask;
     let c1 = c >> k;
-    let y = solve_artin_schreier(k, ref_k.mul(a, c1));
-    let a_inv = ref_k.inv(a);
-    let mut q = ref_k.mul(y, a_inv);
-    let mut rhs = c0 ^ ref_k.mul(b, ref_k.mul(q, q));
-    if ref_k.trace(rhs) != 0 {
+    let y = solve_artin_schreier(k, desc_mul(ref_k, a, c1));
+    let a_inv = desc_inv(ref_k, a);
+    let mut q = desc_mul(ref_k, y, a_inv);
+    let mut rhs = c0 ^ desc_mul(ref_k, b, desc_mul(ref_k, q, q));
+    if desc_trace(ref_k, rhs) != 0 {
         q ^= a_inv;
-        rhs = c0 ^ ref_k.mul(b, ref_k.mul(q, q));
+        rhs = c0 ^ desc_mul(ref_k, b, desc_mul(ref_k, q, q));
         assert!(
-            ref_k.trace(rhs) == 0,
+            desc_trace(ref_k, rhs) == 0,
             "both artin-schreier branches have trace one"
         );
     }
@@ -198,22 +337,21 @@ fn solve_artin_schreier(h: u32, c: u64) -> u64 {
 }
 
 /// Columns of one frozen consecutive reference inclusion `Ref_d -> Ref_2d`.
-///
-/// Below degree eight the indeterminate maps to the smallest raw root of
-/// the source reference polynomial; above, the inclusion is the low
-/// component.
 fn ladder_step(d: u32) -> [u64; 64] {
     let mut columns = [0u64; 64];
     if d <= 4 {
-        let NodeData::Polynomial { full, .. } = reference(d).root_data() else {
-            panic!("the reference below degree eight is a flat polynomial");
+        let ref_d = reference(d);
+        let full = match ref_d.nodes[ref_d.root as usize] {
+            DescNode::Gf1 => 0x3u128,
+            DescNode::Polynomial { poly, .. } => poly,
+            _ => panic!("the reference below degree eight is a flat polynomial"),
         };
         let target = reference(2 * d);
         let root = smallest_root(target, 2 * d, full);
         let mut power = 1;
         for column in columns.iter_mut().take(d as usize) {
             *column = power;
-            power = target.mul(power, root);
+            power = desc_mul(target, power, root);
         }
     } else {
         for (index, column) in columns.iter_mut().enumerate().take(d as usize) {
@@ -223,8 +361,7 @@ fn ladder_step(d: u32) -> [u64; 64] {
     columns
 }
 
-/// Columns of the frozen reference inclusion `Ref_m -> Ref_n`, for `m`
-/// dividing `n`. Equal degrees yield the identity.
+/// Columns of the frozen reference inclusion `Ref_m -> Ref_n`, for `m | n`.
 fn ladder_inclusion(m: u32, n: u32) -> [u64; 64] {
     let mut columns = [0u64; 64];
     for (index, column) in columns.iter_mut().enumerate().take(m as usize) {
@@ -243,15 +380,12 @@ fn ladder_inclusion(m: u32, n: u32) -> [u64; 64] {
     columns
 }
 
-/// The canonical map of one presentation into the reference of its degree,
-/// as GF(2)-linear columns both ways.
 struct PhiMap {
     degree: u32,
     forward: [u64; 64],
     inverse: [u64; 64],
 }
 
-/// The identity map at `degree`.
 fn identity_phi(degree: u32) -> PhiMap {
     let mut forward = [0u64; 64];
     let mut inverse = [0u64; 64];
@@ -266,13 +400,12 @@ fn identity_phi(degree: u32) -> PhiMap {
     }
 }
 
-/// Builds the canonical map of the flat polynomial presentation `full`.
 fn build_polynomial_phi(degree: u32, full: u128) -> PhiMap {
     let field = reference(degree);
-    if let NodeData::Polynomial {
+    if let DescNode::Polynomial {
         degree: ref_degree,
-        full: ref_full,
-    } = field.root_data()
+        poly: ref_full,
+    } = field.nodes[field.root as usize]
         && u32::from(ref_degree) == degree
         && ref_full == full
     {
@@ -283,10 +416,9 @@ fn build_polynomial_phi(degree: u32, full: u128) -> PhiMap {
     let mut power = 1;
     for column in forward.iter_mut().take(degree as usize) {
         *column = power;
-        power = field.mul(power, root);
+        power = desc_mul(field, power, root);
     }
     let mut inverse = [0u64; 64];
-    // The whole map and its inverse lookup are bounded by the byte field.
     let mut forward_table = [0u8; 256];
     let mut inverse_table = [0u8; 256];
     #[allow(clippy::cast_possible_truncation)]
@@ -305,21 +437,31 @@ fn build_polynomial_phi(degree: u32, full: u128) -> PhiMap {
     }
 }
 
-/// Builds the canonical map of the root presentation of `description`.
-fn build_phi(description: &BinaryDescription) -> PhiMap {
-    match description.root_data() {
-        NodeData::Polynomial { degree, full } => build_polynomial_phi(u32::from(degree), full),
-        NodeData::Basis {
-            to_base, from_base, ..
+fn build_phi(desc: &Descriptor, at: u8) -> PhiMap {
+    match desc.nodes[at as usize] {
+        DescNode::Gf1 => identity_phi(1),
+        DescNode::Polynomial { degree, poly } => build_polynomial_phi(u32::from(degree), poly),
+        DescNode::Basis {
+            base,
+            to_base,
+            from_base,
+            ..
         } => {
-            let inner = build_phi(&description.base_description());
+            let inner = build_phi(desc, base);
             let mut forward = [0u64; 64];
             for (index, column) in forward.iter_mut().enumerate().take(inner.degree as usize) {
-                *column = fold(&inner.forward, apply(to_base, 1 << index));
+                *column = fold(
+                    &inner.forward,
+                    u64::from(apply_basis_u8(to_base, 1 << index)),
+                );
             }
             let mut inverse = [0u64; 64];
+            #[allow(clippy::cast_possible_truncation)]
             for (index, column) in inverse.iter_mut().enumerate().take(inner.degree as usize) {
-                *column = apply(from_base, fold(&inner.inverse, 1 << index));
+                *column = u64::from(apply_basis_u8(
+                    from_base,
+                    fold(&inner.inverse, 1 << index) as u8,
+                ));
             }
             PhiMap {
                 degree: inner.degree,
@@ -327,43 +469,42 @@ fn build_phi(description: &BinaryDescription) -> PhiMap {
                 inverse,
             }
         }
-        NodeData::Quadratic { a, b, .. } => {
-            let inner = build_phi(&description.base_description());
-            build_quadratic_phi(&inner, a, b)
-        }
-        NodeData::Relation {
-            relative_degree,
+        DescNode::Extension {
+            base,
+            relative_degree: 2,
             coefficients,
+            characteristic_is_two: true,
             ..
         } => {
-            let inner = build_phi(&description.base_description());
+            let inner = build_phi(desc, base);
+            build_quadratic_phi(&inner, coefficients[1], coefficients[0])
+        }
+        DescNode::Extension {
+            base,
+            relative_degree,
+            coefficients,
+            characteristic_is_two: true,
+            ..
+        } => {
+            let inner = build_phi(desc, base);
             let h = inner.degree;
-            // The coverage check admits a non-quadratic relation node only
-            // at an absolute degree the bounded reference reaches: the base
-            // degree times the relative degree stays at or below eight.
+            let rel = usize::from(relative_degree);
             assert!(
-                matches!((h, relative_degree), (1, 1..=8) | (2, 1..=4) | (4, 1..=2)),
+                matches!((h, rel), (1, 1..=8) | (2, 1..=4) | (4, 1..=2)),
                 "a non-quadratic relation node sits above the bounded reference"
             );
-            let transported: [u64; 8] = core::array::from_fn(|index| {
-                coefficients
-                    .get(index)
-                    .map_or(0, |word| fold(&inner.forward, *word))
-            });
-            build_small_relation_phi(&inner, &transported[..relative_degree])
+            let mut transported = [0u64; 8];
+            for (slot, coeff) in transported.iter_mut().zip(coefficients.iter()).take(rel) {
+                *slot = fold(&inner.forward, *coeff);
+            }
+            build_small_relation_phi(&inner, &transported[..rel])
+        }
+        DescNode::Prime { .. } | DescNode::Extension { .. } | DescNode::Unused => {
+            unreachable!("ladder build_phi only handles binary descriptor nodes")
         }
     }
 }
 
-/// Build the canonical map of a quadratic tower over a base whose map is
-/// `base`, under the relation `t^2 + a*t + b`.
-///
-/// Output degrees up to eight enumerate the bounded reference for the root
-/// of the transported relation. Larger degrees solve it through the
-/// Artin-Schreier reduction: `v = A'/a_r`, then `w` with
-/// `w^2 + w = (B' + b_r*v^2)/A'^2` and `u = A'*w`, giving the root
-/// `z = u + v*r`; the smaller of `z` and `z + A'` in raw order is stored.
-// The single-character locals mirror the node fields they transport.
 #[allow(clippy::many_single_char_names)]
 fn build_quadratic_phi(base: &PhiMap, a: u64, b: u64) -> PhiMap {
     let n = 2 * base.degree;
@@ -376,28 +517,16 @@ fn build_quadratic_phi(base: &PhiMap, a: u64, b: u64) -> PhiMap {
     }
 }
 
-/// Build the canonical map of one relation over a base whose map is
-/// `base`, at an output degree up to eight, by enumerating the bounded
-/// reference for the smallest nonzero root of the transported relation.
-///
-/// `transported` holds the relation's non-leading coefficients in
-/// reference coordinates of the base's degree, constant term first; the
-/// `j`-th component's basis vectors map to the `j`-th power of the root
-/// times the base image.
-// The bounded word counts stay below one byte, so the table casts are
-// exact. The single-character locals mirror the node fields they transport.
 #[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
 fn build_small_relation_phi(base: &PhiMap, transported: &[u64]) -> PhiMap {
     let h = base.degree;
     let d = transported.len();
-    let n = h * d as u32;
+    let n = h * (d as u32);
     assert!(
         n <= 8,
         "the bounded reference enumeration covers degrees up to eight"
     );
     let ref_n = reference(n);
-    // The base embeds through the frozen ladder inclusion, whose
-    // low components are not literal words below the AES field.
     let iota = ladder_inclusion(h, n);
     let mut embedded = [0u64; 8];
     let mut j = 0;
@@ -405,15 +534,13 @@ fn build_small_relation_phi(base: &PhiMap, transported: &[u64]) -> PhiMap {
         embedded[j] = fold(&iota, transported[j]);
         j += 1;
     }
-    // Horner descent from the monic leading term: the value is
-    // `r^d + e_{d-1} r^{d-1} + ... + e_0`.
     let mut root = 0;
     for candidate in 1..(1u64 << n) {
         let mut acc = 1u64;
         let mut k = d;
         while k > 0 {
             k -= 1;
-            acc = ref_n.mul(acc, candidate) ^ embedded[k];
+            acc = desc_mul(ref_n, acc, candidate) ^ embedded[k];
         }
         if acc == 0 {
             root = candidate;
@@ -427,16 +554,15 @@ fn build_small_relation_phi(base: &PhiMap, transported: &[u64]) -> PhiMap {
     }
     let mut power = 1u64;
     for j in 1..d {
-        power = ref_n.mul(power, root);
+        power = desc_mul(ref_n, power, root);
         for index in 0..h as usize {
-            forward[j * h as usize + index] = ref_n.mul(fold(&iota, base.forward[index]), power);
+            forward[j * (h as usize) + index] =
+                desc_mul(ref_n, fold(&iota, base.forward[index]), power);
         }
     }
     let mut inverse = [0u64; 64];
-    // The whole map and its inverse lookup are bounded by the byte field.
     let mut forward_table = [0u8; 256];
     let mut inverse_table = [0u8; 256];
-    #[allow(clippy::cast_possible_truncation)]
     for (word, slot) in forward_table.iter_mut().enumerate().take(1usize << n) {
         let image = fold(&forward, word as u64) as u8;
         *slot = image;
@@ -452,33 +578,38 @@ fn build_small_relation_phi(base: &PhiMap, transported: &[u64]) -> PhiMap {
     }
 }
 
-/// The Artin-Schreier branch of [`build_quadratic_phi`] for output degrees
-/// above eight.
-// The single-character locals mirror the node fields they transport.
 #[allow(clippy::many_single_char_names)]
 fn build_wide_quadratic_phi(base: &PhiMap, transported_a: u64, transported_b: u64) -> PhiMap {
     let h = base.degree;
     let n = 2 * h;
     let ref_h = reference(h);
     let ref_n = reference(n);
-    let NodeData::Quadratic { a: a_r, b: b_r, .. } = ref_n.root_data() else {
+    let DescNode::Extension {
+        coefficients,
+        relative_degree: 2,
+        ..
+    } = ref_n.nodes[ref_n.root as usize]
+    else {
         panic!("the reference above degree eight is a quadratic tower");
     };
-    let v = ref_h.mul(transported_a, ref_h.inv(a_r));
+    let b_r = coefficients[0];
+    let a_r = coefficients[1];
+    let v = desc_mul(ref_h, transported_a, desc_inv(ref_h, a_r));
     assert!(
         v != 0,
         "transported relation is reducible over the reference"
     );
-    let norm_a = ref_h.mul(transported_a, transported_a);
-    let rhs = ref_h.mul(
-        transported_b ^ ref_h.mul(b_r, ref_h.mul(v, v)),
-        ref_h.inv(norm_a),
+    let norm_a = desc_mul(ref_h, transported_a, transported_a);
+    let rhs = desc_mul(
+        ref_h,
+        transported_b ^ desc_mul(ref_h, b_r, desc_mul(ref_h, v, v)),
+        desc_inv(ref_h, norm_a),
     );
     let w = solve_artin_schreier(h, rhs);
-    let mut u = ref_h.mul(transported_a, w);
+    let mut u = desc_mul(ref_h, transported_a, w);
     let mut z = u | (v << h);
     assert!(
-        ref_n.mul(z, z) ^ ref_n.mul(z, transported_a) ^ transported_b == 0,
+        desc_mul(ref_n, z, z) ^ desc_mul(ref_n, z, transported_a) ^ transported_b == 0,
         "the solved root fails the transported relation"
     );
     if (z ^ transported_a) < z {
@@ -493,9 +624,9 @@ fn build_wide_quadratic_phi(base: &PhiMap, transported_a: u64, transported_b: u6
         .enumerate()
         .take(h as usize)
     {
-        *column = ref_n.mul(base.forward[index], z);
+        *column = desc_mul(ref_n, base.forward[index], z);
     }
-    let v_inv = ref_h.inv(v);
+    let v_inv = desc_inv(ref_h, v);
     let mut inverse = [0u64; 64];
     inverse[..h as usize].copy_from_slice(&base.inverse[..h as usize]);
     for (index, column) in inverse
@@ -504,9 +635,8 @@ fn build_wide_quadratic_phi(base: &PhiMap, transported_a: u64, transported_b: u6
         .enumerate()
         .take(h as usize)
     {
-        // Recursive inverse transport: beta = q / v, alpha = p + beta*u.
-        let beta = ref_h.mul(1 << index, v_inv);
-        let alpha = ref_h.mul(beta, u);
+        let beta = desc_mul(ref_h, 1 << index, v_inv);
+        let alpha = desc_mul(ref_h, beta, u);
         *column = fold(&base.inverse, alpha) | (fold(&base.inverse, beta) << h);
     }
     PhiMap {
@@ -519,28 +649,30 @@ fn build_wide_quadratic_phi(base: &PhiMap, transported_a: u64, transported_b: u6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Elem;
+    use crate::binary::{Aes8, FanPaar16, FanPaar32, FanPaar64, Gf1};
 
-    /// Every shipped tower at degree sixteen and above maps its
-    /// indeterminate to the smaller root of its transported relation, and
-    /// the resulting map round-trips.
-    fn check_tower_phi(description: &BinaryDescription) {
-        let phi = build_phi(description);
+    fn check_tower_phi(desc: &Descriptor) {
+        let phi = build_phi(desc, desc.root);
         let n = phi.degree;
         let h = n / 2;
         for index in 0..n as usize {
             assert_eq!(fold(&phi.inverse, phi.forward[index]), 1 << index);
         }
-        let NodeData::Quadratic { a, b, .. } = description.root_data() else {
-            panic!("the shipped tower root is a quadratic node");
+        let DescNode::Extension {
+            coefficients,
+            relative_degree: 2,
+            ..
+        } = desc.nodes[desc.root as usize]
+        else {
+            panic!("the shipped tower root is a quadratic extension node");
         };
-        let transported_a = fold(&phi.forward, a);
-        let transported_b = fold(&phi.forward, b);
+        let transported_a = fold(&phi.forward, coefficients[1]);
+        let transported_b = fold(&phi.forward, coefficients[0]);
         let ref_n = reference(n);
-        // One is the first forward column's base image, so the root is the
-        // image of the indeterminate itself.
         let z = phi.forward[h as usize];
         assert_eq!(
-            ref_n.mul(z, z) ^ ref_n.mul(z, transported_a) ^ transported_b,
+            desc_mul(ref_n, z, z) ^ desc_mul(ref_n, z, transported_a) ^ transported_b,
             0,
             "the shipped tower root fails its transported relation"
         );
@@ -549,25 +681,16 @@ mod tests {
 
     #[test]
     fn shipped_tower_reference_maps_satisfy_their_relations() {
-        check_tower_phi(tower::RIJNDAEL16_DESC);
-        check_tower_phi(tower::RIJNDAEL32_DESC);
-        check_tower_phi(tower::RIJNDAEL64_DESC);
-        check_tower_phi(
-            <tower::FanPaar16Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION,
-        );
-        check_tower_phi(
-            <tower::FanPaar32Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION,
-        );
-        check_tower_phi(
-            <tower::FanPaar64Field as crate::field::binary::binary_private::BinaryFieldData>::DESCRIPTION,
-        );
+        check_tower_phi(&REFERENCE_16);
+        check_tower_phi(&REFERENCE_32);
+        check_tower_phi(&REFERENCE_64);
+        check_tower_phi(&<FanPaar16 as FieldDesc>::DESC);
+        check_tower_phi(&<FanPaar32 as FieldDesc>::DESC);
+        check_tower_phi(&<FanPaar64 as FieldDesc>::DESC);
     }
 
     #[test]
     fn reference_ladder_steps_are_frozen() {
-        // One maps to one; each step's nontrivial action is its polynomial
-        // root search below degree eight and its literal low component
-        // above.
         let step = ladder_step(1);
         assert_eq!(step[0], 1);
         for d in [8u32, 16, 32] {
@@ -576,7 +699,6 @@ mod tests {
                 assert_eq!(*column, 1 << index);
             }
         }
-        // The ladder inclusion of the whole chain is the low word.
         let columns = ladder_inclusion(8, 64);
         for (index, column) in columns.iter().enumerate().take(8) {
             assert_eq!(*column, 1 << index);
@@ -592,10 +714,9 @@ mod tests {
                 state = state
                     .wrapping_mul(6_364_136_223_846_793_005)
                     .wrapping_add(1);
-                // Trace-zero words are exactly the solvable right sides.
-                if field.trace(state) == 0 {
+                if desc_trace(field, state) == 0 {
                     let w = solve_artin_schreier(h, state);
-                    assert_eq!(field.mul(w, w) ^ w, state);
+                    assert_eq!(desc_mul(field, w, w) ^ w, state);
                 }
             }
         }
@@ -607,18 +728,165 @@ mod tests {
         let _ = reference(core::hint::black_box(3));
     }
 
-    /// `x^2` has no nonzero root in GF(4): every candidate squares to a
-    /// nonzero element.
     #[test]
     #[should_panic(expected = "has no root")]
     fn smallest_root_rejects_a_polynomial_without_nonzero_roots() {
         let _ = smallest_root(&REFERENCE_2, 2, core::hint::black_box(0x4));
     }
 
-    /// `w^2 + w` vanishes on all of GF(2), so `w^2 + w = 1` has no solution.
     #[test]
     #[should_panic(expected = "has no solution")]
     fn artin_schreier_rejects_a_trace_one_right_side() {
         let _ = solve_artin_schreier(1, core::hint::black_box(1));
+    }
+
+    crate::field! {
+        Norm4 = binary(0x13, basis = normal(0x8));
+        Cant4 = binary(0x13, basis = cantor(0xE));
+        Norm8 = binary(0x11B, basis = normal(0x20));
+        Cant8 = binary(0x11B, basis = cantor(0x20));
+        Gf8Cube = extension(Gf1, [1, 1, 0], storage = packed);
+        AesCube = extension(Aes8, [1, 1, 0], storage = packed);
+        Poly4 = binary(0x13);
+        Poly4Cube = extension(Poly4, [1, 1, 0], storage = packed);
+        Gf1Ext8 = extension(Gf1, [1, 1, 0, 1, 1, 0, 0, 0], storage = packed);
+    }
+
+    #[test]
+    fn desc_mul_and_inv_cover_all_binary_descriptor_variants() {
+        use crate::__private::StorageKind;
+        use crate::field::FieldElem;
+        use core::hint::black_box;
+
+        // Gf1
+        assert_eq!(desc_mul_at(&REFERENCE_1, 0, black_box(1), black_box(1)), 1);
+        assert_eq!(desc_mul_at(&REFERENCE_1, 0, black_box(1), black_box(0)), 0);
+        assert_eq!(desc_inv_at(&REFERENCE_1, 0, black_box(0)), 0);
+        assert_eq!(desc_inv_at(&REFERENCE_1, 0, black_box(1)), 1);
+
+        // Polynomial
+        let inv4 = desc_inv_at(&REFERENCE_4, 0, black_box(5));
+        assert_eq!(
+            desc_mul_at(&REFERENCE_4, 0, black_box(5), black_box(inv4)),
+            1
+        );
+        assert_eq!(desc_inv_at(&REFERENCE_4, 0, black_box(0)), 0);
+
+        // Basis (Normal & Cantor)
+        let norm_desc = <Norm8 as FieldDesc>::DESC;
+        let cant_desc = <Cant8 as FieldDesc>::DESC;
+        let norm_one = apply_basis_u8(
+            match norm_desc.nodes[norm_desc.root as usize] {
+                DescNode::Basis { from_base, .. } => from_base,
+                _ => unreachable!(),
+            },
+            1,
+        );
+        let a_norm = black_box(0x53u64);
+        let inv_norm = desc_inv_at(&norm_desc, norm_desc.root, a_norm);
+        assert_eq!(
+            desc_mul_at(&norm_desc, norm_desc.root, a_norm, black_box(inv_norm)),
+            u64::from(norm_one)
+        );
+        let cant_one = apply_basis_u8(
+            match cant_desc.nodes[cant_desc.root as usize] {
+                DescNode::Basis { from_base, .. } => from_base,
+                _ => unreachable!(),
+            },
+            1,
+        );
+        let a_cant = black_box(0x2du64);
+        let inv_cant = desc_inv_at(&cant_desc, cant_desc.root, a_cant);
+        assert_eq!(
+            desc_mul_at(&cant_desc, cant_desc.root, a_cant, black_box(inv_cant)),
+            u64::from(cant_one)
+        );
+
+        // Quadratic Extension with c1 != 0 and c1 == 0
+        let a16 = black_box(0x1234u64);
+        let inv16 = desc_inv_at(&REFERENCE_16, REFERENCE_16.root, a16);
+        assert_eq!(
+            desc_mul_at(&REFERENCE_16, REFERENCE_16.root, a16, black_box(inv16)),
+            1
+        );
+        let pure_quad = REFERENCE_8.append_extension(2, &[0x20, 0], StorageKind::Packed, 16);
+        let pq_a = black_box(0x0305u64);
+        let pq_b = black_box(0x0709u64);
+        let pq_prod = desc_mul_at(&pure_quad, pure_quad.root, pq_a, pq_b);
+        assert_ne!(pq_prod, 0);
+
+        // Degree >= 3 binary Extension (`relative_degree != 2` loop in `desc_mul_at`)
+        let gf8_desc = <Gf8Cube as FieldDesc>::DESC;
+        let aes3_desc = <AesCube as FieldDesc>::DESC;
+        let g_a = black_box(0x05u64);
+        let g_b = black_box(0x06u64);
+        assert_eq!(
+            desc_mul_at(&gf8_desc, gf8_desc.root, g_a, g_b),
+            u64::from((Elem::<Gf8Cube>::from_raw(5) * Elem::<Gf8Cube>::from_raw(6)).to_raw())
+        );
+        assert_eq!(desc_mul_at(&gf8_desc, gf8_desc.root, black_box(0), g_b), 0);
+        let c_a = black_box(0x0012_3456u64);
+        let c_b = black_box(0x00ab_cdefu64);
+        assert_eq!(
+            desc_mul_at(&aes3_desc, aes3_desc.root, c_a, c_b),
+            u64::from(
+                (Elem::<AesCube>::from_raw(0x0012_3456) * Elem::<AesCube>::from_raw(0x00ab_cdef))
+                    .to_raw()
+            )
+        );
+    }
+
+    #[test]
+    fn ladder_covers_canonical_images_and_reference_variants() {
+        use crate::binary::Rs8;
+        use core::hint::black_box;
+
+        let norm_desc = <Norm8 as FieldDesc>::DESC;
+        let cant_desc = <Cant8 as FieldDesc>::DESC;
+        let gf8_desc = <Gf8Cube as FieldDesc>::DESC;
+        let norm_one = apply_basis_u8(
+            match norm_desc.nodes[norm_desc.root as usize] {
+                DescNode::Basis { from_base, .. } => from_base,
+                _ => unreachable!(),
+            },
+            1,
+        );
+
+        assert!(covers(black_box(&REFERENCE_1)));
+        assert!(covers(black_box(&norm_desc)));
+        assert!(covers(black_box(&<Gf1Ext8 as FieldDesc>::DESC)));
+        assert!(!covers(black_box(
+            &<crate::prime::Mersenne31 as FieldDesc>::DESC
+        )));
+        assert!(!covers(black_box(&gf8_desc)));
+        assert!(!covers(black_box(&<Poly4Cube as FieldDesc>::DESC)));
+        let mut bad = REFERENCE_2;
+        bad.len = 2;
+        bad.nodes[1] = DescNode::Unused;
+        assert!(!covers(black_box(&bad)));
+
+        assert!(canonical_images(&gf8_desc, &REFERENCE_8, &[2]).is_none());
+        assert!(canonical_images(&REFERENCE_8, &gf8_desc, &[2]).is_none());
+
+        let rs_desc = <Rs8 as FieldDesc>::DESC;
+        assert!(canonical_images(&rs_desc, &REFERENCE_8, &[2]).is_some());
+        assert!(canonical_images(&norm_desc, &cant_desc, &[u64::from(norm_one)]).is_some());
+        assert!(
+            canonical_images(
+                &<Norm4 as FieldDesc>::DESC,
+                &<Cant4 as FieldDesc>::DESC,
+                &[2]
+            )
+            .is_some()
+        );
+        assert!(canonical_images(&<Gf1Ext8 as FieldDesc>::DESC, &REFERENCE_8, &[2]).is_some());
+        assert!(canonical_images(&REFERENCE_2, &REFERENCE_16, &[2]).is_some());
+        assert!(canonical_images(&REFERENCE_4, &REFERENCE_16, &[2]).is_some());
+
+        // `reference` all supported degrees
+        for deg in [1u32, 2, 4, 8, 16, 32, 64] {
+            assert_eq!(reference(black_box(deg)).degree(), deg);
+        }
+        assert_eq!(<Gf1 as crate::Field>::NAME, "GF(2)");
     }
 }

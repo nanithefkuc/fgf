@@ -5,7 +5,7 @@
 //! taskset -c <core> cargo run --release --all-features --example peel_probe
 //! ```
 //!
-//! The `Gf16` sweep places destination and source at the same base offset
+//! The [`Rijndael16`] sweep places destination and source at the same base offset
 //! modulo the cache-line width, so the 16-mod-64 rows exercise the
 //! half-lane peel and the 0-mod-64 rows are the aligned control. The
 //! gather section times the raw-coefficient and prepared `CoeffVec`
@@ -15,13 +15,8 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use fgf::binary::Polynomial;
-use fgf::{Elem, FieldBuffer, FiniteField, backend, ops};
-
-use fgf::binary::{AES, RS};
-
-// Callers name their own fields; the canonical `FiniteField<2, N, R>` type is the API.
-type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
+use fgf::binary::{Aes8, Rijndael16, Rs8};
+use fgf::{Elem, FieldBuffer, backend, ops};
 
 fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut state = seed | 1;
@@ -84,19 +79,19 @@ impl OffBuf {
 }
 
 fn gf16_sweep() {
-    println!("\n== Gf16 single-row offset sweep (dst and src at the same base offset) ==");
-    let coeff = Elem::<Gf16>::from_raw(0x53a7);
+    println!("\n== Rijndael16 single-row offset sweep (dst and src at the same base offset) ==");
+    let coeff = Elem::<Rijndael16>::from_raw(0x53a7);
     for &len in &[1536usize, 2048, 3072, 3584, 4096, 8192, 16384, 65536] {
         let mut row = String::new();
         for &off in &[0usize, 16] {
             let mut d = OffBuf::new(len, off, 1);
             let s = OffBuf::new(len, off, 2);
-            let ns_add = time_ns(|| ops::mul_add::<Gf16>(d.dst(), coeff, s.src()));
+            let ns_add = time_ns(|| ops::mul_add::<Rijndael16>(d.dst(), coeff, s.src()));
             let mut d2 = OffBuf::new(len, off, 3);
             let s2 = OffBuf::new(len, off, 4);
-            let ns_into = time_ns(|| ops::mul_into::<Gf16>(d2.dst(), coeff, s2.src()));
+            let ns_into = time_ns(|| ops::mul_into::<Rijndael16>(d2.dst(), coeff, s2.src()));
             let mut d3 = OffBuf::new(len, off, 5);
-            let ns_assign = time_ns(|| ops::mul_assign::<Gf16>(d3.dst(), coeff));
+            let ns_assign = time_ns(|| ops::mul_assign::<Rijndael16>(d3.dst(), coeff));
             row.push_str(&format!(
                 "  off={off:>2}: mul_add {ns_add:8.1}ns {:6.1} GiB/s | mul_into {ns_into:8.1}ns {:6.1} GiB/s | mul_assign {ns_assign:8.1}ns {:6.1} GiB/s\n",
                 gib_per_s(len, ns_add),
@@ -147,10 +142,10 @@ fn gather_probe<F: FieldBuffer>(name: &str, coeff: impl Fn(usize) -> Elem<F>) {
 fn main() {
     println!("peel/gather probe — backend: {}", backend().name());
     gf16_sweep();
-    gather_probe::<FiniteField<2, 8, Polynomial<RS>>>("Gf8D", |i| {
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(2 + ((i * 73 + 19) % 254) as u8)
+    gather_probe::<Rs8>("Rs8", |i| {
+        Elem::<Rs8>::from_raw(2 + ((i * 73 + 19) % 254) as u8)
     });
-    gather_probe::<FiniteField<2, 8, Polynomial<AES>>>("Gf8B", |i| {
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(2 + ((i * 73 + 19) % 254) as u8)
+    gather_probe::<Aes8>("Aes8", |i| {
+        Elem::<Aes8>::from_raw(2 + ((i * 73 + 19) % 254) as u8)
     });
 }

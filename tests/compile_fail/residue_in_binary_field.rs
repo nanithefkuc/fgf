@@ -1,12 +1,9 @@
 // expect-rejection
-use fgf::FiniteField;
-use fgf::binary::BinaryField;
-use fgf::prime::Residue;
-
-// The residue row at characteristic two is a prime presentation, not a
-// binary one: it has no coordinate descriptor.
-fn requires_binary<F: BinaryField>() {}
+fgf::field! {
+    pub P3 = prime(3);
+}
+fn requires_binary<F: fgf::binary::BinaryField>() {}
 
 pub fn call() {
-    requires_binary::<FiniteField<2, 1, Residue>>();
+    requires_binary::<P3>();
 }

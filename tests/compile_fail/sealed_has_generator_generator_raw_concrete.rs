@@ -2,4 +2,4 @@
 use fgf::HasGenerator;
 use fgf::prime::Mersenne31;
 
-const GENERATOR: u32 = <Mersenne31 as HasGenerator>::GENERATOR_RAW;
+pub const GEN: fgf::Elem<Mersenne31> = <Mersenne31 as HasGenerator>::GENERATOR_ELEM;

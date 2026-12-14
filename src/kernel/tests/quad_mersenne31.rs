@@ -2,7 +2,8 @@
 //! shortcuts here, the AVX2 and AVX-512 suites in the ISA modules.
 
 use super::*;
-use crate::field::quad_mersenne31::QuadMersenne31;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::kernel::x86_64 as x86;
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod avx2;
@@ -53,12 +54,8 @@ fn quad_one() -> Elem<QuadMersenne31> {
 // Nine entries at a dozen lengths: a table by nature.
 #[allow(clippy::too_many_lines)]
 fn qm31_entries_canonicalize_noncanonical_lanes() {
-    use crate::field::quad_mersenne31::QuadMersenne31;
-    use crate::kernel::prime;
-    use crate::kernel::x86;
-
     type Qm = Elem<QuadMersenne31>;
-    const P: u32 = crate::field::mersenne31::MODULUS;
+    const P: u32 = 0x7FFF_FFFF;
     // Limb pairs cycling both canonical and alias limbs through each
     // element position.
     const LIMBS: &[u32] = &[0, 1, P - 1, P, P + 1, 0x8000_0000, 0xFFFF_FFFE, u32::MAX];
@@ -374,25 +371,25 @@ fn qm31_entries_canonicalize_noncanonical_lanes() {
             "qm31 avx2 noncanonical",
             |dst, src| entry(token, dst, src),
             |dst, src| x86::quad_mersenne31::sub_assign_avx2(token, dst, src),
-            |dst, coeff, src| x86::quad_mersenne31::mul_add_avx2(token, dst, coeff, src),
-            |dst, coeff, src| x86::quad_mersenne31::mul_into_avx2(token, dst, coeff, src),
-            |dst, coeff| x86::quad_mersenne31::mul_assign_avx2(token, dst, coeff),
+            |dst, coeff, src| x86::quad_mersenne31::mul_add_avx2(token, dst, coeff.to_raw(), src),
+            |dst, coeff, src| x86::quad_mersenne31::mul_into_avx2(token, dst, coeff.to_raw(), src),
+            |dst, coeff| x86::quad_mersenne31::mul_assign_avx2(token, dst, coeff.to_raw()),
             |dst, a, b| x86::quad_mersenne31::mul_elementwise_avx2(token, dst, a, b),
             |dst, s| x86::quad_mersenne31::mul_elementwise_assign_avx2(token, dst, s),
-            |dst, c| x86::quad_mersenne31::add_assign_scalar_avx2(token, dst, c),
-            |dst, c| x86::quad_mersenne31::sub_assign_scalar_avx2(token, dst, c),
+            |dst, c| x86::quad_mersenne31::add_assign_scalar_avx2(token, dst, c.to_raw()),
+            |dst, c| x86::quad_mersenne31::sub_assign_scalar_avx2(token, dst, c.to_raw()),
         );
         drive_pairs(
             "qm31 avx2 pairs",
             |dst, src| entry(token, dst, src),
             |dst, src| x86::quad_mersenne31::sub_assign_avx2(token, dst, src),
-            |dst, coeff, src| x86::quad_mersenne31::mul_add_avx2(token, dst, coeff, src),
-            |dst, coeff, src| x86::quad_mersenne31::mul_into_avx2(token, dst, coeff, src),
-            |dst, coeff| x86::quad_mersenne31::mul_assign_avx2(token, dst, coeff),
+            |dst, coeff, src| x86::quad_mersenne31::mul_add_avx2(token, dst, coeff.to_raw(), src),
+            |dst, coeff, src| x86::quad_mersenne31::mul_into_avx2(token, dst, coeff.to_raw(), src),
+            |dst, coeff| x86::quad_mersenne31::mul_assign_avx2(token, dst, coeff.to_raw()),
             |dst, a, b| x86::quad_mersenne31::mul_elementwise_avx2(token, dst, a, b),
             |dst, s| x86::quad_mersenne31::mul_elementwise_assign_avx2(token, dst, s),
-            |dst, c| x86::quad_mersenne31::add_assign_scalar_avx2(token, dst, c),
-            |dst, c| x86::quad_mersenne31::sub_assign_scalar_avx2(token, dst, c),
+            |dst, c| x86::quad_mersenne31::add_assign_scalar_avx2(token, dst, c.to_raw()),
+            |dst, c| x86::quad_mersenne31::sub_assign_scalar_avx2(token, dst, c.to_raw()),
         );
     });
 
@@ -410,7 +407,7 @@ fn qm31_entries_canonicalize_noncanonical_lanes() {
                     let coeff = Qm::from_raw([re, im]);
                     let mut got = base.clone();
                     let mut want = base.clone();
-                    entry(token, &mut got, coeff, &src);
+                    entry(token, &mut got, coeff.to_raw(), &src);
                     prime::mul_add::<QuadMersenne31>(&mut want, coeff, &src);
                     assert_eq!(got, want, "qm31 avx512 mul_add len {len}");
                     // A zero coefficient is a defined no-op, preserving
@@ -421,7 +418,7 @@ fn qm31_entries_canonicalize_noncanonical_lanes() {
 
                     let mut got = vec![0u8; len];
                     let mut want = vec![0u8; len];
-                    x86::quad_mersenne31::mul_into_avx512(token, &mut got, coeff, &src);
+                    x86::quad_mersenne31::mul_into_avx512(token, &mut got, coeff.to_raw(), &src);
                     prime::mul_add::<QuadMersenne31>(&mut want, coeff, &src);
                     assert_eq!(got, want, "qm31 avx512 mul_into len {len}");
                     assert_canonical("qm31 avx512 mul_into", &got);
@@ -485,7 +482,7 @@ fn qm31_entries_canonicalize_noncanonical_lanes() {
                             let (pre, pim) = mul(cc, (cv.1, cv.0));
 
                             let mut got = dst_xy.clone();
-                            entry(token, &mut got, coeff, &src_yx);
+                            entry(token, &mut got, coeff.to_raw(), &src_yx);
                             let want = if cc == (0, 0) {
                                 dst_xy.clone()
                             } else {
@@ -497,7 +494,12 @@ fn qm31_entries_canonicalize_noncanonical_lanes() {
                             );
 
                             let mut got = vec![0u8; len];
-                            x86::quad_mersenne31::mul_into_avx512(token, &mut got, coeff, &src_yx);
+                            x86::quad_mersenne31::mul_into_avx512(
+                                token,
+                                &mut got,
+                                coeff.to_raw(),
+                                &src_yx,
+                            );
                             let want = if cc == (0, 0) {
                                 fill_pair(len, 0, 0)
                             } else {

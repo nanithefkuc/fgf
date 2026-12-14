@@ -1,8 +1,7 @@
 // expect: is private
+// expect-code: E0624
 use fgf::Field;
 
-// The prime-embedding hook sits in the crate-private supertrait: generic
-// downstream code bounded by `Field` cannot call it.
-fn hook<F: Field>() -> F::Raw {
-    F::from_prime(3)
+fn probe<F: Field>(x: F::Raw) -> F::Storage {
+    F::from_raw_storage(x)
 }

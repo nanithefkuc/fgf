@@ -342,12 +342,12 @@ pub(crate) fn weight(buf: &[u8], bits: usize) -> u32 {
 }
 
 /// Set bits in `words`, a whole number of 8-byte words.
+#[allow(clippy::cast_possible_truncation)]
 fn whole_word_weight(words: &[u8]) -> u32 {
-    #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-    if let super::X86Proof::V4x(token) = super::x86_proof() {
-        // At most `u32::MAX` live bits reach this kernel, so the count fits.
-        #[allow(clippy::cast_possible_truncation)]
-        return super::x86::bytes::count_ones_avx512(token, words) as u32;
+    #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+    if let Some(token) = super::proof().v4x() {
+        // Callers uphold `bits <= u32::MAX`, so the set-bit count fits in `u32`.
+        return super::x86_64::bytes::count_ones_avx512(token, words) as u32;
     }
     let (blocks, tail) = words.as_chunks::<64>();
     let mut acc = [0u32; 8];

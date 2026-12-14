@@ -50,6 +50,13 @@ class OnePath(unittest.TestCase):
         out = Path(cls.tmp.name)
         cls.duplicates = rustdoc_json(HERE / "fixtures" / "duplicates.rs", out / "duplicates")
         cls.clean = rustdoc_json(HERE / "fixtures" / "clean.rs", out / "clean")
+        cls.private_module = rustdoc_json(HERE / "fixtures" / "private_module.rs", out / "private-module")
+        cls.private_reexport = rustdoc_json(
+            HERE / "fixtures" / "private_reexport.rs", out / "private-reexport"
+        )
+        cls.private_violation = rustdoc_json(
+            HERE / "fixtures" / "private_violation.rs", out / "private-violation"
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -91,6 +98,27 @@ class OnePath(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("surface: 0 one-path violation(s)", result.stdout)
 
+    def test_private_module_is_skipped_alongside_internals(self) -> None:
+        result = run("paths", str(self.private_module), "--mode", "enforce", "--format", FORMAT)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("surface: 1 crate-owned items through 1 paths; 0 external items through 0 paths", result.stdout)
+        self.assertIn("surface: 0 one-path violation(s)", result.stdout)
+
+    def test_private_use_reexport_is_skipped(self) -> None:
+        result = run("paths", str(self.private_reexport), "--mode", "enforce", "--format", FORMAT)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("surface: 1 crate-owned items through 1 paths; 0 external items through 0 paths", result.stdout)
+        self.assertIn("surface: 0 one-path violation(s)", result.stdout)
+
+    def test_non_excluded_hidden_items_still_fail_while_private_is_skipped(self) -> None:
+        result = run("paths", str(self.private_violation), "--mode", "enforce", "--format", FORMAT)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        violations = [line for line in result.stdout.splitlines() if not line.startswith("surface:")]
+        self.assertEqual(
+            violations,
+            ["duplicate item (3 paths): fixture::LeakedRoot | fixture::Stable | fixture::__other::Stable"],
+        )
+
 
 class StablePathsEqual(unittest.TestCase):
     @classmethod
@@ -105,6 +133,20 @@ class StablePathsEqual(unittest.TestCase):
         cls.leak_stable = rustdoc_json(HERE / "fixtures" / "internals_leak.rs", out / "leak-stable")
         cls.leak_internals = rustdoc_json(
             HERE / "fixtures" / "internals_leak.rs", out / "leak-internals",
+            "--cfg", 'feature="internals"',
+        )
+        cls.private_stable = rustdoc_json(
+            HERE / "fixtures" / "private_and_internals.rs", out / "private-stable"
+        )
+        cls.private_all = rustdoc_json(
+            HERE / "fixtures" / "private_and_internals.rs", out / "private-all",
+            "--cfg", 'feature="internals"',
+        )
+        cls.private_leak_stable = rustdoc_json(
+            HERE / "fixtures" / "private_leak.rs", out / "private-leak-stable"
+        )
+        cls.private_leak_all = rustdoc_json(
+            HERE / "fixtures" / "private_leak.rs", out / "private-leak-all",
             "--cfg", 'feature="internals"',
         )
 
@@ -125,6 +167,21 @@ class StablePathsEqual(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("fixture::leaked", result.stdout)
+
+    def test_private_and_internals_subtrees_keep_sets_equal(self) -> None:
+        result = run(
+            "stable-paths-equal", str(self.private_all), str(self.private_stable), "--format", FORMAT
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("stable export sets equal", result.stdout)
+
+    def test_private_skipped_while_non_excluded_root_item_still_fails(self) -> None:
+        result = run(
+            "stable-paths-equal", str(self.private_leak_all), str(self.private_leak_stable), "--format", FORMAT
+        )
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("fixture::leaked_root", result.stdout)
+        self.assertNotIn("__private", result.stdout)
 
 
 class Reexports(unittest.TestCase):

@@ -2,4 +2,6 @@
 use fgf::Field;
 use fgf::prime::Mersenne31;
 
-const ONE: u32 = <Mersenne31 as Field>::ONE_RAW;
+pub fn probe() -> u32 {
+    <Mersenne31 as Field>::ONE_STORAGE
+}

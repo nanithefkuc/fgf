@@ -11,8 +11,7 @@
 
 use std::hint::black_box;
 
-use fgf::FieldElem;
-use fgf::{Elem, Field, FieldBuffer, ops};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, Nat, ops};
 
 /// Step the deterministic LCG and return the raw 64-bit state.
 pub fn lcg(state: &mut u64) -> u64 {
@@ -40,8 +39,8 @@ pub fn element<F: Field>(seed: &mut u64) -> Elem<F> {
     // Two LCG steps preserve the low bit. Fold upper bits into it so small
     // binary fields do not receive a constant zero or unit sequence.
     let word = (u128::from(high ^ (high >> 32)) << 64) | u128::from(low ^ (low >> 32));
-    let index = word % F::ORDER.max(1);
-    <Elem<F> as FieldElem>::from_index(index).expect("index below ORDER")
+    let index = F::ORDER.to_u128().map_or(word, |ord| word % ord.max(1));
+    <Elem<F> as FieldElem>::from_index(Nat::from_u128(index)).expect("index below ORDER")
 }
 
 /// `count` deterministic canonical elements of `F`, from presentation

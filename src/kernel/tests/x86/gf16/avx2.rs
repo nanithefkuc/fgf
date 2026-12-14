@@ -14,19 +14,24 @@ fn mul_add_scatter_avx2_accepts_plain_prepared_coefficients() {
             let mut got = noise(2 * len, 0x62);
             let mut want = got.clone();
             let coeffs = [gf16_coeff_at(1), gf16_coeff_at(2)];
-            entry(v3, &mut got, len, &coeffs, &src);
+            entry(v3, &mut got, len, coeffs.as_slice(), &src);
             scalar::mul_add::<Rijndael16Field>(&mut want[..len], gf16_coeff_at(1), &src);
             scalar::mul_add::<Rijndael16Field>(&mut want[len..], gf16_coeff_at(2), &src);
             assert_eq!(got, want, "plain-prepared scatter at len {len}");
         }
     });
     for &len in LENGTHS {
-        // The plain prepared form reaches the dispatched single-row path.
+        // The scalar prepared form reaches the dispatched single-row path.
         let src = noise(len, 0x61);
-        let prepared = crate::kernel::gf16::Prepared::Plain(gf16_coeff_at(1).to_raw());
+        let prepared = crate::kernel::extension::ExtPrepared::Scalar(gf16_coeff_at(1));
         let mut dispatched = noise(len, 0x63);
         let mut reference = dispatched.clone();
-        <Rijndael16Field as KernelDispatch>::mul_add(RawDispatch, &mut dispatched, &prepared, &src);
+        <Rijndael16Field as KernelDispatch>::mul_row::<true>(
+            RawDispatch,
+            &mut dispatched,
+            &prepared,
+            &src,
+        );
         scalar::mul_add::<Rijndael16Field>(&mut reference, gf16_coeff_at(1), &src);
         assert_eq!(
             dispatched, reference,

@@ -1,431 +1,516 @@
-//! Field implementation: the type model, row hooks, and central validation.
+//! Field implementation: core type model, traits, families, and central validation.
 //!
 //! The public type model lives at the crate root and presentations ship
-//! through the `prime`, `binary`, `extension`, and `maps` facades. This
-//! module and its subtrees hold the sealed row hooks, the central validation
-//! block, descriptor access, and each row's arithmetic body. `Field` is
-//! sealed, so a presentation's defining facts are always crate-owned, and
-//! the central validation block checks the characteristic identity, a
-//! positive degree, `ORDER == CHARACTERISTIC^DEGREE`, and the total degree cap
-//! of 64 before evaluating `VALID` from every generic constructor.
+//! through the [`prime`](crate::prime), [`binary`](crate::binary),
+//! [`extension`](crate::extension), and [`maps`](crate::maps) facades.
 //!
-//! Field-owned byte-dispatch contracts contain declarations only. The kernel
-//! engine supplies each implementation and the shared default compositions;
-//! the checked operations validate inputs before entering that engine.
+//! Every arithmetic and conversion implementation is **variable-time** and
+//! unsuitable for secret cryptographic data.
 
-pub mod binary;
-pub mod embedding;
-pub mod extension;
-pub mod finite_field;
-pub mod goldilocks;
-pub mod mersenne31;
-pub mod prime;
-pub mod quad_mersenne31;
-
+pub(crate) mod binary_family;
 pub(crate) mod dispatch;
+pub(crate) mod embedding;
+pub(crate) mod extension_family;
+pub(crate) mod prime_family;
 
-pub use binary::{BinaryField, Cantor, Normal};
-pub use extension::ExtensionSpec;
-pub use finite_field::{FiniteField, FiniteFieldRepr};
+use core::cmp::Ordering;
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use core::iter::{Product, Sum};
+use core::marker::PhantomData;
+use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-mod private {
-    use super::Field;
-    use super::extension::Descriptor;
+use crate::__private::{DisplayKind, FieldDesc, Sealed};
+use crate::int::{Integer, Nat};
+use dispatch::KernelDispatch;
 
-    pub trait Sealed {}
+// ---------------------------------------------------------------------------
+// Crate-internal arithmetic & validation hooks (sealed behind private traits)
+// ---------------------------------------------------------------------------
 
-    /// Seals the capabilities a field row carries beyond [`Field`]:
-    /// every implementor is a crate-owned row.
-    pub trait FieldSeal {}
+/// Crate-private seal preventing external crates from invoking internal-only
+/// `field!` constructor forms (`__gf1`, `display = bare_binary_hex`).
+#[doc(hidden)]
+pub const __INTERNAL_MACRO_SEAL: () = ();
 
-    /// Marks the degree-one rows eligible for prime-field membership.
-    pub trait PrimeFieldSeal {}
-
-    /// The scalar arithmetic every field row provides.
-    ///
-    /// Crate-private: raw words are a row's storage representation, and
-    /// callers work with [`super::Elem`] and [`super::FieldElem`] instead.
-    pub(crate) trait RawArithmetic<Raw: Copy>: 'static {
-        /// Raw word of the additive identity, in canonical coordinates.
-        const ZERO_RAW: Raw;
-        /// Raw word of the multiplicative identity, in canonical coordinates.
-        const ONE_RAW: Raw;
-        /// Use-time validity check for the field's defining data.
-        const VALID: ();
-        /// Reduces a raw word to canonical coordinates.
-        fn canonical_raw(raw: Raw) -> Raw;
-        /// Raw field addition, over canonical inputs.
-        fn add_raw(left: Raw, right: Raw) -> Raw;
-        /// Raw field subtraction, over canonical inputs.
-        fn sub_raw(left: Raw, right: Raw) -> Raw;
-        /// Raw additive inverse, over a canonical input.
-        fn neg_raw(value: Raw) -> Raw;
-        /// Raw field multiplication, over canonical inputs.
-        fn mul_raw(left: Raw, right: Raw) -> Raw;
-        /// Raw field squaring, over a canonical input. The default is
-        /// multiplication by self; a row with a dedicated squaring
-        /// overrides it.
-        fn square_raw(value: Raw) -> Raw {
-            Self::mul_raw(value, value)
-        }
-        /// Raw multiplicative inverse. Maps zero to zero by convention.
-        fn inv_raw(value: Raw) -> Raw;
-    }
-
-    /// The selected multiplicative generator of a field row.
-    pub(crate) trait GeneratorRaw: Field {
-        /// Raw word of the selected generator, of full multiplicative order.
-        const GENERATOR_RAW: <Self as Field>::Raw;
-    }
-
-    /// Use-time primality proof for a characteristic identity.
-    pub(crate) trait PrimeIdentityValidation {
-        /// Use-time primality proof for the characteristic.
-        const VALID: ();
-    }
-
-    /// Use-time validity proof for a representation's defining data.
-    pub(crate) trait FiniteFieldReprValidation<const P: u64, const N: u32> {
-        /// Use-time validity proof for the representation's defining data.
-        const VALID: ();
-    }
-
-    /// The row hooks behind the `Field` seal: the presentation access the
-    /// crate's relation algorithms share.
-    ///
-    /// Every hook evaluates the row's central validation first, as the raw
-    /// methods do, and canonicalizes `raw` inputs through the row's
-    /// raw-arithmetic canonicalization hook before reading them.
-    pub(crate) trait RowAccess: 'static {
-        /// Descriptor of the row's presentation.
-        const DESCRIPTOR: &'static Descriptor;
-        /// Binary presentation description, when the row is a binary row.
-        ///
-        /// `Some` exactly for the rows implementing `BinaryField`: flat
-        /// binary rows and characteristic-two extension rows over binary
-        /// bases. The generic embedding reads it for the frozen
-        /// characteristic-two image rule; every other row reports `None`.
-        const BINARY_DESCRIPTION: Option<&'static super::binary::description::BinaryDescription>;
-        /// Writes the flattened prime-subfield coordinates of `raw` into
-        /// `dst`, in the descriptor's coordinate order.
-        ///
-        /// A prime row writes its ordinary residue; a binary row writes the
-        /// bits of its coordinate word, least significant first; a quadratic
-        /// prime extension writes its limbs in component order.
-        ///
-        /// # Panics
-        /// Panics when `dst.len()` differs from `Field::DEGREE`.
-        fn prime_coordinates_into(dst: &mut [u64], raw: <Self as Field>::Raw)
-        where
-            Self: Field;
-        /// The raw element named by the given flattened prime-subfield
-        /// coordinates, in the descriptor's coordinate order.
-        ///
-        /// # Panics
-        /// Panics when `src.len()` differs from `Field::DEGREE` or a
-        /// coordinate is at or above the characteristic.
-        fn from_prime_coordinates(src: &[u64]) -> <Self as Field>::Raw
-        where
-            Self: Field;
-        /// `value · 1`, with `value` reduced modulo the characteristic.
-        fn from_prime(value: u64) -> <Self as Field>::Raw
-        where
-            Self: Field;
-        /// `Some(c)` exactly when `raw == c · 1` with `c` below the
-        /// characteristic; `None` otherwise.
-        fn to_prime(raw: <Self as Field>::Raw) -> Option<u64>
-        where
-            Self: Field;
-        /// The packed coordinate word of `raw`, in characteristic two.
-        ///
-        /// Bit `i` of the word is the `i`th prime-subfield coordinate in
-        /// the descriptor's coordinate order. Flat rows cast their word;
-        /// packed rows read the pinned word; component rows convert
-        /// recursively through `RowAccess`, including residue-two leaves.
-        /// The closed-form quadratic maps in
-        /// [`embedding::quadratic`](crate::field::embedding::quadratic) are
-        /// the production caller.
-        ///
-        /// # Panics
-        /// Panics on any row of odd characteristic.
-        fn coordinate_word(raw: <Self as Field>::Raw) -> u64
-        where
-            Self: Field;
-        /// The raw element named by a packed coordinate word.
-        ///
-        /// The inverse of `coordinate_word`: bit `i` of `word` is the
-        /// `i`th prime-subfield coordinate in the descriptor's
-        /// coordinate order.
-        ///
-        /// # Panics
-        /// Panics on any row of odd characteristic.
-        fn from_coordinate_word(word: u64) -> <Self as Field>::Raw
-        where
-            Self: Field;
-    }
-}
-/// Checks a residue against the characteristic before narrowing.
-///
-/// Returns `value` when it names an element of the prime subfield and
-/// [`RangeError`] otherwise. The inherent `const` residue constructors and
-/// the [`FieldElem::from_residue`] blanket implementation share this range
-/// check; construction and readout share each row's conversion body.
-#[inline]
-pub(crate) const fn check_residue(value: u64, characteristic: u64) -> Result<u64, RangeError> {
-    if value < characteristic {
-        Ok(value)
-    } else {
-        Err(RangeError)
-    }
-}
-
-/// The presentation index of flattened prime-subfield coordinates.
-///
-/// `Σ_i coordinates[i] · characteristic^i`, evaluated widening so the full
-/// `u128` order range never overflows. Shared by the [`FieldElem::to_index`]
-/// blanket implementation.
-#[inline]
-pub(crate) fn coordinates_index(coordinates: &[u64], characteristic: u64) -> u128 {
-    let mut index = 0u128;
-    let mut place = 1u128;
-    let mut i = 0;
-    while i < coordinates.len() {
-        index += u128::from(coordinates[i]) * place;
-        place *= u128::from(characteristic);
-        i += 1;
-    }
-    index
-}
-
-/// Splits a presentation index into flattened prime-subfield coordinates.
-///
-/// The inverse of [`coordinates_index`]: `degree` base-`characteristic`
-/// digits, least significant first. The buffer is the shared coordinate
-/// capacity, so every degree at or under the total cap fits. Shared by the
-/// [`FieldElem::from_index`] blanket implementation.
-#[inline]
-pub(crate) fn index_coordinates(
-    index: u128,
-    degree: u32,
-    characteristic: u64,
-) -> [u64; extension::descriptor::COORDINATES] {
-    use extension::descriptor::COORDINATES;
-    let mut coordinates = [0u64; COORDINATES];
-    let mut rest = index;
-    let mut i = 0;
-    while i < degree {
-        let modulus = u128::from(characteristic);
-        // The remainder sits below the modulus, so it fits the lane.
-        #[allow(clippy::cast_possible_truncation)]
-        let digit = (rest % modulus) as u64;
-        coordinates[i as usize] = digit;
-        rest /= modulus;
-        i += 1;
-    }
-    coordinates
-}
 mod element_private {
     pub trait Sealed {}
 }
 
-/// Modular exponentiation over `u64`, for const primality and generator checks.
-#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-pub(crate) const fn powmod(mut base: u64, mut exponent: u64, modulus: u64) -> u64 {
-    let mut result = 1 % modulus;
-    base %= modulus;
-    while exponent > 0 {
-        if exponent & 1 == 1 {
-            result = ((result as u128 * base as u128) % modulus as u128) as u64;
-        }
-        base = ((base as u128 * base as u128) % modulus as u128) as u64;
-        exponent >>= 1;
-    }
-    result
-}
-
-/// Deterministic Miller-Rabin primality over `u64`.
+/// Crate-internal storage and scalar operations backing [`Field`] and [`Elem`].
 ///
-/// Small-value guards, `u128` modular products, and the witness set below.
-/// Each witness is reduced modulo the candidate and a zero residue is
-/// skipped.
-#[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-pub const fn is_prime(candidate: u64) -> bool {
-    const SMALL: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
-    const WITNESSES: [u64; 7] = [2, 325, 9375, 28_178, 450_775, 9_780_504, 1_795_265_022];
-    if candidate < 2 {
-        return false;
-    }
-    let mut i = 0;
-    while i < SMALL.len() {
-        let prime = SMALL[i];
-        if candidate == prime {
-            return true;
-        }
-        if candidate.is_multiple_of(prime) {
-            return false;
-        }
-        i += 1;
-    }
-    let mut odd = candidate - 1;
-    let mut shifts = 0u32;
-    while odd.is_multiple_of(2) {
-        odd /= 2;
-        shifts += 1;
-    }
-    let mut i = 0;
-    while i < WITNESSES.len() {
-        let residue = WITNESSES[i] % candidate;
-        i += 1;
-        if residue == 0 {
-            continue;
-        }
-        let mut trial = powmod(residue, odd, candidate);
-        if trial == 1 || trial == candidate - 1 {
-            continue;
-        }
-        let mut round = 1;
-        let mut composite = true;
-        while round < shifts {
-            trial = ((trial as u128 * trial as u128) % candidate as u128) as u64;
-            if trial == candidate - 1 {
-                composite = false;
-                break;
-            }
-            round += 1;
-        }
-        if composite {
-            return false;
-        }
-    }
-    true
-}
-
-/// The identity of a prime characteristic.
-///
-/// One identity type per prime, independent of coordinates or a named
-/// modulus. This is not an arithmetic backend.
-#[allow(private_bounds)]
-pub trait PrimeIdentity:
-    private::Sealed + private::PrimeIdentityValidation + Copy + 'static
+/// Implementations live exclusively in `fgf`'s family modules (`prime_family`,
+/// `binary_family`, `extension_family`).
+pub(crate) trait FieldOps:
+    Copy + Eq + Ord + Hash + fmt::Debug + Default + Send + Sync + 'static
 {
-    /// The prime characteristic value, checked primality on read.
-    const CHARACTERISTIC: u64;
-    /// Bit width of the characteristic: `64 - P.leading_zeros()`. Two at
-    /// `P = 2`, sixty-four at the widest `u64` primes.
-    const BITS: u32;
-    /// The power of two dividing `P - 1`: `(P - 1).trailing_zeros()`. Zero
-    /// at `P = 2`, where `P - 1` is odd.
-    const TWO_ADICITY: u32;
-    /// The characteristic modulo eight: `(P % 8) as u8`. Two at `P = 2`.
-    const RESIDUE_MOD_8: u8;
+    /// Internal scalar storage representation (`F::Raw`, Montgomery limbs, etc.).
+    type Storage: Copy + Send + Sync + 'static;
+
+    /// First-use compile-time validation barrier for this field definition.
+    const VALID: ();
+
+    /// Additive identity in internal storage form.
+    const ZERO_STORAGE: Self::Storage;
+
+    /// Multiplicative identity in internal storage form.
+    const ONE_STORAGE: Self::Storage;
+
+    /// Canonicalizes and encodes a public raw element into internal storage.
+    fn from_raw_storage(raw: <Self as Field>::Raw) -> Self::Storage
+    where
+        Self: Field;
+
+    /// Decodes internal storage back into canonical public raw representation.
+    fn to_raw_storage(storage: Self::Storage) -> <Self as Field>::Raw
+    where
+        Self: Field;
+
+    /// Canonical equality comparison (identical across equivalent representations).
+    fn eq_storage(left: &Self::Storage, right: &Self::Storage) -> bool;
+
+    /// Numeric ordering matching `to_index()` (most-significant coordinate first).
+    fn cmp_storage(left: &Self::Storage, right: &Self::Storage) -> Ordering;
+
+    /// Canonical hash matching `Eq` and canonical raw value.
+    fn hash_storage<H: Hasher>(storage: &Self::Storage, state: &mut H);
+
+    /// Debug formatting helper.
+    fn fmt_debug_storage(storage: &Self::Storage, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+
+    /// Zero-allocation canonical Display formatting helper.
+    fn fmt_display_storage(storage: &Self::Storage, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+
+    /// Field addition in internal storage form.
+    fn add_storage(left: Self::Storage, right: Self::Storage) -> Self::Storage;
+
+    /// Field subtraction in internal storage form.
+    fn sub_storage(left: Self::Storage, right: Self::Storage) -> Self::Storage;
+
+    /// Field additive inverse in internal storage form.
+    fn neg_storage(value: Self::Storage) -> Self::Storage;
+
+    /// Field multiplication in internal storage form.
+    fn mul_storage(left: Self::Storage, right: Self::Storage) -> Self::Storage;
+
+    /// Field squaring in internal storage form.
+    fn square_storage(value: Self::Storage) -> Self::Storage {
+        Self::mul_storage(value, value)
+    }
+
+    /// Total multiplicative inverse in internal storage form (`inv(0) == 0`).
+    fn inv_storage(value: Self::Storage) -> Self::Storage;
+
+    /// Exponentiation by arbitrary unsigned exponent (`0^0 == 1`).
+    fn pow_storage(value: Self::Storage, exponent: &Nat<'_>) -> Self::Storage;
+
+    /// Prime-subfield embedding with strict range validation `< CHARACTERISTIC`.
+    fn from_residue_nat(value: &Nat<'_>) -> Result<Self::Storage, RangeError>;
+
+    /// Total readout of prime-subfield element as canonical residue, or `None`.
+    fn to_residue_u64_or_limbs(storage: Self::Storage, out: &mut [u64]) -> Option<usize>;
+
+    /// Total prime-subfield lift modulo the field characteristic.
+    fn from_nat_mod_char_nat(value: &Nat<'_>) -> Self::Storage;
+
+    /// Index-to-element conversion (`0..ORDER`).
+    fn from_index_nat(index: &Nat<'_>) -> Result<Self::Storage, RangeError>;
+
+    /// Element-to-index conversion as flattened little-endian `u64` limbs.
+    fn to_index_limbs(storage: Self::Storage, out: &mut [u64]) -> usize;
+
+    /// Frobenius endomorphism `x -> x^(p^power)`.
+    fn frobenius_storage(storage: Self::Storage, power: u32) -> Self::Storage;
+
+    /// Absolute trace `Tr_{F / F_p}(x)` returned as canonical residue limbs.
+    fn trace_limbs(storage: Self::Storage, out: &mut [u64]) -> usize;
+
+    /// Absolute norm `N_{F / F_p}(x)` returned as canonical residue limbs.
+    fn norm_limbs(storage: Self::Storage, out: &mut [u64]) -> usize;
 }
 
-/// The checked identity of the prime characteristic `P`.
-///
-/// Reading [`PrimeIdentity::CHARACTERISTIC`] runs the const deterministic
-/// Miller-Rabin check, so prime queries validate themselves even if an
-/// implementation is incorrect.
-#[derive(Clone, Copy, Debug)]
-pub struct PrimeCharacteristic<const P: u64>;
-
-impl<const P: u64> private::Sealed for PrimeCharacteristic<P> {}
-
-impl<const P: u64> private::PrimeIdentityValidation for PrimeCharacteristic<P> {
-    const VALID: () = assert!(is_prime(P), "characteristic is not prime");
+/// Crate-private carrier for `HasGenerator::GENERATOR`.
+pub(crate) trait HasGeneratorRaw: Field {
+    /// Validated multiplicative generator constant.
+    const GENERATOR_ELEM: Elem<Self>;
 }
 
-impl<const P: u64> PrimeIdentity for PrimeCharacteristic<P> {
-    const CHARACTERISTIC: u64 = {
-        assert!(is_prime(P), "characteristic is not prime");
-        P
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    const BITS: u32 = {
-        assert!(is_prime(P), "characteristic is not prime");
-        64 - P.leading_zeros()
-    };
-    const TWO_ADICITY: u32 = {
-        assert!(is_prime(P), "characteristic is not prime");
-        (P - 1).trailing_zeros()
-    };
-    #[allow(clippy::cast_possible_truncation)]
-    const RESIDUE_MOD_8: u8 = {
-        assert!(is_prime(P), "characteristic is not prime");
-        (P % 8) as u8
-    };
+/// Crate-private carrier for `HasTwoAdicRoot::TWO_ADIC_ROOT`.
+pub(crate) trait HasTwoAdicRootRaw: Field {
+    /// Validated primitive `2^TWO_ADICITY`-th root of unity.
+    const TWO_ADIC_ROOT_ELEM: Elem<Self>;
 }
 
-/// A finite field supported by this crate.
+// ---------------------------------------------------------------------------
+// Public traits and error type
+// ---------------------------------------------------------------------------
+
+/// An integer outside the range accepted by [`FieldElem::from_residue`] or
+/// [`FieldElem::from_index`].
 ///
-/// The marker carries only compile-time facts. `Raw` describes a single
-/// scalar's representation, not buffer pitch, alignment, byte order, or
-/// vector packing. The trait is sealed to the crate's own rows, and raw
-/// arithmetic stays crate-private: ordinary callers work with [`Elem<F>`],
-/// [`FieldElem`], and [`Elem::from_raw`] / [`Elem::to_raw`]. Identity and
-/// generator words read through [`Elem::ZERO`], [`Elem::ONE`], and
-/// [`Elem::GENERATOR`]. Generic code reads the characteristic as
-/// `<F::Characteristic as PrimeIdentity>::CHARACTERISTIC`.
+/// Returned when a value exceeds `< CHARACTERISTIC` (for residues) or `>= ORDER`
+/// (for presentation indices). Constructed only inside `fgf`; external pattern
+/// matches use `RangeError { .. }`.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeError;
+
+impl fmt::Display for RangeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("value is outside the field's valid range")
+    }
+}
+
+impl core::error::Error for RangeError {}
+
+/// A nominal finite field defined over `fgf`'s sealed families.
 ///
-/// Every safely constructed element holds canonical raw coordinates, so
-/// [`PartialEq`], [`Eq`], [`Hash`], and [`Ord`] compare raw words directly.
-/// Ordering is deterministic coordinate order, not an order compatible with
-/// field algebra; [`FieldElem::from_raw`] canonicalizes its input.
+/// Implementations exist exclusively on `fgf`'s nominal family wrappers:
+/// [`prime::Prime`](crate::prime::Prime), [`binary::Gf1`](crate::binary::Gf1),
+/// [`binary::Polynomial`](crate::binary::Polynomial),
+/// [`binary::Normal`](crate::binary::Normal), [`binary::Cantor`](crate::binary::Cantor),
+/// and [`extension::Extension`](crate::extension::Extension).
 ///
-/// By library-wide convention `inv(0) == 0` and `x / 0 == 0`, in every build
-/// profile and under `const` evaluation alike. This is a total-function
-/// convention chosen so hot loops never branch on an impossible case; it is
-/// not a claim that zero is invertible.
+/// Arithmetic on [`Elem<F>`] is **variable-time** and unsuitable for secret data.
+/// By crate-wide convention, `inv(0) == 0`, `x / 0 == 0`, and `0^0 == 1`.
 #[allow(private_bounds)]
 pub trait Field:
-    private::RowAccess
-    + private::RawArithmetic<<Self as Field>::Raw>
-    + Copy
-    + core::fmt::Debug
+    Copy
+    + Eq
+    + Ord
+    + Hash
+    + fmt::Debug
+    + Default
+    + Send
+    + Sync
     + 'static
+    + Sealed
+    + FieldOps
+    + FieldDesc
 {
-    /// The raw word of one scalar element.
-    type Raw: Copy + Eq + Ord + core::hash::Hash + core::fmt::Debug + Send + Sync + 'static;
-    /// The prime characteristic identity of the field.
-    type Characteristic: PrimeIdentity;
-    /// Human-readable field name, e.g. `"GF(2^8)"`.
+    /// Canonical raw storage type representing one scalar element (`F::Raw`).
+    ///
+    /// For wide primes (`Uint<L>`), internal [`Elem<F>`] storage may use an
+    /// optimized encoding such as Montgomery form; [`FieldElem::to_raw`] and
+    /// [`FieldElem::from_raw`] convert to and from canonical [`Self::Raw`].
+    type Raw: Copy + Eq + Ord + Hash + fmt::Debug + Send + Sync + 'static;
+
+    /// Narrowest sealed [`Integer`] capable of holding [`Self::GROUP_ORDER`] and
+    /// every valid element index in `0..ORDER`.
+    type Int: Integer;
+
+    /// The degree-one prime subfield of `Self`.
+    ///
+    /// Equal to `Self` for [`prime::PrimeField`](crate::prime::PrimeField) types
+    /// and [`binary::Gf1`](crate::binary::Gf1).
+    type Prime: crate::prime::PrimeField;
+
+    /// Human-readable field display name.
     const NAME: &'static str;
-    /// Total degree: the extension degree over GF(2) for binary fields, one
-    /// for prime fields, two for the quadratic prime extension.
+
+    /// Prime characteristic of the field as a canonical [`Nat`].
+    const CHARACTERISTIC: Nat<'static>;
+
+    /// Total algebraic degree over [`Self::Prime`] (`1..=64`).
     const DEGREE: u32;
-    /// Number of elements in the field: the characteristic raised to
-    /// [`Field::DEGREE`].
-    const ORDER: u128;
+
+    /// Number of elements in the field (`CHARACTERISTIC^DEGREE`).
+    const ORDER: Nat<'static>;
+
+    /// Order of the multiplicative group (`ORDER - 1`).
+    const GROUP_ORDER: Self::Int;
+
+    /// Largest exponent `s` such that `2^s` divides [`Self::GROUP_ORDER`].
+    ///
+    /// Always `0` in characteristic two.
+    const TWO_ADICITY: u32;
 }
 
-/// Central metadata validation for a field.
-///
-/// Reads the checked characteristic, asserts a positive degree, checks
-/// `ORDER == CHARACTERISTIC^DEGREE` with overflow checking, asserts the
-/// binary cap of 64 whenever the characteristic is two, then evaluates
-/// `F::VALID`. Not overridable by implementors and not routable around.
-pub(crate) struct Validate<F>(core::marker::PhantomData<F>);
+/// Central compile-time validation trigger for every field operation.
+pub(crate) struct Validate<F>(PhantomData<fn() -> F>);
 
 impl<F: Field> Validate<F> {
     pub(crate) const OK: () = {
-        let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
-        let order = finite_field::metadata_order(characteristic, F::DEGREE);
-        assert!(order == F::ORDER, "ORDER is not CHARACTERISTIC^DEGREE");
-        let () = <F as private::RawArithmetic<<F as Field>::Raw>>::VALID;
+        assert!(
+            F::DEGREE >= 1 && F::DEGREE <= 64,
+            "field degree must be in 1..=64"
+        );
+        assert!(
+            !F::CHARACTERISTIC.is_zero(),
+            "field characteristic cannot be zero"
+        );
+        let () = <F as FieldOps>::VALID;
     };
 }
 
-/// One scalar element of the field presentation `F`, across every family.
+/// Fixed-width little-endian byte representation for bulk [`ops`](crate::ops) buffers.
 ///
-/// Storage is always canonical, so comparisons are on raw words. The raw
-/// field is private to the crate; the canonical word reads through the
-/// generic [`Elem::to_raw`].
-pub struct Elem<F: Field> {
-    pub(crate) raw: F::Raw,
+/// Implemented for every field presentation except [`binary::Gf1`](crate::binary::Gf1),
+/// whose elements are sub-byte bit-packed through [`crate::ops::bits`].
+#[diagnostic::on_unimplemented(note = "GF(2) buffers are bit-packed: use fgf::ops::bits")]
+#[allow(private_bounds)]
+pub trait FieldBuffer: Field + KernelDispatch {
+    /// Width of one element lane in bytes.
+    const BYTES: usize;
+
+    /// Active bits carried in each element lane (`<= BYTES * 8`).
+    ///
+    /// For flat or packed binary fields and bit-packed
+    /// [`binary::Gf1`](crate::binary::Gf1) component extensions, unused high
+    /// padding bits occupy `STORAGE_BITS..(BYTES * 8)`. For
+    /// component-storage [`Extension`](crate::extension::Extension) fields
+    /// (`storage = components`) over a `FieldBuffer` base, `STORAGE_BITS == D * Base::STORAGE_BITS`, where each component
+    /// occupies `Base::STORAGE_BITS` active bits within its `Base::BYTES`-byte
+    /// sub-lane (so interior padding bits can appear inside each component
+    /// sub-lane even when `STORAGE_BITS` spans multiple sub-lanes).
+    ///
+    /// Both [`Self::encode`] and canonical bulk operations zero all padding bits,
+    /// while [`Self::decode`] masks them off.
+    const STORAGE_BITS: u32;
+
+    /// Decodes and canonicalizes one element from a `Self::BYTES`-byte little-endian slice.
+    ///
+    /// # Panics
+    /// Panics if `bytes.len() != Self::BYTES`.
+    #[must_use]
+    fn decode(bytes: &[u8]) -> Elem<Self>;
+
+    /// Encodes one element into a canonical `Self::BYTES`-byte little-endian slice.
+    ///
+    /// Any padding bits (trailing high bits or interior component padding) are
+    /// written as zero.
+    ///
+    /// # Panics
+    /// Panics if `bytes.len() != Self::BYTES`.
+    fn encode(bytes: &mut [u8], value: Elem<Self>);
 }
 
-// A derive would bound the impl on `F: Clone`; the manual impl bounds
-// only through `F::Raw`, which the field contract already supplies.
+/// Fields with a declared and verified multiplicative generator.
+///
+/// Sealed: implemented only when a generator is specified (and checked for full
+/// multiplicative order `ORDER - 1`) or inherently known (`binary::Gf1`).
+#[allow(private_bounds)]
+pub trait HasGenerator: Field + HasGeneratorRaw {}
+
+impl<F: HasGenerator> Elem<F> {
+    /// The verified generator of the multiplicative group of `F`.
+    pub const GENERATOR: Self = {
+        let () = Validate::<F>::OK;
+        <F as HasGeneratorRaw>::GENERATOR_ELEM
+    };
+
+    /// Computes a primitive `n`-th root of unity if `n >= 1` divides `F::GROUP_ORDER`.
+    ///
+    /// Returns `None` when `n == 0` or `n` does not divide `ORDER - 1`, `Some(Elem::ONE)`
+    /// when `n == 1`, and `Elem::GENERATOR.pow((ORDER - 1) / n)` otherwise.
+    #[must_use]
+    pub fn root_of_unity(n: u64) -> Option<Self> {
+        let () = Validate::<F>::OK;
+        if n == 0 {
+            return None;
+        }
+        if n == 1 {
+            return Some(Self::ONE);
+        }
+        let (quotient, remainder) = F::GROUP_ORDER.div_rem_word(n);
+        if remainder != 0 {
+            return None;
+        }
+        Some(Self::GENERATOR.pow(quotient.as_nat()))
+    }
+}
+
+/// Fields with a verified primitive `2^TWO_ADICITY`-th root of unity (`TWO_ADICITY >= 1`).
+///
+/// Sealed: never implemented when `F::TWO_ADICITY == 0` (including all binary fields).
+#[allow(private_bounds)]
+pub trait HasTwoAdicRoot: Field + HasTwoAdicRootRaw {}
+
+impl<F: HasTwoAdicRoot> Elem<F> {
+    /// A primitive `2^TWO_ADICITY`-th root of unity of `F`.
+    pub const TWO_ADIC_ROOT: Self = {
+        let () = Validate::<F>::OK;
+        <F as HasTwoAdicRootRaw>::TWO_ADIC_ROOT_ELEM
+    };
+
+    /// Computes a primitive `2^log_n`-th root of unity for `0 <= log_n <= F::TWO_ADICITY`.
+    ///
+    /// Returns `None` if `log_n > F::TWO_ADICITY`, `Some(Elem::ONE)` if `log_n == 0`,
+    /// and `TWO_ADIC_ROOT` squared `F::TWO_ADICITY - log_n` times otherwise.
+    #[must_use]
+    pub fn two_adic_root(log_n: u32) -> Option<Self> {
+        let () = Validate::<F>::OK;
+        if log_n > F::TWO_ADICITY {
+            return None;
+        }
+        if log_n == 0 {
+            return Some(Self::ONE);
+        }
+        let mut root = Self::TWO_ADIC_ROOT;
+        let mut step = 0;
+        let limit = F::TWO_ADICITY - log_n;
+        while step < limit {
+            root = root.square();
+            step += 1;
+        }
+        Some(root)
+    }
+}
+
+/// Generic scalar arithmetic and conversions over [`Elem<F>`].
+///
+/// Sealed: implemented solely for [`Elem<F>`]. Generic callers write standard
+/// Rust operators (`+`, `-`, `*`, `/`, unary `-`) alongside this trait's named
+/// operations.
+///
+/// By library-wide convention:
+/// - `inv(0) == 0` and `x / 0 == 0` (total multiplicative inverse/division),
+/// - `0^0 == 1`,
+/// - `Eq`, `Ord`, and `Hash` compare canonical mathematical presentation coordinates
+///   (matching [`FieldElem::to_index`], most-significant coordinate first),
+///   independent of internal Montgomery or padded representations.
+#[allow(private_bounds)]
+pub trait FieldElem:
+    element_private::Sealed
+    + Copy
+    + Eq
+    + Ord
+    + Hash
+    + fmt::Debug
+    + Default
+    + Send
+    + Sync
+    + 'static
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + Neg<Output = Self>
+    + AddAssign
+    + SubAssign
+    + MulAssign
+    + DivAssign
+    + Sum
+    + Product
+{
+    /// The field type this element belongs to.
+    type Field: Field;
+
+    /// Additive identity (`0`).
+    const ZERO: Self;
+
+    /// Multiplicative identity (`1`).
+    const ONE: Self;
+
+    /// Converts a public [`Field::Raw`] value into a canonical element.
+    ///
+    /// Out-of-range residues or excess binary padding bits are canonicalized on
+    /// entry.
+    #[must_use]
+    fn from_raw(raw: <Self::Field as Field>::Raw) -> Self;
+
+    /// Converts this element to its canonical [`Field::Raw`] representation.
+    #[must_use]
+    fn to_raw(self) -> <Self::Field as Field>::Raw;
+
+    /// Computes `self * self`.
+    #[must_use]
+    fn square(self) -> Self;
+
+    /// Computes the total multiplicative inverse of `self`.
+    ///
+    /// By library-wide convention, `inv(0) == 0`, `x / 0 == 0`, and `0^0 == 1`.
+    /// Arithmetic is variable-time and unsuitable for secret data.
+    #[must_use]
+    fn inv(self) -> Self;
+
+    /// Computes `self^exponent`, defining `0^0 == 1`.
+    #[must_use]
+    fn pow<'a>(self, exponent: impl Into<Nat<'a>>) -> Self;
+
+    /// Returns `true` iff `self == ZERO`.
+    #[must_use]
+    fn is_zero(self) -> bool;
+
+    /// Returns `true` iff `self == ONE`.
+    #[must_use]
+    fn is_one(self) -> bool;
+
+    /// Lifts a prime-subfield residue (`value < CHARACTERISTIC`) into the field.
+    ///
+    /// # Errors
+    /// Returns [`RangeError`] when `value >= CHARACTERISTIC`.
+    fn from_residue<'a>(value: impl Into<Nat<'a>>) -> Result<Self, RangeError>;
+
+    /// Extracts the prime-subfield residue if `self` lies in the prime subfield.
+    ///
+    /// Returns `None` when `self` has non-zero extension coordinates.
+    #[must_use]
+    fn to_residue(self) -> Option<<<Self::Field as Field>::Prime as Field>::Int>;
+
+    /// Reduces an arbitrary natural number modulo `CHARACTERISTIC` and embeds
+    /// `(value mod p) * ONE` into `Self::Field`.
+    #[must_use]
+    fn from_nat_mod_char<'a>(value: impl Into<Nat<'a>>) -> Self;
+
+    /// Decodes a canonical presentation index in `0..ORDER`.
+    ///
+    /// # Errors
+    /// Returns [`RangeError`] when `index >= ORDER`.
+    fn from_index<'a>(index: impl Into<Nat<'a>>) -> Result<Self, RangeError>;
+
+    /// Encodes this element into its canonical numeric presentation index `0..ORDER`
+    /// (`sum_i coord_i * p^i`, most-significant coordinate most significant).
+    #[must_use]
+    fn to_index(self) -> <Self::Field as Field>::Int;
+
+    /// Computes the Frobenius endomorphism `self^(p^power)`.
+    ///
+    /// Equivalent to repeated squaring in characteristic two and identity at degree one.
+    #[must_use]
+    fn frobenius(self, power: u32) -> Self;
+
+    /// Computes the absolute trace `Tr_{F / F_p}(self) = sum_{i=0}^{DEGREE-1} self^(p^i)`.
+    #[must_use]
+    fn trace(self) -> Elem<<Self::Field as Field>::Prime>;
+
+    /// Computes the absolute norm `N_{F / F_p}(self) = prod_{i=0}^{DEGREE-1} self^(p^i)`.
+    #[must_use]
+    fn norm(self) -> Elem<<Self::Field as Field>::Prime>;
+}
+
+// ---------------------------------------------------------------------------
+// `Elem<F>` element wrapper and standard trait implementations
+// ---------------------------------------------------------------------------
+
+/// One element of the finite field `F`.
+///
+/// The internal storage representation (`raw`) is private and canonicalized by
+/// construction; implementations may keep Montgomery or packed forms internally
+/// while exposing [`Field::Raw`] through [`FieldElem::from_raw`] / [`FieldElem::to_raw`].
+///
+/// Arithmetic is **variable-time** and unsuitable for secret data.
+#[repr(transparent)]
+pub struct Elem<F: Field> {
+    pub(crate) raw: <F as FieldOps>::Storage,
+}
+
+impl<F: Field> Elem<F> {
+    /// Constructs an element directly from already-canonicalized internal storage.
+    #[inline]
+    pub(crate) const fn from_internal(raw: <F as FieldOps>::Storage) -> Self {
+        Self { raw }
+    }
+
+    /// Reads internal storage.
+    #[inline]
+    pub(crate) const fn internal(self) -> <F as FieldOps>::Storage {
+        self.raw
+    }
+}
+
+impl<F: Field> element_private::Sealed for Elem<F> {}
+
 #[allow(clippy::expl_impl_clone_on_copy)]
 impl<F: Field> Clone for Elem<F> {
     #[inline]
@@ -436,1154 +521,416 @@ impl<F: Field> Clone for Elem<F> {
 
 impl<F: Field> Copy for Elem<F> {}
 
+impl<F: Field> Default for Elem<F> {
+    #[inline]
+    fn default() -> Self {
+        <Self as FieldElem>::ZERO
+    }
+}
+
 impl<F: Field> PartialEq for Elem<F> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.raw == other.raw
+        let () = Validate::<F>::OK;
+        F::eq_storage(&self.raw, &other.raw)
     }
 }
 
 impl<F: Field> Eq for Elem<F> {}
 
-impl<F: Field> core::hash::Hash for Elem<F> {
-    #[inline]
-    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.raw.hash(state);
-    }
-}
-
 impl<F: Field> PartialOrd for Elem<F> {
     #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl<F: Field> Ord for Elem<F> {
     #[inline]
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.raw.cmp(&other.raw)
+    fn cmp(&self, other: &Self) -> Ordering {
+        let () = Validate::<F>::OK;
+        F::cmp_storage(&self.raw, &other.raw)
     }
 }
 
-impl<F: Field> core::fmt::Debug for Elem<F> {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "{}({:?})", F::NAME, self.raw)
-    }
-}
-
-impl<F: Field> Default for Elem<F> {
+impl<F: Field> Hash for Elem<F> {
     #[inline]
-    fn default() -> Self {
-        Self::ZERO
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let () = Validate::<F>::OK;
+        F::hash_storage(&self.raw, state);
     }
 }
 
-impl<F: Field> Elem<F> {
-    /// The additive identity, and the absorbing element for multiplication.
-    pub const ZERO: Self = {
+impl<F: Field> fmt::Debug for Elem<F> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let () = Validate::<F>::OK;
-        Elem { raw: F::ZERO_RAW }
-    };
-    /// The multiplicative identity.
-    pub const ONE: Self = {
-        let () = Validate::<F>::OK;
-        Elem { raw: F::ONE_RAW }
-    };
-
-    /// Unwraps to the canonical raw storage word.
-    #[inline]
-    #[must_use]
-    pub const fn to_raw(self) -> F::Raw {
-        self.raw
+        F::fmt_debug_storage(&self.raw, formatter)
     }
 }
 
-/// A selected multiplicative generator of the field.
-///
-/// The trait is sealed: only the crate's shipped rows implement it, each
-/// with its frozen generator. Raw canonicality and full multiplicative order
-/// hold for [`Elem::GENERATOR`]: each provider verifies the full order
-/// against the factorization of the group order.
-#[allow(private_bounds)]
-pub trait HasGenerator: Field + private::FieldSeal + private::GeneratorRaw {}
-
-impl<F: HasGenerator> Elem<F> {
-    /// The selected generator of the multiplicative group.
-    pub const GENERATOR: Self = {
+impl<F: Field> fmt::Display for Elem<F> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let () = Validate::<F>::OK;
-        Elem {
-            raw: F::GENERATOR_RAW,
-        }
-    };
+        F::fmt_display_storage(&self.raw, formatter)
+    }
 }
-
-/// Scalar arithmetic over a finite field.
-///
-/// In characteristic two — every binary field in this crate, GF(2)
-/// included — addition and subtraction are the same operation (XOR) and
-/// negation is the identity. Prime fields reduce modulo their
-/// characteristic instead. Both `add` and `sub` are provided because
-/// algorithms read more clearly when they say what they mean.
-///
-/// Elements compare by field value through their canonical storage. The
-/// trait is sealed: only the blanket implementation for [`Elem<F>`]
-/// implements it. Generic callers use the operators or this trait; concrete
-/// families additionally expose inherent `const` arithmetic.
-///
-/// By library-wide convention `inv(0) == 0` and `x / 0 == 0`, in every build
-/// profile and under `const` evaluation alike. This is a total-function
-/// convention chosen so hot loops never branch on an impossible case; it is
-/// *not* a claim that zero is invertible.
-///
-/// Residues are mathematical values; indices are presentation coordinates.
-///
-/// [`FieldElem::from_residue`] maps an ordinary residue to its multiple of
-/// one whatever the basis, while [`FieldElem::from_index`] decodes the
-/// flattened prime-subfield coordinates. The two agree only where one is
-/// coordinate word one:
-///
-/// ```
-/// use fgf::{Elem, FieldElem, FiniteField, binary::Normal};
-///
-/// type Row = FiniteField<2, 2, Normal<7, 2>>;
-/// let one = Elem::<Row>::ONE;
-/// assert_eq!(one.to_residue(), Some(1));
-/// assert_eq!(one.to_index(), 3);
-/// ```
-#[allow(private_bounds)]
-pub trait FieldElem:
-    element_private::Sealed + Copy + Eq + core::fmt::Debug + core::hash::Hash + Default + 'static
-{
-    /// The field this is an element of.
-    type Field: Field;
-    /// Wraps a raw word, canonicalizing it into storage.
-    ///
-    /// Runs the central field validation, then maps every raw word to one
-    /// canonical element:
-    ///
-    /// - prime rows ([`Mersenne31`](crate::prime::Mersenne31),
-    ///   [`Goldilocks`](crate::prime::Goldilocks), and
-    ///   `FiniteField<P, 1, Residue>`) reduce the word modulo the
-    ///   characteristic;
-    /// - flat binary rows (`FiniteField<2, N, R>` over a binary
-    ///   representation `R`) discard the bits at and above the degree;
-    /// - extension rows with [`Components`](crate::extension::Components)
-    ///   storage canonicalize each component through its base row, and packed
-    ///   storage discards the padding bits above the coordinate span and
-    ///   canonicalizes each base-sized component.
-    fn from_raw(raw: <Self::Field as Field>::Raw) -> Self;
-    /// The additive identity, and the absorbing element for multiplication.
-    const ZERO: Self;
-    /// The multiplicative identity.
-    const ONE: Self;
-    /// Field addition. XOR in characteristic two.
-    #[must_use]
-    fn add(self, rhs: Self) -> Self;
-    /// Field subtraction. Identical to [`FieldElem::add`] in characteristic
-    /// two.
-    #[must_use]
-    fn sub(self, rhs: Self) -> Self;
-    /// Additive inverse: the unique `y` with `self.add(y) == ZERO`.
-    #[must_use]
-    fn neg(self) -> Self;
-    /// Field multiplication.
-    #[must_use]
-    fn mul(self, rhs: Self) -> Self;
-    /// Multiplicative inverse. Maps zero to zero by convention.
-    #[must_use]
-    fn inv(self) -> Self;
-    /// Field division. Returns zero when the divisor is zero.
-    #[must_use]
-    fn div(self, rhs: Self) -> Self;
-    /// Squares the element.
-    #[must_use]
-    fn square(self) -> Self;
-    /// Raises to an unsigned integer power by square-and-multiply.
-    ///
-    /// Present on the trait so generic code can exponentiate without knowing
-    /// the field's group order. `pow(0)` is [`FieldElem::ONE`] for every
-    /// element, zero included. The exponent accepts `u128` so it also
-    /// serves the odd-characteristic cardinality range.
-    #[must_use]
-    fn pow(self, exponent: u128) -> Self;
-    /// Whether this element is the additive identity.
-    fn is_zero(self) -> bool;
-    /// Whether this element is the multiplicative identity.
-    fn is_one(self) -> bool;
-    /// The element named by an ordinary residue of the characteristic.
-    ///
-    /// Returns `value · 1` when `value` is below the characteristic and
-    /// [`RangeError`] otherwise, before any narrowing: `256` on a
-    /// byte-backed binary row and `1 << 32` on Mersenne31 are rejected even
-    /// though their narrowed low bits look valid. Mathematical and
-    /// independent of presentation: a basis row whose one is not coordinate
-    /// word one still maps one to its one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RangeError`] when `value` is at or above the
-    /// characteristic.
-    fn from_residue(value: u64) -> Result<Self, RangeError>;
-    /// The ordinary residue naming this element, if it lies in the prime
-    /// subfield.
-    ///
-    /// Returns `Some(c)` exactly when `self` equals `c · 1` for `c` below
-    /// the characteristic, and `None` otherwise. At degree one always
-    /// `Some`.
-    #[must_use]
-    fn to_residue(self) -> Option<u64>;
-    /// The element named by a presentation index.
-    ///
-    /// The inverse of [`FieldElem::to_index`]: the flattened
-    /// prime-subfield coordinates are the base-characteristic digits of
-    /// `index`, least significant first. Residues and indices are distinct:
-    /// the index of one is the presentation's coordinate encoding of one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RangeError`] when `index` is at or above the field order.
-    fn from_index(index: u128) -> Result<Self, RangeError>;
-    /// The presentation index of this element.
-    ///
-    /// `Σ_i d_i · P^i` over the flattened prime-subfield coordinates in
-    /// descriptor order, a bijection between the field and `0..ORDER`. A
-    /// prime row's index is its ordinary residue; a binary row's index is
-    /// its coordinate word.
-    #[must_use]
-    fn to_index(self) -> u128;
-}
-
-impl<F: Field> element_private::Sealed for Elem<F> {}
 
 impl<F: Field> FieldElem for Elem<F> {
     type Field = F;
 
-    #[inline]
-    fn from_raw(raw: F::Raw) -> Self {
+    const ZERO: Self = {
         let () = Validate::<F>::OK;
-        Elem {
-            raw: F::canonical_raw(raw),
+        Self {
+            raw: F::ZERO_STORAGE,
+        }
+    };
+
+    const ONE: Self = {
+        let () = Validate::<F>::OK;
+        Self {
+            raw: F::ONE_STORAGE,
+        }
+    };
+
+    #[inline]
+    fn from_raw(raw: <Self::Field as Field>::Raw) -> Self {
+        let () = Validate::<F>::OK;
+        Self {
+            raw: F::from_raw_storage(raw),
         }
     }
 
-    const ZERO: Self = Self::ZERO;
-    const ONE: Self = Self::ONE;
-
-    #[inline(always)]
-    fn add(self, rhs: Self) -> Self {
-        Elem {
-            raw: F::add_raw(self.raw, rhs.raw),
-        }
-    }
-
-    #[inline(always)]
-    fn sub(self, rhs: Self) -> Self {
-        Elem {
-            raw: F::sub_raw(self.raw, rhs.raw),
-        }
-    }
-
-    #[inline(always)]
-    fn neg(self) -> Self {
-        Elem {
-            raw: F::neg_raw(self.raw),
-        }
-    }
-
-    #[inline(always)]
-    fn mul(self, rhs: Self) -> Self {
-        Elem {
-            raw: F::mul_raw(self.raw, rhs.raw),
-        }
-    }
-
-    #[inline(always)]
-    fn inv(self) -> Self {
-        Elem {
-            raw: F::inv_raw(self.raw),
-        }
-    }
-
-    #[inline(always)]
-    fn div(self, rhs: Self) -> Self {
-        if rhs.raw == F::ZERO_RAW {
-            Self::ZERO
-        } else {
-            Elem {
-                raw: F::mul_raw(self.raw, F::inv_raw(rhs.raw)),
-            }
-        }
+    #[inline]
+    fn to_raw(self) -> <Self::Field as Field>::Raw {
+        let () = Validate::<F>::OK;
+        F::to_raw_storage(self.raw)
     }
 
     #[inline]
     fn square(self) -> Self {
-        Elem {
-            raw: F::square_raw(self.raw),
+        let () = Validate::<F>::OK;
+        Self {
+            raw: F::square_storage(self.raw),
+        }
+    }
+
+    /// Computes the total multiplicative inverse of `self`.
+    ///
+    /// By library-wide convention, `inv(0) == 0`, `x / 0 == 0`, and `0^0 == 1`.
+    /// Arithmetic is variable-time and unsuitable for secret data.
+    #[inline]
+    fn inv(self) -> Self {
+        let () = Validate::<F>::OK;
+        Self {
+            raw: F::inv_storage(self.raw),
         }
     }
 
     #[inline]
-    fn pow(self, mut exponent: u128) -> Self {
-        let mut base = self.raw;
-        let mut result = F::ONE_RAW;
-        while exponent != 0 {
-            if exponent & 1 != 0 {
-                result = F::mul_raw(result, base);
-            }
-            base = F::mul_raw(base, base);
-            exponent >>= 1;
+    fn pow<'a>(self, exponent: impl Into<Nat<'a>>) -> Self {
+        let () = Validate::<F>::OK;
+        let nat = exponent.into();
+        Self {
+            raw: F::pow_storage(self.raw, &nat),
         }
-        Elem { raw: result }
     }
 
     #[inline]
     fn is_zero(self) -> bool {
-        self.raw == F::ZERO_RAW
+        let () = Validate::<F>::OK;
+        F::eq_storage(&self.raw, &F::ZERO_STORAGE)
     }
 
     #[inline]
     fn is_one(self) -> bool {
-        self.raw == F::ONE_RAW
-    }
-
-    #[inline]
-    fn from_residue(value: u64) -> Result<Self, RangeError> {
         let () = Validate::<F>::OK;
-        let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
-        let () = <F::Characteristic as private::PrimeIdentityValidation>::VALID;
-        check_residue(value, characteristic)?;
-        Ok(Elem {
-            raw: F::canonical_raw(F::from_prime(value)),
-        })
+        F::eq_storage(&self.raw, &F::ONE_STORAGE)
     }
 
     #[inline]
-    fn to_residue(self) -> Option<u64> {
-        F::to_prime(self.raw)
-    }
-
-    #[inline]
-    fn from_index(index: u128) -> Result<Self, RangeError> {
+    fn from_residue<'a>(value: impl Into<Nat<'a>>) -> Result<Self, RangeError> {
         let () = Validate::<F>::OK;
-        if index >= F::ORDER {
-            return Err(RangeError);
-        }
-        let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
-        if characteristic == 2 {
-            // The binary cap holds the order at or below `2^64`, so every
-            // in-range index fits the coordinate word, and the word is the
-            // flattened coordinate index: bit `i` is coordinate `i`.
-            #[allow(clippy::cast_possible_truncation)]
-            let word = index as u64;
-            return Ok(Elem {
-                raw: F::from_coordinate_word(word),
-            });
-        }
-        let coordinates = index_coordinates(index, F::DEGREE, characteristic);
-        Ok(Elem {
-            raw: F::canonical_raw(F::from_prime_coordinates(
-                &coordinates[..F::DEGREE as usize],
-            )),
-        })
+        let nat = value.into();
+        F::from_residue_nat(&nat).map(|raw| Self { raw })
     }
 
     #[inline]
-    fn to_index(self) -> u128 {
-        use crate::field::extension::descriptor::COORDINATES;
-        let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
-        if characteristic == 2 {
-            // The coordinate word is the flattened coordinate index: bit
-            // `i` is coordinate `i`, and the characteristic is two.
-            return u128::from(F::coordinate_word(self.raw));
+    fn to_residue(self) -> Option<<F::Prime as Field>::Int> {
+        let () = Validate::<F>::OK;
+        let mut buf = [0u64; crate::__private::MAX_PRIME_LIMBS];
+        let len = F::to_residue_u64_or_limbs(self.raw, &mut buf)?;
+        let nat = Nat::from_limbs(&buf[..len]);
+        <F::Prime as Field>::Int::try_from_nat(nat)
+    }
+
+    #[inline]
+    fn from_nat_mod_char<'a>(value: impl Into<Nat<'a>>) -> Self {
+        let () = Validate::<F>::OK;
+        let nat = value.into();
+        Self {
+            raw: F::from_nat_mod_char_nat(&nat),
         }
-        let mut coordinates = [0u64; COORDINATES];
-        F::prime_coordinates_into(&mut coordinates[..F::DEGREE as usize], self.raw);
-        coordinates_index(&coordinates[..F::DEGREE as usize], characteristic)
+    }
+
+    #[inline]
+    fn from_index<'a>(index: impl Into<Nat<'a>>) -> Result<Self, RangeError> {
+        let () = Validate::<F>::OK;
+        let nat = index.into();
+        F::from_index_nat(&nat).map(|raw| Self { raw })
+    }
+
+    #[inline]
+    fn to_index(self) -> F::Int {
+        let () = Validate::<F>::OK;
+        let mut buf = [0u64; crate::__private::MAX_ORDER_LIMBS];
+        let len = F::to_index_limbs(self.raw, &mut buf);
+        let nat = Nat::from_limbs(&buf[..len]);
+        F::Int::try_from_nat(nat).expect("canonical field index fits Field::Int")
+    }
+
+    #[inline]
+    fn frobenius(self, power: u32) -> Self {
+        let () = Validate::<F>::OK;
+        Self {
+            raw: F::frobenius_storage(self.raw, power),
+        }
+    }
+
+    #[inline]
+    fn trace(self) -> Elem<F::Prime> {
+        let () = Validate::<F>::OK;
+        let mut buf = [0u64; crate::__private::MAX_PRIME_LIMBS];
+        let len = F::trace_limbs(self.raw, &mut buf);
+        let nat = Nat::from_limbs(&buf[..len]);
+        Elem::<F::Prime>::from_nat_mod_char(nat)
+    }
+
+    #[inline]
+    fn norm(self) -> Elem<F::Prime> {
+        let () = Validate::<F>::OK;
+        let mut buf = [0u64; crate::__private::MAX_PRIME_LIMBS];
+        let len = F::norm_limbs(self.raw, &mut buf);
+        let nat = Nat::from_limbs(&buf[..len]);
+        Elem::<F::Prime>::from_nat_mod_char(nat)
     }
 }
 
-impl<F: Field> core::ops::Add for Elem<F> {
-    type Output = Self;
+// ---------------------------------------------------------------------------
+// Arithmetic operators (owned and by-reference) + Sum / Product
+// ---------------------------------------------------------------------------
+
+macro_rules! impl_binary_op {
+    ($trait:ident, $method:ident, $storage_fn:ident, $assign_trait:ident, $assign_method:ident, $doc:literal) => {
+        impl<F: Field> $trait<Elem<F>> for Elem<F> {
+            type Output = Elem<F>;
+            #[doc = $doc]
+            #[inline]
+            fn $method(self, rhs: Elem<F>) -> Elem<F> {
+                let () = Validate::<F>::OK;
+                Elem {
+                    raw: F::$storage_fn(self.raw, rhs.raw),
+                }
+            }
+        }
+
+        impl<F: Field> $trait<&Elem<F>> for Elem<F> {
+            type Output = Elem<F>;
+            #[inline]
+            fn $method(self, rhs: &Elem<F>) -> Elem<F> {
+                <Elem<F> as $trait<Elem<F>>>::$method(self, *rhs)
+            }
+        }
+
+        impl<F: Field> $trait<Elem<F>> for &Elem<F> {
+            type Output = Elem<F>;
+            #[inline]
+            fn $method(self, rhs: Elem<F>) -> Elem<F> {
+                <Elem<F> as $trait<Elem<F>>>::$method(*self, rhs)
+            }
+        }
+
+        impl<F: Field> $trait<&Elem<F>> for &Elem<F> {
+            type Output = Elem<F>;
+            #[inline]
+            fn $method(self, rhs: &Elem<F>) -> Elem<F> {
+                <Elem<F> as $trait<Elem<F>>>::$method(*self, *rhs)
+            }
+        }
+
+        impl<F: Field> $assign_trait<Elem<F>> for Elem<F> {
+            #[inline]
+            fn $assign_method(&mut self, rhs: Elem<F>) {
+                *self = <Elem<F> as $trait<Elem<F>>>::$method(*self, rhs);
+            }
+        }
+
+        impl<F: Field> $assign_trait<&Elem<F>> for Elem<F> {
+            #[inline]
+            fn $assign_method(&mut self, rhs: &Elem<F>) {
+                *self = <Elem<F> as $trait<Elem<F>>>::$method(*self, *rhs);
+            }
+        }
+    };
+}
+
+impl_binary_op!(
+    Add,
+    add,
+    add_storage,
+    AddAssign,
+    add_assign,
+    "Field addition."
+);
+impl_binary_op!(
+    Sub,
+    sub,
+    sub_storage,
+    SubAssign,
+    sub_assign,
+    "Field subtraction."
+);
+impl_binary_op!(
+    Mul,
+    mul,
+    mul_storage,
+    MulAssign,
+    mul_assign,
+    "Field multiplication."
+);
+
+#[inline]
+fn div_storage_checked<F: Field>(
+    lhs: <F as FieldOps>::Storage,
+    rhs: <F as FieldOps>::Storage,
+) -> <F as FieldOps>::Storage {
+    if F::eq_storage(&rhs, &F::ZERO_STORAGE) {
+        F::ZERO_STORAGE
+    } else {
+        F::mul_storage(lhs, F::inv_storage(rhs))
+    }
+}
+
+/// Total field division: `x / 0 == 0` (matching `inv(0) == 0`, with `0^0 == 1`).
+impl<F: Field> Div<Elem<F>> for Elem<F> {
+    type Output = Elem<F>;
+    /// Divides `self` by `rhs`.
+    ///
+    /// By library-wide convention, `inv(0) == 0`, `x / 0 == 0`, and `0^0 == 1`.
+    /// Arithmetic is variable-time and unsuitable for secret data.
     #[inline]
-    fn add(self, rhs: Self) -> Self {
+    fn div(self, rhs: Elem<F>) -> Elem<F> {
+        let () = Validate::<F>::OK;
         Elem {
-            raw: F::add_raw(self.raw, rhs.raw),
+            raw: div_storage_checked::<F>(self.raw, rhs.raw),
         }
     }
 }
 
-impl<F: Field> core::ops::Sub for Elem<F> {
-    type Output = Self;
-    #[inline(always)]
-    fn sub(self, rhs: Self) -> Self {
-        Elem {
-            raw: F::sub_raw(self.raw, rhs.raw),
-        }
-    }
-}
-
-impl<F: Field> core::ops::Neg for Elem<F> {
-    type Output = Self;
-    #[inline(always)]
-    fn neg(self) -> Self {
-        Elem {
-            raw: F::neg_raw(self.raw),
-        }
-    }
-}
-
-impl<F: Field> core::ops::Mul for Elem<F> {
-    type Output = Self;
+impl<F: Field> Div<&Elem<F>> for Elem<F> {
+    type Output = Elem<F>;
+    /// Divides `self` by `rhs` (`x / 0 == 0`, matching `inv(0) == 0` and `0^0 == 1`).
     #[inline]
-    fn mul(self, rhs: Self) -> Self {
-        Elem {
-            raw: F::mul_raw(self.raw, rhs.raw),
-        }
+    fn div(self, rhs: &Elem<F>) -> Elem<F> {
+        self / *rhs
     }
 }
 
-impl<F: Field> core::ops::Div for Elem<F> {
-    type Output = Self;
-    #[inline(always)]
-    fn div(self, rhs: Self) -> Self {
-        <Self as FieldElem>::div(self, rhs)
-    }
-}
-
-impl<F: Field> core::ops::AddAssign for Elem<F> {
+impl<F: Field> Div<Elem<F>> for &Elem<F> {
+    type Output = Elem<F>;
+    /// Divides `self` by `rhs` (`x / 0 == 0`, matching `inv(0) == 0` and `0^0 == 1`).
     #[inline]
-    fn add_assign(&mut self, rhs: Self) {
-        *self = *self + rhs;
+    fn div(self, rhs: Elem<F>) -> Elem<F> {
+        *self / rhs
     }
 }
 
-impl<F: Field> core::ops::SubAssign for Elem<F> {
-    #[inline(always)]
-    fn sub_assign(&mut self, rhs: Self) {
-        *self = *self - rhs;
-    }
-}
-
-impl<F: Field> core::ops::MulAssign for Elem<F> {
+impl<F: Field> Div<&Elem<F>> for &Elem<F> {
+    type Output = Elem<F>;
+    /// Divides `self` by `rhs` (`x / 0 == 0`, matching `inv(0) == 0` and `0^0 == 1`).
     #[inline]
-    fn mul_assign(&mut self, rhs: Self) {
-        *self = *self * rhs;
+    fn div(self, rhs: &Elem<F>) -> Elem<F> {
+        *self / *rhs
     }
 }
 
-impl<F: Field> core::ops::DivAssign for Elem<F> {
-    #[inline(always)]
-    fn div_assign(&mut self, rhs: Self) {
+impl<F: Field> DivAssign<Elem<F>> for Elem<F> {
+    #[inline]
+    fn div_assign(&mut self, rhs: Elem<F>) {
         *self = *self / rhs;
     }
 }
 
-impl<F: Field> core::iter::Sum for Elem<F> {
+impl<F: Field> DivAssign<&Elem<F>> for Elem<F> {
+    #[inline]
+    fn div_assign(&mut self, rhs: &Elem<F>) {
+        *self = *self / *rhs;
+    }
+}
+
+impl<F: Field> Neg for Elem<F> {
+    type Output = Elem<F>;
+    #[inline]
+    fn neg(self) -> Elem<F> {
+        let () = Validate::<F>::OK;
+        Elem {
+            raw: F::neg_storage(self.raw),
+        }
+    }
+}
+
+impl<F: Field> Neg for &Elem<F> {
+    type Output = Elem<F>;
+    #[inline]
+    fn neg(self) -> Elem<F> {
+        -*self
+    }
+}
+
+impl<F: Field> Sum for Elem<F> {
     #[inline]
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::ZERO, |left, right| left + right)
     }
 }
 
-impl<'a, F: Field> core::iter::Sum<&'a Elem<F>> for Elem<F> {
+impl<'a, F: Field> Sum<&'a Elem<F>> for Elem<F> {
     #[inline]
     fn sum<I: Iterator<Item = &'a Elem<F>>>(iter: I) -> Self {
         iter.fold(Self::ZERO, |left, &right| left + right)
     }
 }
 
-impl<F: Field> core::iter::Product for Elem<F> {
+impl<F: Field> Product for Elem<F> {
     #[inline]
     fn product<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::ONE, |left, right| left * right)
     }
 }
 
-impl<'a, F: Field> core::iter::Product<&'a Elem<F>> for Elem<F> {
+impl<'a, F: Field> Product<&'a Elem<F>> for Elem<F> {
     #[inline]
     fn product<I: Iterator<Item = &'a Elem<F>>>(iter: I) -> Self {
         iter.fold(Self::ONE, |left, &right| left * right)
     }
 }
 
-/// Fixed-width byte encoding of a field, suitable for field buffers.
-///
-/// `BYTES` is the width of one element lane and `STORAGE_BITS` is `8 *
-/// BYTES`, never confused with the extension degree. Encoders emit canonical
-/// little-endian coordinates; decoders canonicalize accepted aliases.
-/// Buffers hold fixed-width coordinates, not prepared coefficients or native
-/// scratch. The trait is sealed: the crate's rows define every byte layout.
-#[allow(private_bounds)]
-pub trait FieldBuffer: Field + private::FieldSeal + dispatch::KernelDispatch {
-    /// Width of the stable byte representation of one element.
-    const BYTES: usize;
-    /// Storage bit width of one element: `8 * BYTES`.
-    const STORAGE_BITS: u32;
-    /// Decodes one element from its stable little-endian byte representation.
-    ///
-    /// Every byte pattern of the right width is accepted: the lane is read as
-    /// the row's little-endian raw word (each component's lane in turn for
-    /// [`Components`](crate::extension::Components) storage) and
-    /// canonicalized as [`FieldElem::from_raw`] specifies.
-    ///
-    /// # Panics
-    /// Panics if `bytes.len() != Self::BYTES`.
-    fn decode(bytes: &[u8]) -> Elem<Self>;
-    /// Encodes one element into its stable little-endian byte representation.
-    ///
-    /// # Panics
-    /// Panics if `bytes.len() != Self::BYTES`.
-    fn encode(bytes: &mut [u8], value: Elem<Self>);
-}
-
-impl<const P: u64, const N: u32, R: FiniteFieldRepr<P, N>> private::FieldSeal
-    for FiniteField<P, N, R>
-{
-}
-
-/// An integer outside the range a conversion accepts.
-///
-/// Returned when a value does not name an element of the target field: a
-/// residue at or above the characteristic, or an index at or above the
-/// field order. The unit carries no payload; it is obtained from a
-/// rejected conversion and compared by value, and cannot be constructed
-/// outside the crate. Outside the crate a pattern names it as
-/// `RangeError { .. }`.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RangeError;
-
-impl core::fmt::Display for RangeError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(formatter, "value is outside the field's range")
-    }
-}
-
-impl core::error::Error for RangeError {}
-
-#[cfg(test)]
-mod tests {
-    //! Cross-row checks of the row hooks, at the common parent of the rows:
-    //! descriptor agreement against independently built shipped-instance
-    //! descriptors, flattened prime-subfield coordinates, and the
-    //! prime-value embedding, against expectations derived by remainder.
-
-    use super::binary::tower::{
-        FanPaar2Field, FanPaar4Field, FanPaar8Field, FanPaar16Field, FanPaar32Field,
-        FanPaar64Field, Rijndael16Field, Rijndael32Field, Rijndael64Field,
-    };
-    use super::binary::{AES, Cantor, Normal, Polynomial, RS};
-    use super::extension::Descriptor;
-    use super::extension::pinned;
-    use super::extension::storage::{Components, PackedPadded};
-    use super::extension::{Extension, Relation};
-    use super::finite_field::Residue;
-    use super::goldilocks::Goldilocks;
-    use super::mersenne31::Mersenne31;
-    use super::private::RowAccess as _;
-    use super::quad_mersenne31::QuadMersenne31;
-    use super::*;
-
-    /// The largest `u64` prime, for full-width residue samples.
-    const WIDEST_PRIME: u64 = 0xFFFF_FFFF_FFFF_FFC5;
-
-    /// Exercises the coordinate hooks on one raw word — canonical or an
-    /// alias of it — against an independently computed coordinate vector
-    /// and canonical expectation: the write canonicalizes, and the read
-    /// rebuilds the canonical word exactly, with no canonicalization of
-    /// the output.
-    fn coordinates_round_trip<F: Field>(raw: F::Raw, expected: &[u64], canonical: F::Raw) {
-        let degree = F::DEGREE as usize;
-        assert_eq!(expected.len(), degree, "expectation arity");
-        let mut buffer = [u64::MAX; 64];
-        F::prime_coordinates_into(&mut buffer[..degree], raw);
-        assert_eq!(&buffer[..degree], expected, "coordinates of {raw:?}");
-        let rebuilt = F::from_prime_coordinates(&buffer[..degree]);
-        assert_eq!(rebuilt, canonical, "round trip of {raw:?}");
-    }
-
-    /// Every element of a residue row, canonical and as the alias one
-    /// modulus up: the residue is the coordinate, the prime readout covers
-    /// the whole field, and `from_prime` reduces.
-    macro_rules! residue_row_exhaustive {
-        ($p:literal) => {{
-            type Row = FiniteField<$p, 1>;
-            for value in 0..$p {
-                coordinates_round_trip::<Row>(value, &[value], value);
-                assert_eq!(Row::to_prime(value), Some(value), "prime readout");
-                let alias = value + $p;
-                coordinates_round_trip::<Row>(alias, &[value], value);
-                assert_eq!(Row::to_prime(alias), Some(value), "alias readout");
-            }
-            let widest = u64::MAX % $p;
-            coordinates_round_trip::<Row>(u64::MAX, &[widest], widest);
-            assert_eq!(Row::to_prime(u64::MAX), Some(widest), "widest readout");
-            let large = $p + 5 * $p;
-            assert_eq!(Row::from_prime(large), large % $p, "from_prime reduces");
-            assert_eq!(Row::from_prime(u64::MAX), widest, "from_prime widest");
-        }};
-    }
-
-    #[test]
-    fn residue_rows_round_trip_every_element() {
-        residue_row_exhaustive!(2);
-        residue_row_exhaustive!(3);
-        residue_row_exhaustive!(5);
-        residue_row_exhaustive!(7);
-        residue_row_exhaustive!(251);
-    }
-
-    /// Every element of one enumerable binary row: the coordinate word's
-    /// bits are the coordinates, and the prime readout covers exactly
-    /// `{0, 1}`.
-    macro_rules! binary_row_exhaustive {
-        ($row:ty, $n:literal) => {{
-            type Row = $row;
-            let one = Elem::<Row>::ONE.to_raw();
-            let mut expected = [0u64; 64];
-            for word in 0..(1u64 << $n) {
-                let element =
-                    Elem::<Row>::from_index(u128::from(word)).expect("word fits the degree");
-                let raw = element.to_raw();
-                for (i, coordinate) in expected.iter_mut().enumerate().take($n) {
-                    *coordinate = (word >> i) & 1;
-                }
-                coordinates_round_trip::<Row>(raw, &expected[..$n], raw);
-                let readout = Row::to_prime(raw);
-                let prime_member = if element == Elem::<Row>::ZERO {
-                    Some(0)
-                } else if element == Elem::<Row>::ONE {
-                    Some(1)
-                } else {
-                    None
-                };
-                assert_eq!(readout, prime_member, "prime readout of word {word}");
-                if let Some(c) = prime_member {
-                    assert_eq!(Elem::<Row>::from_raw(Row::from_prime(c)), element);
-                }
-            }
-            assert_eq!(Row::from_prime(0), Elem::<Row>::ZERO.to_raw());
-            assert_eq!(Row::from_prime(2), Elem::<Row>::ZERO.to_raw());
-            assert_eq!(Row::from_prime(1), one);
-            assert_eq!(Row::from_prime(u64::MAX), one, "odd values reduce to one");
-        }};
-    }
-
-    #[test]
-    fn binary_rows_round_trip_every_element() {
-        binary_row_exhaustive!(FiniteField<2, 1, Polynomial<3>>, 1);
-        binary_row_exhaustive!(FiniteField<2, 2, Polynomial<7>>, 2);
-        binary_row_exhaustive!(FiniteField<2, 2, Normal<7, 2>>, 2);
-        binary_row_exhaustive!(FiniteField<2, 2, Cantor<7, 2>>, 2);
-        binary_row_exhaustive!(FiniteField<2, 4, Polynomial<0x13>>, 4);
-        binary_row_exhaustive!(FiniteField<2, 4, Normal<0x13, 8>>, 4);
-        binary_row_exhaustive!(FiniteField<2, 4, Cantor<0x13, 8>>, 4);
-        binary_row_exhaustive!(FiniteField<2, 8, Polynomial<AES>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Polynomial<RS>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Polynomial<0x12D>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Polynomial<0x187>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Normal<0x11B, 0x20>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Normal<0x11D, 0x20>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Cantor<0x11B, 0x20>>, 8);
-        binary_row_exhaustive!(FiniteField<2, 8, Cantor<0x11D, 0x20>>, 8);
-    }
-
-    /// Every word of a sub-byte binary row with every bit above the degree
-    /// set: the hooks read the canonical word's coordinates and readout.
-    fn sub_byte_aliases<F: Field<Raw = u8>>() {
-        let degree = F::DEGREE;
-        let high = !((1u8 << degree) - 1);
-        let mut expected = [0u64; 8];
-        for word in 0..(1u8 << degree) {
-            for (i, coordinate) in expected.iter_mut().enumerate().take(degree as usize) {
-                *coordinate = u64::from(word >> i) & 1;
-            }
-            let alias = word | high;
-            coordinates_round_trip::<F>(alias, &expected[..degree as usize], word);
-            let member = if word == 0 {
-                Some(0)
-            } else if word == F::ONE_RAW {
-                Some(1)
-            } else {
-                None
-            };
-            assert_eq!(F::to_prime(alias), member, "readout of alias {alias:#x}");
+/// Shared binary-hex formatting helper preserving both standard 5.0 `0x...`
+/// word-width padding and 4.x bare hex padding.
+pub(crate) fn fmt_binary_word(
+    word: u64,
+    degree: u32,
+    word_bytes: usize,
+    display_kind: DisplayKind,
+    formatter: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    match display_kind {
+        DisplayKind::Standard => {
+            let hex_digits = word_bytes * 2;
+            write!(formatter, "0x{word:0hex_digits$X}")
         }
-    }
-
-    #[test]
-    fn sub_byte_binary_rows_read_aliases_canonically() {
-        sub_byte_aliases::<FiniteField<2, 1, Polynomial<3>>>();
-        sub_byte_aliases::<FiniteField<2, 2, Polynomial<7>>>();
-        sub_byte_aliases::<FiniteField<2, 2, Normal<7, 2>>>();
-        sub_byte_aliases::<FiniteField<2, 2, Cantor<7, 2>>>();
-        sub_byte_aliases::<FiniteField<2, 4, Polynomial<0x13>>>();
-        sub_byte_aliases::<FiniteField<2, 4, Normal<0x13, 8>>>();
-        sub_byte_aliases::<FiniteField<2, 4, Cantor<0x13, 8>>>();
-        sub_byte_aliases::<FanPaar2Field>();
-        sub_byte_aliases::<FanPaar4Field>();
-    }
-
-    #[test]
-    fn tower_rows_round_trip_every_element() {
-        binary_row_exhaustive!(FanPaar2Field, 2);
-        binary_row_exhaustive!(FanPaar4Field, 4);
-        binary_row_exhaustive!(FanPaar8Field, 8);
-        // Sixty-five thousand elements each.
-        binary_row_exhaustive!(Rijndael16Field, 16);
-        binary_row_exhaustive!(FanPaar16Field, 16);
-    }
-
-    /// A spread of full-width binary words: boundaries and a deterministic
-    /// spray, checked through the same expectations as the enumerable rows.
-    macro_rules! binary_row_samples {
-        ($row:ty, $n:literal, [$($word:expr),+]) => {{
-            type Row = $row;
-            let one = Elem::<Row>::ONE.to_raw();
-            let mut expected = [0u64; 64];
-            $(
-                let word: u64 = $word;
-                let element = Elem::<Row>::from_index(u128::from(word)).expect("sample fits the degree");
-                let raw = element.to_raw();
-                for (i, coordinate) in expected.iter_mut().enumerate().take($n) {
-                    *coordinate = (word >> i) & 1;
-                }
-                coordinates_round_trip::<Row>(raw, &expected[..$n], raw);
-                let prime_member = if element == Elem::<Row>::ZERO {
-                    Some(0)
-                } else if element == Elem::<Row>::ONE {
-                    Some(1)
-                } else {
-                    None
-                };
-                assert_eq!(Row::to_prime(raw), prime_member, "word {word}");
-            )+
-            assert_eq!(Row::from_prime(u64::MAX), one, "odd values reduce to one");
-        }};
-    }
-
-    #[test]
-    fn wide_binary_rows_round_trip_samples() {
-        binary_row_samples!(
-            Rijndael32Field,
-            32,
-            [
-                0,
-                1,
-                2,
-                0x0001_0002,
-                0xa55a_1234,
-                0x7fff_ffff,
-                u64::from(u32::MAX)
-            ]
-        );
-        binary_row_samples!(
-            Rijndael64Field,
-            64,
-            [
-                0,
-                1,
-                2,
-                0x0000_0001_0000_0004,
-                0xa55a_1234_dead_beef,
-                u64::MAX
-            ]
-        );
-        binary_row_samples!(FanPaar32Field, 32, [0, 1, 0x0100, 0x03e2_1cea, 0xffff_ffff]);
-        binary_row_samples!(
-            FanPaar64Field,
-            64,
-            [0, 1, 0x0001_0000, 0x070f_870d_cd9c_1d88, u64::MAX]
-        );
-    }
-
-    #[test]
-    fn odd_rows_read_unreduced_lanes_by_remainder() {
-        type M31 = Mersenne31;
-        type Gld = Goldilocks;
-        type Qm = QuadMersenne31;
-        const M31_MODULUS: u64 = 0x7FFF_FFFF;
-        const GLD_MODULUS: u64 = 0xFFFF_FFFF_0000_0001;
-
-        // The plain remainder is the independent reduction: every raw
-        // lane below is handed to the hooks unreduced.
-        for sample in [0u32, 1, 2, 0x5555_5555, 0x7FFF_FFFE, 0x7FFF_FFFF, u32::MAX] {
-            let expected = u64::from(sample) % M31_MODULUS;
-            // The remainder sits below the modulus, so it fits the lane.
-            #[allow(clippy::cast_possible_truncation)]
-            let canonical = expected as u32;
-            coordinates_round_trip::<M31>(sample, &[expected], canonical);
-            assert_eq!(M31::to_prime(sample), Some(expected), "lane {sample:#x}");
+        DisplayKind::BareBinaryHex => {
+            let hex_digits = (degree as usize).div_ceil(4);
+            write!(formatter, "{word:0hex_digits$x}")
         }
-        #[allow(clippy::cast_lossless)]
-        let widest_m31 = M31::from_prime(u64::MAX) as u64;
-        assert_eq!(widest_m31, u64::MAX % M31_MODULUS);
-
-        for sample in [
-            0u64,
-            1,
-            2,
-            GLD_MODULUS - 1,
-            GLD_MODULUS,
-            GLD_MODULUS + 1,
-            u64::MAX,
-        ] {
-            let expected = sample % GLD_MODULUS;
-            coordinates_round_trip::<Gld>(sample, &[expected], expected);
-            assert_eq!(Gld::to_prime(sample), Some(expected), "lane {sample:#x}");
-        }
-        assert_eq!(Gld::from_prime(u64::MAX), u64::MAX % GLD_MODULUS);
-
-        // An unreduced limb aliases its remainder: a limb at the modulus
-        // reads as zero, so the element stays in the prime subfield.
-        for [re, im] in [
-            [0u32, 0],
-            [1, 0],
-            [0, 1],
-            [0x7FFF_FFFE, 0],
-            [0x7FFF_FFFF, 0x7FFF_FFFF],
-            [0x5555_5555, 0x5555_5555],
-            [u32::MAX, 0],
-            [u32::MAX, u32::MAX],
-        ] {
-            let expected = [u64::from(re) % M31_MODULUS, u64::from(im) % M31_MODULUS];
-            // Both remainders sit below the modulus, so they fit the
-            // lanes.
-            #[allow(clippy::cast_possible_truncation)]
-            let canonical = [expected[0] as u32, expected[1] as u32];
-            coordinates_round_trip::<Qm>([re, im], &expected, canonical);
-            let readout = if expected[1] == 0 {
-                Some(expected[0])
-            } else {
-                None
-            };
-            assert_eq!(Qm::to_prime([re, im]), readout, "lane [{re:#x}, {im:#x}]");
-        }
-        let widest_qm = Qm::from_prime(u64::MAX);
-        assert_eq!(u64::from(widest_qm[0]), u64::MAX % M31_MODULUS);
-        assert_eq!(widest_qm[1], 0);
-    }
-
-    #[test]
-    fn extension_rows_round_trip_components_and_prime_readout() {
-        struct Spec;
-        impl ExtensionSpec<2> for Spec {
-            type Base = FiniteField<7, 1>;
-            type Storage = Components;
-            const NAME: &'static str = "GF(49) hook row";
-            const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-        }
-        type Row = FiniteField<7, 2, Extension<Spec, 2>>;
-        // Every element: the components are the coordinates in component
-        // order, and the prime readout covers exactly the base row.
-        for a0 in 0..7u64 {
-            for a1 in 0..7u64 {
-                let raw = [a0, a1];
-                coordinates_round_trip::<Row>(raw, &[a0, a1], raw);
-                let readout = (a1 == 0).then_some(a0);
-                assert_eq!(Row::to_prime(raw), readout, "components ({a0}, {a1})");
-            }
-        }
-        assert_eq!(Row::from_prime(9), [2, 0]);
-        assert_eq!(Row::from_prime(u64::MAX), [u64::MAX % 7, 0]);
-    }
-
-    #[test]
-    fn extension_row_hooks_canonicalize_the_prime_readout() {
-        struct Gf49Spec;
-        impl ExtensionSpec<2> for Gf49Spec {
-            type Base = FiniteField<7, 1>;
-            type Storage = Components;
-            const NAME: &'static str = "GF(49) hook row";
-            const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-        }
-        type Gf49 = FiniteField<7, 2, Extension<Gf49Spec, 2>>;
-
-        struct Gf4Spec;
-        impl ExtensionSpec<2> for Gf4Spec {
-            type Base = FiniteField<2, 1, Polynomial<3>>;
-            type Storage = PackedPadded<u8>;
-            const NAME: &'static str = "GF(4) hook row";
-            const RELATION: Relation =
-                Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1]);
-        }
-        type Gf4Row = FiniteField<2, 2, Extension<Gf4Spec, 2>>;
-
-        struct Gf8Spec;
-        impl ExtensionSpec<3> for Gf8Spec {
-            type Base = FiniteField<2, 1, Polynomial<3>>;
-            type Storage = PackedPadded<u8>;
-            const NAME: &'static str = "GF(8) hook row";
-            const RELATION: Relation =
-                Relation::from_binary_words::<FiniteField<2, 1, Polynomial<3>>>(&[1, 1, 0]);
-        }
-        type Gf8Row = FiniteField<2, 3, Extension<Gf8Spec, 3>>;
-        struct Gf64Spec;
-        impl ExtensionSpec<2> for Gf64Spec {
-            type Base = Gf8Row;
-            type Storage = PackedPadded<u8>;
-            const NAME: &'static str = "GF(64) hook row";
-            const RELATION: Relation = Relation::from_binary_words::<Gf8Row>(&[1, 2]);
-        }
-        type Gf64Row = FiniteField<2, 6, Extension<Gf64Spec, 2>>;
-
-        // Component storage: an aliased base component reduces before the
-        // readout.
-        assert_eq!(Gf49::to_prime([3, 7]), Some(3), "aliased base component");
-        assert_eq!(Gf49::to_prime([7, 0]), Some(0), "aliased whole word");
-        assert_eq!(Gf49::to_prime([3, 1]), None, "off the prime subfield");
-
-        // Packed storage: the padding bits of a padded word clear before
-        // the readout.
-        assert_eq!(Gf4Row::to_prime(0b101), Some(1), "padding above the degree");
-        assert_eq!(
-            Gf4Row::to_prime(0b10),
-            None,
-            "generator off the prime subfield"
-        );
-
-        // A nested extension row: the outer word canonicalizes through the
-        // base row's own canonicalization.
-        assert_eq!(
-            Gf64Row::to_prime(0b1100_0001),
-            Some(1),
-            "padding above six bits"
-        );
-        assert_eq!(Gf64Row::to_prime(0b000_010), None, "base generator readout");
-        assert_eq!(
-            Gf64Row::to_prime(0b001_001),
-            None,
-            "nonzero upper component"
-        );
-    }
-
-    #[test]
-    fn widest_residue_row_round_trip_boundaries() {
-        type Row = FiniteField<WIDEST_PRIME, 1>;
-        for sample in [
-            0u64,
-            1,
-            2,
-            WIDEST_PRIME - 1,
-            WIDEST_PRIME,
-            WIDEST_PRIME + 1,
-            u64::MAX,
-        ] {
-            let residue = sample % WIDEST_PRIME;
-            coordinates_round_trip::<Row>(sample, &[residue], residue);
-            assert_eq!(Row::to_prime(sample), Some(residue));
-        }
-        assert_eq!(Row::from_prime(u64::MAX), u64::MAX % WIDEST_PRIME);
-    }
-
-    /// Descriptor agreement for one row: its own facts, and its expected
-    /// descriptor built from the shipped-instance table where the table
-    /// holds an entry for the row.
-    macro_rules! descriptor_agreement {
-        ($row:ty $(, expected $expected:expr)?) => {{
-            type Row = $row;
-            assert_eq!(Row::DESCRIPTOR.degree(), Row::DEGREE);
-            assert_eq!(
-                crate::field::extension::arithmetic::characteristic_of(
-                    &Row::DESCRIPTOR,
-                    Row::DESCRIPTOR.root_index()
-                ),
-                <Row as Field>::Characteristic::CHARACTERISTIC
-            );
-            $(
-                let expected: Descriptor = $expected;
-                assert!(
-                    Row::DESCRIPTOR.same_structure(&expected),
-                    "descriptor is not the expected shipped instance"
-                );
-            )?
-        }};
-    }
-
-    #[test]
-    fn row_descriptors_agree_with_their_rows_and_the_instance_table() {
-        descriptor_agreement!(FiniteField<7, 1>);
-        descriptor_agreement!(FiniteField<WIDEST_PRIME, 1>);
-        descriptor_agreement!(Mersenne31);
-        descriptor_agreement!(Goldilocks);
-        descriptor_agreement!(
-            QuadMersenne31,
-            expected pinned::shipped_instances::quad_mersenne31()
-        );
-        descriptor_agreement!(FiniteField<2, 1, Polynomial<3>>);
-        descriptor_agreement!(FiniteField<2, 2, Polynomial<7>>);
-        descriptor_agreement!(FiniteField<2, 2, Normal<7, 2>>);
-        descriptor_agreement!(FiniteField<2, 2, Cantor<7, 2>>);
-        descriptor_agreement!(FiniteField<2, 4, Polynomial<0x13>>);
-        descriptor_agreement!(FiniteField<2, 4, Normal<0x13, 8>>);
-        descriptor_agreement!(FiniteField<2, 4, Cantor<0x13, 8>>);
-        descriptor_agreement!(FiniteField<2, 8, Polynomial<AES>>);
-        descriptor_agreement!(FiniteField<2, 8, Polynomial<RS>>);
-        descriptor_agreement!(
-            Rijndael16Field,
-            expected pinned::shipped_instances::rijndael16()
-        );
-        descriptor_agreement!(
-            Rijndael32Field,
-            expected pinned::shipped_instances::rijndael32()
-        );
-        descriptor_agreement!(
-            Rijndael64Field,
-            expected pinned::shipped_instances::rijndael64()
-        );
-        descriptor_agreement!(
-            FanPaar2Field,
-            expected pinned::shipped_instances::fanpaar2()
-        );
-        descriptor_agreement!(
-            FanPaar4Field,
-            expected pinned::shipped_instances::fanpaar4()
-        );
-        descriptor_agreement!(
-            FanPaar8Field,
-            expected pinned::shipped_instances::fanpaar8()
-        );
-        descriptor_agreement!(
-            FanPaar16Field,
-            expected pinned::shipped_instances::fanpaar16()
-        );
-        descriptor_agreement!(
-            FanPaar32Field,
-            expected pinned::shipped_instances::fanpaar32()
-        );
-        descriptor_agreement!(
-            FanPaar64Field,
-            expected pinned::shipped_instances::fanpaar64()
-        );
-
-        // One modulus under two presentations is two different rows.
-        assert!(!FiniteField::<0x7FFF_FFFF, 1>::DESCRIPTOR.same_structure(Mersenne31::DESCRIPTOR));
-        assert!(
-            FiniteField::<0x7FFF_FFFF, 1>::DESCRIPTOR
-                .same_structure(FiniteField::<0x7FFF_FFFF, 1>::DESCRIPTOR)
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "prime coordinate count differs from the field degree")]
-    fn coordinate_write_rejects_a_wrong_buffer_length() {
-        FiniteField::<7, 1>::prime_coordinates_into(&mut [0u64; 2], 3);
-    }
-
-    #[test]
-    #[should_panic(expected = "prime coordinate count differs from the field degree")]
-    fn coordinate_read_rejects_a_wrong_buffer_length() {
-        QuadMersenne31::from_prime_coordinates(&[0u64; 1]);
-    }
-
-    #[test]
-    #[should_panic(expected = "prime coordinate is not below the characteristic")]
-    fn coordinate_read_rejects_a_coordinate_at_the_characteristic() {
-        FiniteField::<7, 1>::from_prime_coordinates(&[7]);
-    }
-
-    #[test]
-    #[should_panic(expected = "prime coordinate is not below the characteristic")]
-    fn coordinate_read_rejects_a_binary_coordinate_above_one() {
-        FiniteField::<2, 4, Polynomial<0x13>>::from_prime_coordinates(&[0, 2, 0, 0]);
-    }
-
-    /// The coordinate word of one element equals its prime-coordinate
-    /// bits: bit `i` is coordinate `i` in descriptor order.
-    fn word_matches_coordinates<F: Field>(raw: F::Raw) {
-        let degree = F::DEGREE as usize;
-        let canonical = F::canonical_raw(raw);
-        let word = F::coordinate_word(raw);
-        let mut coordinates = [0u64; 64];
-        F::prime_coordinates_into(&mut coordinates[..degree], canonical);
-        let mut expected = 0u64;
-        for (i, coordinate) in coordinates[..degree].iter().enumerate() {
-            assert!(*coordinate < 2, "binary coordinate above one");
-            expected |= coordinate << i;
-        }
-        assert_eq!(word, expected, "coordinate word of {raw:?}");
-        assert_eq!(
-            F::from_coordinate_word(word),
-            canonical,
-            "word round trip of {raw:?}"
-        );
-    }
-
-    /// Every element of one enumerable binary row: the word hook agrees
-    /// with the coordinate hooks exactly.
-    macro_rules! word_row_exhaustive {
-        ($row:ty, $n:literal) => {{
-            type Row = $row;
-            for index in 0..(1u128 << $n) {
-                let element = Elem::<Row>::from_index(index).expect("index fits the degree");
-                word_matches_coordinates::<Row>(element.to_raw());
-            }
-        }};
-    }
-
-    #[test]
-    fn coordinate_words_match_prime_coordinates() {
-        word_row_exhaustive!(FiniteField<2, 1, Polynomial<3>>, 1);
-        word_row_exhaustive!(FiniteField<2, 2, Polynomial<0x7>>, 2);
-        word_row_exhaustive!(FiniteField<2, 2, Normal<7, 2>>, 2);
-        word_row_exhaustive!(FiniteField<2, 2, Cantor<7, 2>>, 2);
-        word_row_exhaustive!(FiniteField<2, 4, Polynomial<0x13>>, 4);
-        word_row_exhaustive!(FiniteField<2, 4, Normal<0x13, 8>>, 4);
-        word_row_exhaustive!(FiniteField<2, 8, Polynomial<AES>>, 8);
-        word_row_exhaustive!(FiniteField<2, 8, Polynomial<RS>>, 8);
-        word_row_exhaustive!(FiniteField<2, 8, Normal<0x11B, 0x20>>, 8);
-        word_row_exhaustive!(FanPaar2Field, 2);
-        word_row_exhaustive!(FanPaar4Field, 4);
-        word_row_exhaustive!(FanPaar8Field, 8);
-        word_row_exhaustive!(FiniteField<2, 1, Residue>, 1);
-        word_row_exhaustive!(Rijndael16Field, 16);
-        // Sampled words at the wider tower degrees, plus edge words.
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
-        let mut sample = |mask: u64| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            (state >> 33) & mask
-        };
-        for _ in 0..256 {
-            // The mask keeps only the storage width, so the narrowing
-            // conversion holds exactly the sampled bits.
-            let narrow32 = u32::try_from(sample(u64::from(u32::MAX)))
-                .expect("masked sample fits the storage width");
-            word_matches_coordinates::<Rijndael32Field>(narrow32);
-            word_matches_coordinates::<Rijndael64Field>(
-                sample(u64::MAX) ^ (sample(u64::MAX) << 32),
-            );
-            let narrow16 = u16::try_from(sample(u64::from(u16::MAX)))
-                .expect("masked sample fits the storage width");
-            word_matches_coordinates::<FanPaar16Field>(narrow16);
-            word_matches_coordinates::<FanPaar32Field>(narrow32);
-            word_matches_coordinates::<FanPaar64Field>(sample(u64::MAX) ^ (sample(u64::MAX) << 32));
-        }
-        word_matches_coordinates::<Rijndael32Field>(0);
-        word_matches_coordinates::<Rijndael32Field>(u32::MAX);
-        word_matches_coordinates::<Rijndael64Field>(0);
-        word_matches_coordinates::<Rijndael64Field>(u64::MAX);
-        word_matches_coordinates::<FanPaar64Field>(0);
-        word_matches_coordinates::<FanPaar64Field>(u64::MAX);
-    }
-
-    #[test]
-    #[should_panic(expected = "coordinate word on a row of odd characteristic")]
-    fn coordinate_word_rejects_an_odd_row() {
-        let _ = FiniteField::<7, 1>::coordinate_word(3);
-    }
-
-    #[test]
-    #[should_panic(expected = "coordinate word on a row of odd characteristic")]
-    fn from_coordinate_word_rejects_an_odd_row() {
-        let _ = FiniteField::<7, 1>::from_coordinate_word(1);
-    }
-
-    #[test]
-    #[should_panic(expected = "coordinate word holds bits at or above the field degree")]
-    fn from_coordinate_word_rejects_excess_bits() {
-        let _ = FiniteField::<2, 4, Polynomial<0x13>>::from_coordinate_word(1 << 4);
     }
 }

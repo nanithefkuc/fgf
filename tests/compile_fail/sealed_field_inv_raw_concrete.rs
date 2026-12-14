@@ -2,6 +2,6 @@
 use fgf::Field;
 use fgf::prime::Mersenne31;
 
-fn probe(value: u32) -> u32 {
-    <Mersenne31 as Field>::inv_raw(value)
+pub fn probe(x: u32) -> u32 {
+    <Mersenne31 as Field>::inv_storage(x)
 }

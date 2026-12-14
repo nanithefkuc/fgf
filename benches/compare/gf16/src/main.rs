@@ -25,8 +25,7 @@ mod representation;
 use native::Native;
 use representation::{Layout, Representations, tower_mul};
 
-pub(crate) type Gf16 =
-    fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
+pub(crate) type Gf16 = fgf::binary::Rijndael16;
 
 const ALIGN: usize = 4096;
 pub(crate) const NAMES: [&str; 6] = [
@@ -107,7 +106,7 @@ impl Shape {
     }
 }
 
-struct Bank<F: FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacteristic<2>>> {
+struct Bank<F: FieldBuffer<Raw = u16>> {
     /// Coefficient words in the canonical tower encoding: the oracle's
     /// arithmetic and every native arm's layout map read these.
     canonical: Vec<u16>,
@@ -121,12 +120,12 @@ struct Bank<F: FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacte
     gather: ops::CoeffVec<F>,
 }
 
-struct Plan<F: FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacteristic<2>>> {
+struct Plan<F: FieldBuffer<Raw = u16>> {
     shape: Shape,
     banks: Vec<Bank<F>>,
 }
 
-impl<F: FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacteristic<2>>> Plan<F> {
+impl<F: FieldBuffer<Raw = u16>> Plan<F> {
     fn new(
         shape: Shape,
         maps: &Representations,
@@ -191,7 +190,7 @@ pub(crate) struct Arm<'a> {
 }
 
 impl Arm<'_> {
-    fn apply<F: FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacteristic<2>>>(
+    fn apply<F: FieldBuffer<Raw = u16>>(
         &mut self,
         plan: &Plan<F>,
         bank_index: usize,
@@ -292,9 +291,7 @@ impl Oracle {
 
     fn result(
         &mut self,
-        plan: &Plan<
-            impl FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacteristic<2>>,
-        >,
+        plan: &Plan<impl FieldBuffer<Raw = u16>>,
         bank_index: usize,
         source: &[Vec<u8>],
         initial: &[u8],
@@ -386,9 +383,7 @@ pub(crate) fn arm_kinds(operation: Operation) -> &'static [usize] {
     }
 }
 
-pub(crate) fn run_case<
-    F: FieldBuffer<Raw = u16, Characteristic = fgf::prime::PrimeCharacteristic<2>>,
->(
+pub(crate) fn run_case<F: FieldBuffer<Raw = u16>>(
     plan: Plan<F>,
     maps: &Representations,
     native: &Native,

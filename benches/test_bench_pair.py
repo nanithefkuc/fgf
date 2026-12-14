@@ -1415,6 +1415,67 @@ class InventoryAndOutputTests(unittest.TestCase):
             self.normal_dependencies(features=["a"]),
         )
 
+    def test_normal_dependency_set_normalizes_workspace_paths_and_tracks_members(self):
+        def make_meta(root: str):
+            return {
+                "workspace_root": root,
+                "workspace_members": ["fgf 5.0", "fgf-macros 5.0", "fgf-core 5.0"],
+                "packages": [
+                    {
+                        "id": "fgf 5.0",
+                        "name": "fgf",
+                        "source": None,
+                        "dependencies": [
+                            {
+                                "name": "fgf-macros",
+                                "req": "=5.0.0",
+                                "kind": None,
+                                "target": None,
+                                "source": None,
+                                "optional": False,
+                                "uses_default_features": True,
+                                "features": [],
+                                "rename": None,
+                                "path": f"{root}/crates/fgf-macros",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "fgf-macros 5.0",
+                        "name": "fgf-macros",
+                        "source": None,
+                        "dependencies": [
+                            {
+                                "name": "fgf-core",
+                                "req": "=5.0.0",
+                                "kind": None,
+                                "target": None,
+                                "source": None,
+                                "optional": False,
+                                "uses_default_features": True,
+                                "features": [],
+                                "rename": None,
+                                "path": f"{root}/crates/fgf-core",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "fgf-core 5.0",
+                        "name": "fgf-core",
+                        "source": None,
+                        "dependencies": [],
+                    },
+                ],
+            }
+
+        snap_deps = pair.normal_dependency_set(make_meta("/tmp/snapshot"))
+        arm_deps = pair.normal_dependency_set(make_meta("/tmp/arm-base"))
+        self.assertEqual(snap_deps, arm_deps)
+        self.assertIn("fgf-macros|=5.0.0|||True|False|||crates/fgf-macros", snap_deps)
+        self.assertIn(
+            "fgf-macros:fgf-core|=5.0.0|||True|False|||crates/fgf-core", snap_deps
+        )
+
 
 class ProtocolTests(unittest.TestCase):
     def test_valid_protocol(self):
@@ -4077,6 +4138,41 @@ class SnapshotTests(unittest.TestCase):
             self.assertIsNotNone(stage_rej)
             self.assertEqual(stage_rej.code, "snapshot_symlink")
             self.assertFalse((root / "staged").exists())
+
+    def test_stage_and_overlay_workspace_crates_preserves_symlink_rejection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            snap = self.snapshot_dir(root / "snap")
+            (snap / "crates" / "fgf-core" / "src").mkdir(parents=True)
+            (snap / "crates" / "fgf-macros" / "src").mkdir(parents=True)
+            (snap / "crates" / "fgf-core" / "Cargo.toml").write_text("[package]\nname='fgf-core'\n")
+            (snap / "crates" / "fgf-core" / "src" / "lib.rs").write_text("")
+            (snap / "crates" / "fgf-macros" / "Cargo.toml").write_text("[package]\nname='fgf-macros'\n")
+            (snap / "crates" / "fgf-macros" / "src" / "lib.rs").write_text("")
+            self.assertIsNone(pair.validate_snapshot(snap))
+            staged = root / "staged"
+            self.assertIsNone(pair.stage_snapshot_directory(snap, staged))
+            self.assertTrue((staged / "crates" / "fgf-core" / "Cargo.toml").is_file())
+            self.assertTrue((staged / "crates" / "fgf-macros" / "src" / "lib.rs").is_file())
+
+            checkout = root / "checkout"
+            checkout.mkdir()
+            snapshot_obj = pair.Snapshot(
+                "s", "s", staged, pair.snapshot_digest(staged), {}, [], "", None, "operations", False
+            )
+            pair.overlay_snapshot(checkout, snapshot_obj)
+            self.assertTrue((checkout / "crates" / "fgf-core" / "Cargo.toml").is_file())
+            self.assertTrue((checkout / "crates" / "fgf-macros" / "Cargo.toml").is_file())
+
+            outside = root / "outside"
+            outside.mkdir()
+            (snap / "crates" / "linked").symlink_to(outside)
+            rejection = pair.validate_snapshot(snap)
+            self.assertIsNotNone(rejection)
+            self.assertEqual(rejection.code, "snapshot_symlink")
+            stage_rej = pair.stage_snapshot_directory(snap, root / "staged2")
+            self.assertIsNotNone(stage_rej)
+            self.assertEqual(stage_rej.code, "snapshot_symlink")
 
     def test_calibration_recommendation_run_step_skips_unaligned_prefixes(self):
         ratios = {"v4x": {"c": [0.0] * 8}}

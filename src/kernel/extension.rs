@@ -1,1249 +1,4117 @@
-//! Kernel dispatch for extension rows, routed by storage.
+#![allow(clippy::too_many_lines, clippy::collapsible_if)]
+//! Extension-field kernel engine: structural descriptor classification and
+//! `x86_64` / portable dispatch for [`Extension<S, D>`].
 //!
-//! One `KernelDispatch` implementation covers every extension row with a
-//! byte form; each entry forwards to the row's storage through the field
-//! layer's `StorageDispatch` contract. The storage decides the prepared
-//! coefficient and the arms a row can reach:
-//!
-//! - `Packed<u16>`, `Packed<u32>`, and `Packed<u64>` rows run the tower
-//!   dispatch in [`super::tower`], whose vector arms serve the rows
-//!   structurally equal to a shipped Rijndael or Fan-Paar instance and whose
-//!   portable arm serves every other row.
-//! - `Packed<u8>` rows matching Fan-Paar use byte-scale tables; other
-//!   rows use typed scalar multiplication. Both use XOR addition.
-//! - `Components` rows structurally equal to the shipped prime extension run
-//!   the QM31 kernels in [`super::quad_mersenne31`]; every other component
-//!   row runs the portable [`prime`] path.
-//!
-//! A row outside the shipped instances reports [`Backend::Scalar`], no
-//! vector elementwise capability, and a zero vector-elementwise threshold.
+//! Structural classification inspects only `Extension<S, D>::DESC` inside `fgf`:
+//! any user-declared extension mathematically identical to `QuadMersenne31`,
+//! `Rijndael16/32/64`, or `FanPaar8/16/32/64` routes identically to the shipped
+//! type, while padded binary extensions never dispatch through raw unmasked
+//! byte XOR (Req 35).
 
+use crate::__private::{BasisTag, DescNode, Descriptor, ExtensionSpec, FieldDesc, StorageKind};
+use crate::binary::{
+    FanPaar8, FanPaar16, FanPaar32, FanPaar64, Rijndael16, Rijndael32, Rijndael64,
+};
+use crate::extension::{Extension, QuadMersenne31};
+use crate::field::dispatch::{ButterflyDir, Coeffs, KernelDispatch, Matrix, Radix2Dir, RowAddr};
+use crate::field::{Elem, Field, FieldBuffer, FieldElem};
+#[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+use crate::kernel::aarch64::sve2::{
+    binary as arm_sve2_bin, extension::quad_mersenne31 as arm_sve2_qm31, gf8 as arm_sve2_gf8,
+};
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+use crate::kernel::aarch64::{
+    binary as arm_bin, extension::quad_mersenne31 as arm_qm31, gf8 as arm_gf8,
+};
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+use crate::kernel::tables::{AES_BANK, AES_POLY, RIJNDAEL16_B, ScaleTable};
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::field::binary::byte::ScaleTable;
-use crate::field::binary::tower::FanPaar8Field;
-use crate::field::dispatch::{KernelDispatch, RawDispatch};
-use crate::field::extension::pinned::{self, Instance};
-use crate::field::extension::storage::{StorageBuffer, StorageDispatch, StorageRepr, StorageRow};
-use crate::field::extension::{Components, Extension, ExtensionSpec, ExtensionStorage, Packed};
-use crate::field::finite_field::FiniteField;
-use crate::field::quad_mersenne31::QuadMersenne31;
-use crate::field::{Elem, Field, FieldBuffer};
-use crate::kernel::tables::fp_scale_table;
+use crate::kernel::tables::{AES_BANK, AES_POLY, RIJNDAEL16_B, gf32_tiles_raw, gf64_tiles_raw};
+use crate::kernel::tables::{FpTowerTables, TowerCoeff, TowerTables};
+use crate::kernel::{Backend, bytes, fallback};
+
+#[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
+use crate::kernel::matrix_provider::{AddrOffsets, Matrix as KernelMatrix};
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::kernel::routing::{
+    FAN_PAAR_BYTE_SIMD_MIN, QUAD_VECTOR_ADD_MIN_BYTES, QUAD_VECTOR_MUL_MIN_BYTES, ResidueStrategy,
+    butterfly_backend,
+};
+#[cfg(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use crate::kernel::tables::fp_scale_table_entry;
-use crate::kernel::{Backend, Gf8Strategy, gf8, gf8_strategy, prime, quad_mersenne31, scalar};
-
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::kernel::{x86, x86_v2_token, x86_v3_token};
+use crate::kernel::x86_64::{
+    Proof, fan_paar as x86_fp, gf8 as x86_gf8, gf16 as x86_gf16, gf32 as x86_gf32,
+    gf64 as x86_gf64, quad_mersenne31 as x86_qm31,
+};
 
-/// The storage of an extension row over `S`.
-type StorageOf<S, const D: usize> = <S as ExtensionSpec<D>>::Storage;
+/// Engine specialization class derived purely from structural descriptor data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ExtClass {
+    /// `QuadMersenne31` equivalent (`Mersenne31[i]/(i^2 + 1)`, components `[u32; 2]`).
+    QuadMersenne31,
+    /// `Rijndael16` equivalent (`Packed<u16>` over `0x11B` with relation `[0x20, 1]`).
+    Rijndael16,
+    /// `Rijndael32` equivalent.
+    Rijndael32,
+    /// `Rijndael64` equivalent.
+    Rijndael64,
+    /// `FanPaar8` equivalent.
+    FanPaar8,
+    /// `FanPaar16` equivalent.
+    FanPaar16,
+    /// `FanPaar32` equivalent.
+    FanPaar32,
+    /// `FanPaar64` equivalent.
+    FanPaar64,
+    /// Other unpadded char-2 byte-aligned extension (`BYTES * 8 == exact active bits`).
+    UnpaddedBinary,
+    /// All other prime extensions and padded char-2 extensions.
+    Scalar,
+}
 
-impl<const P: u64, const N: u32, const D: usize, S: ExtensionSpec<D>> KernelDispatch
-    for FiniteField<P, N, Extension<S, D>>
-where
-    S::Storage: StorageBuffer<S::Base, D>,
-{
-    type Prepared = <StorageOf<S, D> as StorageDispatch<S::Base, D>>::Prepared;
-
-    #[inline]
-    fn backend(_proof: RawDispatch) -> Backend {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::backend::<Self>(RawDispatch)
-    }
-
-    // Always-inline exposes the storage's preparation entry to the caller, so
-    // a constant coefficient's preparation is hoisted out of steady-state row
-    // loops instead of re-derived per call. Whether the storage's own body
-    // inlines further is that storage's hint.
-    #[inline(always)]
-    fn prepare(proof: RawDispatch, coeff: Elem<Self>) -> Self::Prepared {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::prepare::<Self>(proof, coeff)
-    }
-
-    #[inline]
-    fn prepared_coeff(proof: RawDispatch, prepared: &Self::Prepared) -> Elem<Self> {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::prepared_coeff::<Self>(proof, prepared)
-    }
-
-    #[inline]
-    fn add_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_assign::<Self>(proof, dst, src);
-    }
-
-    #[inline]
-    fn add_gather_offsets(proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_gather_offsets::<Self>(
-            proof, region, dst, offsets,
-        );
-    }
-
-    #[inline]
-    fn sub_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_assign::<Self>(proof, dst, src);
-    }
-
-    #[inline]
-    fn sub_into(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_into::<Self>(proof, dst, a, b);
-    }
-
-    #[inline]
-    fn add_assign_rows(proof: RawDispatch, dst: &mut [u8], src: &[u8], row_len: usize) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_assign_rows::<Self>(
-            proof, dst, src, row_len,
-        );
-    }
-
-    #[inline]
-    fn sub_assign_rows(proof: RawDispatch, dst: &mut [u8], src: &[u8], row_len: usize) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_assign_rows::<Self>(
-            proof, dst, src, row_len,
-        );
-    }
-
-    #[inline]
-    fn mul_add(proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared, src: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add::<Self>(proof, dst, coeff, src);
-    }
-
-    #[inline]
-    fn mul_into(proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared, src: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into::<Self>(proof, dst, coeff, src);
-    }
-
-    #[inline]
-    fn mul_assign(proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_assign::<Self>(proof, dst, coeff);
-    }
-
-    #[inline]
-    fn mul_add_scatter(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        coeffs: &[Elem<Self>],
-        src: &[u8],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_scatter::<Self>(
-            proof, rows, row_len, coeffs, src,
-        );
-    }
-
-    #[inline]
-    fn mul_into_scatter(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        coeffs: &[Elem<Self>],
-        src: &[u8],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_scatter::<Self>(
-            proof, rows, row_len, coeffs, src,
-        );
-    }
-
-    #[inline]
-    fn mul_add_gather(proof: RawDispatch, dst: &mut [u8], coeffs: &[Elem<Self>], srcs: &[&[u8]]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_gather::<Self>(
-            proof, dst, coeffs, srcs,
-        );
-    }
-
-    #[inline]
-    fn mul_into_gather(proof: RawDispatch, dst: &mut [u8], coeffs: &[Elem<Self>], srcs: &[&[u8]]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_gather::<Self>(
-            proof, dst, coeffs, srcs,
-        );
-    }
-
-    #[inline]
-    fn mul_add_matrix(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        terms: &[(&[Elem<Self>], &[u8])],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_matrix::<Self>(
-            proof, rows, row_len, nrows, terms,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_add_scatter_with(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        coeffs: &[Self::Prepared],
-        src: &[u8],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_scatter_with::<Self>(
-            proof, rows, row_len, coeffs, src,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_add_scatter_plan(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        src: &[u8],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_scatter_plan::<Self>(
-            proof, rows, row_len, values, coeffs, src,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_add_gather_with(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_gather_with::<Self>(
-            proof, dst, coeffs, srcs,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_add_gather_plan(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_gather_plan::<Self>(
-            proof, dst, values, coeffs, srcs,
-        );
-    }
-
-    #[cfg(any(feature = "alloc", test))]
-    #[inline]
-    fn mul_into_gather_with(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_gather_with::<Self>(
-            proof, dst, coeffs, srcs,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_into_gather_plan(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_gather_plan::<Self>(
-            proof, dst, values, coeffs, srcs,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_add_matrix_plan(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_matrix_plan::<Self>(
-            proof, rows, row_len, nrows, values, coeffs, srcs,
-        );
-    }
-
-    #[inline]
-    fn mul_into_matrix(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        terms: &[(&[Elem<Self>], &[u8])],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_matrix::<Self>(
-            proof, rows, row_len, nrows, terms,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_into_matrix_plan(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_matrix_plan::<Self>(
-            proof, rows, row_len, nrows, values, coeffs, srcs,
-        );
-    }
-
-    #[inline]
-    fn mul_add_matrix_at(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        row_len: usize,
-        row_starts: &[usize],
-        terms: &[(&[Elem<Self>], &[u8])],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_matrix_at::<Self>(
-            proof, dst, row_len, row_starts, terms,
-        );
-    }
-
-    #[inline]
-    fn mul_add_matrix_at_rows(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        row_len: usize,
-        row_starts: &[usize],
-        terms: &[(&[Elem<Self>], &[u8])],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_matrix_at_rows::<Self>(
-            proof, dst, row_len, row_starts, terms,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_add_matrix_at_plan(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        row_len: usize,
-        row_starts: &[usize],
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_add_matrix_at_plan::<Self>(
-            proof, dst, row_len, row_starts, values, coeffs, srcs,
-        );
-    }
-
-    #[inline]
-    fn mul_into_matrix_at(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        row_len: usize,
-        row_starts: &[usize],
-        terms: &[(&[Elem<Self>], &[u8])],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_matrix_at::<Self>(
-            proof, dst, row_len, row_starts, terms,
-        );
-    }
-
-    #[cfg(feature = "alloc")]
-    #[inline]
-    fn mul_into_matrix_at_plan(
-        proof: RawDispatch,
-        dst: &mut [u8],
-        row_len: usize,
-        row_starts: &[usize],
-        values: &[Elem<Self>],
-        coeffs: &[Self::Prepared],
-        srcs: &[&[u8]],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_into_matrix_at_plan::<Self>(
-            proof, dst, row_len, row_starts, values, coeffs, srcs,
-        );
-    }
-
-    #[inline]
-    fn mul_elementwise(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_elementwise::<Self>(proof, dst, a, b);
-    }
-
-    #[inline]
-    fn mul_elementwise_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::mul_elementwise_assign::<Self>(
-            proof, dst, src,
-        );
-    }
-
-    #[inline]
-    fn add_assign_scalar(proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_assign_scalar::<Self>(
-            proof, dst, value,
-        );
-    }
-
-    #[inline]
-    fn sub_assign_scalar(proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_assign_scalar::<Self>(
-            proof, dst, value,
-        );
-    }
-
-    #[inline]
-    fn butterfly_dit_stage(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        twiddles: &[Elem<Self>],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::butterfly_dit_stage::<Self>(
-            proof, rows, row_len, twiddles,
-        );
-    }
-
-    #[inline]
-    #[cfg(feature = "alloc")]
-    fn butterfly_dit_stage_with(
-        proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        twiddles: &[Self::Prepared],
-    ) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::butterfly_dit_stage_with::<Self>(
-            proof, rows, row_len, twiddles,
-        );
-    }
-
-    #[inline]
-    fn is_zero(proof: RawDispatch, row: &[u8]) -> bool {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::is_zero::<Self>(proof, row)
-    }
-
-    #[inline]
-    fn is_equal(proof: RawDispatch, left: &[u8], right: &[u8]) -> bool {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::is_equal::<Self>(proof, left, right)
-    }
-
-    #[inline]
-    fn canonicalize_assign(proof: RawDispatch, dst: &mut [u8]) {
-        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::canonicalize_assign::<Self>(proof, dst);
+const fn basis_tag_eq(a: BasisTag, b: BasisTag) -> bool {
+    match (a, b) {
+        (BasisTag::Normal { element: x }, BasisTag::Normal { element: y })
+        | (BasisTag::Cantor { seed: x }, BasisTag::Cantor { seed: y }) => x == y,
+        _ => false,
     }
 }
 
-// ---------------------------------------------------------------------------
-// One-byte packed rows
-// ---------------------------------------------------------------------------
-
-/// Whether the row has the shipped Fan-Paar byte presentation.
-#[inline]
-const fn is_fan_paar_byte<F: Field>() -> bool {
+const fn storage_kind_eq(a: StorageKind, b: StorageKind) -> bool {
     matches!(
-        const { pinned::instance(F::DESCRIPTOR) },
-        Some(Instance::FanPaar8)
+        (a, b),
+        (StorageKind::Components, StorageKind::Components)
+            | (StorageKind::Packed, StorageKind::Packed)
     )
 }
 
-/// The strategy used for fixed-coefficient Fan-Paar byte rows.
-#[inline]
-fn fan_paar_byte_backend() -> Backend {
-    match gf8_strategy() {
-        #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-        Gf8Strategy::Avx512 => Backend::V3,
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Gf8Strategy::Gfni | Gf8Strategy::Avx2 => Backend::V3,
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        Gf8Strategy::Ssse3 => Backend::V2,
-        Gf8Strategy::Scalar => Backend::Scalar,
+const fn arr8_eq(a: [u8; 8], b: [u8; 8]) -> bool {
+    let mut i = 0;
+    while i < 8 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn node_eq_ignoring_prime_tag(
+    a: &Descriptor,
+    ai: u8,
+    b: &Descriptor,
+    bi: u8,
+    depth: u8,
+) -> bool {
+    if depth >= 8 {
+        return false;
+    }
+    match (&a.nodes[ai as usize], &b.nodes[bi as usize]) {
+        (DescNode::Gf1, DescNode::Gf1) => true,
+        (
+            DescNode::Prime {
+                modulus: ma,
+                modulus_limbs: la,
+                word_limbs: wla,
+                word_bits: wba,
+                ..
+            },
+            DescNode::Prime {
+                modulus: mb,
+                modulus_limbs: lb,
+                word_limbs: wlb,
+                word_bits: wbb,
+                ..
+            },
+        ) => {
+            if *la != *lb || *wla != *wlb || *wba != *wbb {
+                return false;
+            }
+            let mut i = 0usize;
+            while i < *la as usize {
+                if ma[i] != mb[i] {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        }
+        (
+            DescNode::Polynomial {
+                degree: da,
+                poly: pa,
+            },
+            DescNode::Polynomial {
+                degree: db,
+                poly: pb,
+            },
+        ) => *da == *db && *pa == *pb,
+        (
+            DescNode::Basis {
+                base: ba,
+                kind: ka,
+                to_base: ta,
+                from_base: fa,
+            },
+            DescNode::Basis {
+                base: bb,
+                kind: kb,
+                to_base: tb,
+                from_base: fb,
+            },
+        ) => {
+            basis_tag_eq(*ka, *kb)
+                && arr8_eq(*ta, *tb)
+                && arr8_eq(*fa, *fb)
+                && node_eq_ignoring_prime_tag(a, *ba, b, *bb, depth + 1)
+        }
+        (
+            DescNode::Extension {
+                base: ba,
+                relative_degree: rda,
+                total_degree: tda,
+                characteristic_is_two: cta,
+                prime_limbs: pla,
+                base_degree: bda,
+                base_words: bwa,
+                coefficients: ca,
+                storage_kind: ska,
+                storage_width: swa,
+            },
+            DescNode::Extension {
+                base: bb,
+                relative_degree: rdb,
+                total_degree: tdb,
+                characteristic_is_two: ctb,
+                prime_limbs: plb,
+                base_degree: bdb,
+                base_words: bwb,
+                coefficients: cb,
+                storage_kind: skb,
+                storage_width: swb,
+            },
+        ) => {
+            if *rda != *rdb
+                || *tda != *tdb
+                || *cta != *ctb
+                || *pla != *plb
+                || *bda != *bdb
+                || *bwa != *bwb
+                || !storage_kind_eq(*ska, *skb)
+                || *swa != *swb
+            {
+                return false;
+            }
+            let used = if *cta {
+                *rda as usize
+            } else {
+                (*rda as usize) * (*bwa as usize)
+            };
+            let mut i = 0usize;
+            while i < used {
+                if ca[i] != cb[i] {
+                    return false;
+                }
+                i += 1;
+            }
+            node_eq_ignoring_prime_tag(a, *ba, b, *bb, depth + 1)
+        }
+        _ => false,
     }
 }
 
-/// Raw Fan-Paar byte coefficients resolved against the shared scale bank on
-/// access: the `Coeffs` provider the fused multi-row scatter and gather
-/// entries receive. A Fan-Paar byte row's raw word is one byte, so every
-/// facet reads a single bank entry - no preparation, no allocation.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-struct FanPaarResolved<'a, F: Field<Raw = u8>>(&'a [Elem<F>]);
+const fn desc_structural_eq(a: &Descriptor, b: &Descriptor) -> bool {
+    node_eq_ignoring_prime_tag(a, a.root, b, b.root, 0)
+}
+
+const fn desc_unpadded_binary(desc: &Descriptor, idx: u8, depth: u8) -> bool {
+    if depth >= 8 {
+        return false;
+    }
+    match &desc.nodes[idx as usize] {
+        DescNode::Polynomial { degree, .. } => matches!(*degree, 8 | 16 | 32 | 64),
+        DescNode::Basis { base, .. } => desc_unpadded_binary(desc, *base, depth + 1),
+        DescNode::Extension {
+            characteristic_is_two,
+            storage_kind,
+            total_degree,
+            storage_width,
+            base,
+            relative_degree,
+            ..
+        } => {
+            if !*characteristic_is_two {
+                return false;
+            }
+            match storage_kind {
+                StorageKind::Packed => (*total_degree as u16) == *storage_width,
+                StorageKind::Components => match &desc.nodes[*base as usize] {
+                    DescNode::Gf1 => matches!(*relative_degree, 8 | 16 | 32 | 64),
+                    _ => desc_unpadded_binary(desc, *base, depth + 1),
+                },
+            }
+        }
+        DescNode::Gf1 | DescNode::Prime { .. } | DescNode::Unused => false,
+    }
+}
+
+const fn classify_descriptor(desc: &Descriptor) -> ExtClass {
+    if desc_structural_eq(desc, &QuadMersenne31::DESC) {
+        ExtClass::QuadMersenne31
+    } else if desc_structural_eq(desc, &Rijndael16::DESC) {
+        ExtClass::Rijndael16
+    } else if desc_structural_eq(desc, &Rijndael32::DESC) {
+        ExtClass::Rijndael32
+    } else if desc_structural_eq(desc, &Rijndael64::DESC) {
+        ExtClass::Rijndael64
+    } else if desc_structural_eq(desc, &FanPaar8::DESC) {
+        ExtClass::FanPaar8
+    } else if desc_structural_eq(desc, &FanPaar16::DESC) {
+        ExtClass::FanPaar16
+    } else if desc_structural_eq(desc, &FanPaar32::DESC) {
+        ExtClass::FanPaar32
+    } else if desc_structural_eq(desc, &FanPaar64::DESC) {
+        ExtClass::FanPaar64
+    } else if desc_unpadded_binary(desc, desc.root, 0) {
+        ExtClass::UnpaddedBinary
+    } else {
+        ExtClass::Scalar
+    }
+}
+
+struct ExtClassOf<S, const D: usize>(core::marker::PhantomData<S>);
+
+impl<S: ExtensionSpec<D>, const D: usize> ExtClassOf<S, D> {
+    const KIND: ExtClass = classify_descriptor(&<Extension<S, D> as FieldDesc>::DESC);
+}
+
+#[inline]
+const fn is_unpadded_binary(class: ExtClass) -> bool {
+    matches!(
+        class,
+        ExtClass::Rijndael16
+            | ExtClass::Rijndael32
+            | ExtClass::Rijndael64
+            | ExtClass::FanPaar8
+            | ExtClass::FanPaar16
+            | ExtClass::FanPaar32
+            | ExtClass::FanPaar64
+            | ExtClass::UnpaddedBinary
+    )
+}
+
+/// Prepared coefficient representation for [`Extension<S, D>`].
+#[derive(Clone, Debug)]
+pub(crate) enum ExtPrepared<F: Field> {
+    /// Generic fallback element.
+    Scalar(Elem<F>),
+    /// Unreduced `(re, im)` Mersenne31 pair for `QuadMersenne31`.
+    QuadMersenne31([u32; 2]),
+    /// Raw GF(2^8) byte coefficient for `FanPaar8`.
+    #[cfg_attr(
+        not(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    Gf8(u8),
+    /// Compact GFNI factor pair for `Rijndael16`.
+    #[cfg_attr(not(all(feature = "simd", target_arch = "x86_64")), allow(dead_code))]
+    Gf16Compact(TowerCoeff),
+    /// Nibble-shuffle tables for `Rijndael16`.
+    #[cfg_attr(
+        not(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    Gf16Tables(TowerTables),
+    /// Nibble-shuffle tables for `FanPaar16`.
+    #[cfg_attr(
+        not(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    Gf16Fp(FpTowerTables),
+    /// Compact GFNI broadcast tiles for `Rijndael32`.
+    #[cfg_attr(not(all(feature = "simd", target_arch = "x86_64")), allow(dead_code))]
+    Gf32Compact { coeff: u32, tiles: [u32; 4] },
+    /// Compact GFNI broadcast tiles for `Rijndael64`.
+    #[cfg_attr(not(all(feature = "simd", target_arch = "x86_64")), allow(dead_code))]
+    Gf64Compact { coeff: u64, tiles: [u64; 8] },
+    /// Raw 32-bit word (`FanPaar32` / `Rijndael32`).
+    #[cfg_attr(
+        not(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    Word32(u32),
+    /// Raw 64-bit word (`FanPaar64` / `Rijndael64`).
+    #[cfg_attr(
+        not(all(feature = "simd", any(target_arch = "x86_64", target_arch = "aarch64"))),
+        allow(dead_code)
+    )]
+    Word64(u64),
+}
+
+#[inline]
+fn elem_to_le_word<F: FieldBuffer>(elem: Elem<F>) -> u64 {
+    let mut buf = [0u8; 8];
+    F::encode(&mut buf[..F::BYTES], elem);
+    u64::from_le_bytes(buf)
+}
+
+#[inline]
+fn elem_from_le_word<F: FieldBuffer>(word: u64) -> Elem<F> {
+    let buf = word.to_le_bytes();
+    F::decode(&buf[..F::BYTES])
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+fn elem_to_qm31<F: FieldBuffer>(elem: Elem<F>) -> [u32; 2] {
+    let w = elem_to_le_word(elem);
+    [w as u32, (w >> 32) as u32]
+}
+
+#[inline]
+fn qm31_to_elem<F: FieldBuffer>(pair: [u32; 2]) -> Elem<F> {
+    let w = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
+    elem_from_le_word(w)
+}
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-impl<F: Field<Raw = u8>> gf8::Coeffs for FanPaarResolved<'_, F> {
+#[inline]
+fn prep_to_gf8<F: FieldBuffer>(prep: &ExtPrepared<F>) -> x86_gf8::Prepared {
+    match prep {
+        ExtPrepared::Gf8(b) => x86_gf8::Prepared::fan_paar(*b),
+        ExtPrepared::Scalar(e) => x86_gf8::Prepared::fan_paar((elem_to_le_word(*e) & 0xFF) as u8),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Fp8Coeffs<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> x86_gf8::Coeffs for Fp8Coeffs<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
     #[inline]
     fn count(&self) -> usize {
-        self.0.len()
+        self.coeffs.len()
     }
 
     #[inline]
-    fn resolved(&self, index: usize) -> gf8::Prepared {
-        gf8::Prepared::fan_paar(self.0[index].raw)
+    fn resolved(&self, index: usize) -> x86_gf8::Prepared {
+        x86_gf8::Prepared::fan_paar(self.byte(index))
     }
 
     #[inline]
-    fn table(&self, index: usize) -> &'static ScaleTable {
-        fp_scale_table_entry(self.0[index].raw)
-    }
-}
-
-/// Raw Fan-Paar byte terms as a [`Matrix`](crate::kernel::Matrix) of
-/// prepared coefficients, resolved on access.
-///
-/// The public operation has already checked that every term supplies one
-/// coefficient per destination row; an out-of-range access still panics
-/// through slice indexing.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-struct FanPaarTerms<'a, F: Field<Raw = u8>>(&'a [(&'a [Elem<F>], &'a [u8])]);
-
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-impl<F: Field<Raw = u8>> crate::kernel::Matrix<gf8::Prepared> for FanPaarTerms<'_, F> {
-    #[inline]
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    #[inline]
-    fn coefficient(&self, term: usize, row: usize) -> gf8::Prepared {
-        gf8::Prepared::fan_paar(self.0[term].0[row].raw)
-    }
-
-    #[inline]
-    fn source(&self, term: usize) -> &[u8] {
-        self.0[term].1
-    }
-}
-
-/// Raw source-major flat Fan-Paar byte coefficients as a
-/// [`Matrix`](crate::kernel::Matrix) of prepared coefficients, resolved on
-/// access: the prepared-plan form.
-///
-/// The flat array is source-major, indexed as `term * nrows + row`: term
-/// `t`'s block of `nrows` coefficients precedes term `t + 1`'s.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-struct FanPaarFlat<'a, F: Field<Raw = u8>> {
-    values: &'a [Elem<F>],
-    nrows: usize,
-    sources: &'a [&'a [u8]],
-}
-
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-impl<F: Field<Raw = u8>> crate::kernel::Matrix<gf8::Prepared> for FanPaarFlat<'_, F> {
-    #[inline]
-    fn len(&self) -> usize {
-        self.sources.len()
-    }
-
-    #[inline]
-    fn coefficient(&self, term: usize, row: usize) -> gf8::Prepared {
-        gf8::Prepared::fan_paar(self.values[term * self.nrows + row].raw)
-    }
-
-    #[inline]
-    fn source(&self, term: usize) -> &[u8] {
-        self.sources[term]
-    }
-}
-
-/// Packed byte rows prepare only the raw coefficient, which indexes the
-/// static scale bank for Fan-Paar and multiplies directly for other rows.
-impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Packed<u8> {
-    type Prepared = u8;
-
-    #[inline]
-    fn backend<F: StorageRow<B, D, Self>>(_proof: RawDispatch) -> Backend {
-        if is_fan_paar_byte::<F>() {
-            fan_paar_byte_backend()
+    #[allow(clippy::cast_possible_truncation)]
+    fn byte(&self, index: usize) -> u8 {
+        if let Some(ExtPrepared::Gf8(b)) = self.coeffs.prepared(index) {
+            *b
         } else {
-            Backend::Scalar
+            elem_to_le_word(self.coeffs.value(index)) as u8
         }
     }
 
     #[inline]
-    fn prepare<F: StorageRow<B, D, Self>>(_proof: RawDispatch, coeff: Elem<F>) -> u8 {
-        coeff.raw
+    fn affine(&self, _index: usize) -> u64 {
+        0
     }
 
     #[inline]
-    fn prepared_coeff<F: StorageRow<B, D, Self>>(_proof: RawDispatch, prepared: &u8) -> Elem<F> {
-        Elem { raw: *prepared }
+    fn table(&self, index: usize) -> &'static crate::kernel::tables::ScaleTable {
+        fp_scale_table_entry(self.byte(index))
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Fp8ScatterMatrix<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    src: &'a [u8],
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> KernelMatrix<x86_gf8::Prepared> for Fp8ScatterMatrix<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        1
     }
 
     #[inline]
-    fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        crate::kernel::xor(dst, src);
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, _term: usize, row: usize) -> x86_gf8::Prepared {
+        let b = if let Some(ExtPrepared::Gf8(b)) = self.coeffs.prepared(row) {
+            *b
+        } else {
+            elem_to_le_word(self.coeffs.value(row)) as u8
+        };
+        x86_gf8::Prepared::fan_paar(b)
     }
 
     #[inline]
-    fn add_gather_offsets<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        region: &[u8],
-        dst: &mut [u8],
-        offsets: &[u32],
-    ) {
-        crate::kernel::xor_gather(region, dst, offsets);
+    fn source(&self, _term: usize) -> &[u8] {
+        self.src
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Fp8GatherMatrix<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    srcs: &'a [&'a [u8]],
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> KernelMatrix<x86_gf8::Prepared> for Fp8GatherMatrix<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.srcs.len()
     }
 
     #[inline]
-    fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        crate::kernel::xor(dst, src);
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, _row: usize) -> x86_gf8::Prepared {
+        let b = if let Some(ExtPrepared::Gf8(b)) = self.coeffs.prepared(term) {
+            *b
+        } else {
+            elem_to_le_word(self.coeffs.value(term)) as u8
+        };
+        x86_gf8::Prepared::fan_paar(b)
     }
 
-    fn mul_add<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeff: &u8,
-        src: &[u8],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            match *coeff {
-                0 => return,
-                1 => return crate::kernel::xor(dst, src),
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.srcs[term]
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Fp8Matrix<'a, F: FieldBuffer, M> {
+    matrix: &'a M,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, M> KernelMatrix<x86_gf8::Prepared> for Fp8Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> x86_gf8::Prepared {
+        let b = if let Some(ExtPrepared::Gf8(b)) = self.matrix.coeff_prepared(term, row) {
+            *b
+        } else {
+            elem_to_le_word(self.matrix.coeff_value(term, row)) as u8
+        };
+        x86_gf8::Prepared::fan_paar(b)
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Rij16PreparedRowsMatrix<'a, F: FieldBuffer> {
+    coeffs: &'a [ExtPrepared<F>],
+    nrows: usize,
+    srcs: &'a [&'a [u8]],
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F: FieldBuffer> KernelMatrix<TowerCoeff> for Rij16PreparedRowsMatrix<'_, F> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.srcs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> TowerCoeff {
+        match &self.coeffs[term * self.nrows + row] {
+            ExtPrepared::Gf16Compact(c) => *c,
+            ExtPrepared::Gf16Tables(t) => t.compact(),
+            ExtPrepared::Scalar(e) => TowerCoeff::from_raw(elem_to_le_word::<F>(*e) as u16),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.srcs[term]
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Rij16Coeffs<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> x86_gf16::Coeffs for Rij16Coeffs<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn count(&self) -> usize {
+        self.coeffs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn compact(&self, index: usize) -> TowerCoeff {
+        match self.coeffs.prepared(index) {
+            Some(ExtPrepared::Gf16Compact(c)) => *c,
+            Some(ExtPrepared::Gf16Tables(t)) => t.compact(),
+            _ => TowerCoeff::from_raw(elem_to_le_word(self.coeffs.value(index)) as u16),
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn resolved(&self, index: usize) -> TowerTables {
+        match self.coeffs.prepared(index) {
+            Some(ExtPrepared::Gf16Tables(t)) => *t,
+            Some(ExtPrepared::Gf16Compact(c)) => TowerTables::from_raw(c.coeff),
+            _ => TowerTables::from_raw(elem_to_le_word(self.coeffs.value(index)) as u16),
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Rij16ScatterMatrix<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    src: &'a [u8],
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> KernelMatrix<TowerCoeff> for Rij16ScatterMatrix<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        1
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, _term: usize, row: usize) -> TowerCoeff {
+        match self.coeffs.prepared(row) {
+            Some(ExtPrepared::Gf16Compact(c)) => *c,
+            Some(ExtPrepared::Gf16Tables(t)) => t.compact(),
+            _ => TowerCoeff::from_raw(elem_to_le_word(self.coeffs.value(row)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, _term: usize) -> &[u8] {
+        self.src
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> KernelMatrix<TowerTables> for Rij16ScatterMatrix<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        1
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, _term: usize, row: usize) -> TowerTables {
+        match self.coeffs.prepared(row) {
+            Some(ExtPrepared::Gf16Tables(t)) => *t,
+            Some(ExtPrepared::Gf16Compact(c)) => TowerTables::from_raw(c.coeff),
+            _ => TowerTables::from_raw(elem_to_le_word(self.coeffs.value(row)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, _term: usize) -> &[u8] {
+        self.src
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Rij16GatherMatrix<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    srcs: &'a [&'a [u8]],
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> KernelMatrix<TowerCoeff> for Rij16GatherMatrix<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.srcs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, _row: usize) -> TowerCoeff {
+        match self.coeffs.prepared(term) {
+            Some(ExtPrepared::Gf16Compact(c)) => *c,
+            Some(ExtPrepared::Gf16Tables(t)) => t.compact(),
+            _ => TowerCoeff::from_raw(elem_to_le_word(self.coeffs.value(term)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.srcs[term]
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, C> KernelMatrix<TowerTables> for Rij16GatherMatrix<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.srcs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, _row: usize) -> TowerTables {
+        match self.coeffs.prepared(term) {
+            Some(ExtPrepared::Gf16Tables(t)) => *t,
+            Some(ExtPrepared::Gf16Compact(c)) => TowerTables::from_raw(c.coeff),
+            _ => TowerTables::from_raw(elem_to_le_word(self.coeffs.value(term)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.srcs[term]
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+struct Rij16Matrix<'a, F: FieldBuffer, M> {
+    matrix: &'a M,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, M> KernelMatrix<TowerCoeff> for Rij16Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> TowerCoeff {
+        match self.matrix.coeff_prepared(term, row) {
+            Some(ExtPrepared::Gf16Compact(c)) => *c,
+            Some(ExtPrepared::Gf16Tables(t)) => t.compact(),
+            _ => TowerCoeff::from_raw(elem_to_le_word(self.matrix.coeff_value(term, row)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+impl<F, M> KernelMatrix<TowerTables> for Rij16Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> TowerTables {
+        match self.matrix.coeff_prepared(term, row) {
+            Some(ExtPrepared::Gf16Tables(t)) => *t,
+            Some(ExtPrepared::Gf16Compact(c)) => TowerTables::from_raw(c.coeff),
+            _ => TowerTables::from_raw(elem_to_le_word(self.matrix.coeff_value(term, row)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+fn arm_prep_to_gf8<F: FieldBuffer>(prep: &ExtPrepared<F>) -> arm_gf8::Prepared {
+    match prep {
+        ExtPrepared::Gf8(b) => arm_gf8::Prepared::fan_paar(*b),
+        ExtPrepared::Scalar(e) => arm_gf8::Prepared::fan_paar((elem_to_le_word(*e) & 0xFF) as u8),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmFp8Coeffs<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, C> arm_gf8::Coeffs for ArmFp8Coeffs<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn count(&self) -> usize {
+        self.coeffs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn resolved(&self, index: usize) -> arm_gf8::Prepared {
+        if let Some(p) = self.coeffs.prepared(index) {
+            arm_prep_to_gf8(p)
+        } else {
+            arm_gf8::Prepared::fan_paar(elem_to_le_word(self.coeffs.value(index)) as u8)
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn table(&self, index: usize) -> &'static ScaleTable {
+        if let Some(p) = self.coeffs.prepared(index) {
+            arm_prep_to_gf8(p).table
+        } else {
+            fp_scale_table_entry(elem_to_le_word(self.coeffs.value(index)) as u8)
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmFp8Matrix<'a, F: FieldBuffer, M> {
+    matrix: &'a M,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, M> KernelMatrix<arm_gf8::Prepared> for ArmFp8Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> arm_gf8::Prepared {
+        if let Some(p) = self.matrix.coeff_prepared(term, row) {
+            arm_prep_to_gf8(p)
+        } else {
+            arm_gf8::Prepared::fan_paar(elem_to_le_word(self.matrix.coeff_value(term, row)) as u8)
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmQm31Coeffs<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, C> arm_qm31::Coeffs for ArmQm31Coeffs<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn count(&self) -> usize {
+        self.coeffs.len()
+    }
+
+    #[inline]
+    fn coeff(&self, index: usize) -> [u32; 2] {
+        if let Some(ExtPrepared::QuadMersenne31(pair)) = self.coeffs.prepared(index) {
+            *pair
+        } else {
+            elem_to_qm31(self.coeffs.value(index))
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmQm31Matrix<'a, F: FieldBuffer, M> {
+    matrix: &'a M,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, M> KernelMatrix<[u32; 2]> for ArmQm31Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    fn coefficient(&self, term: usize, row: usize) -> [u32; 2] {
+        if let Some(ExtPrepared::QuadMersenne31(pair)) = self.matrix.coeff_prepared(term, row) {
+            *pair
+        } else {
+            elem_to_qm31(self.matrix.coeff_value(term, row))
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmRij16Matrix<'a, F: FieldBuffer, M> {
+    matrix: &'a M,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, M> KernelMatrix<TowerTables> for ArmRij16Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> TowerTables {
+        match self.matrix.coeff_prepared(term, row) {
+            Some(ExtPrepared::Gf16Tables(t)) => *t,
+            _ => TowerTables::from_raw(elem_to_le_word(self.matrix.coeff_value(term, row)) as u16),
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmFp16Matrix<'a, F: FieldBuffer, M> {
+    matrix: &'a M,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, M> KernelMatrix<FpTowerTables> for ArmFp16Matrix<'_, F, M>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    M: Matrix<F>,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.matrix.sources()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn coefficient(&self, term: usize, row: usize) -> FpTowerTables {
+        match self.matrix.coeff_prepared(term, row) {
+            Some(ExtPrepared::Gf16Fp(t)) => *t,
+            _ => {
+                FpTowerTables::from_raw(elem_to_le_word(self.matrix.coeff_value(term, row)) as u16)
+            }
+        }
+    }
+
+    #[inline]
+    fn source(&self, term: usize) -> &[u8] {
+        self.matrix.source_bytes(term)
+    }
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn prepare<S: ExtensionSpec<D>, const D: usize>(
+    coeff: Elem<Extension<S, D>>,
+) -> ExtPrepared<Extension<S, D>> {
+    match ExtClassOf::<S, D>::KIND {
+        ExtClass::QuadMersenne31 => ExtPrepared::QuadMersenne31(elem_to_qm31(coeff)),
+        ExtClass::FanPaar8 => {
+            let raw = elem_to_le_word(coeff) as u8;
+            ExtPrepared::Gf8(raw)
+        }
+        ExtClass::Rijndael16 => {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                let raw = elem_to_le_word(coeff) as u16;
+                match crate::kernel::proof() {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(_) => return ExtPrepared::Gf16Compact(TowerCoeff::from_raw(raw)),
+                    Proof::V3GfniCrypto(_) => {
+                        return ExtPrepared::Gf16Compact(TowerCoeff::from_raw(raw));
+                    }
+                    Proof::V3(_) | Proof::V2(_) => {
+                        return ExtPrepared::Gf16Tables(TowerTables::from_raw(raw));
+                    }
+                    Proof::Scalar => {}
+                }
+            }
+            #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+            if crate::kernel::proof().neon().is_some() {
+                return ExtPrepared::Gf16Tables(TowerTables::from_raw(
+                    elem_to_le_word(coeff) as u16
+                ));
+            }
+            ExtPrepared::Scalar(coeff)
+        }
+        ExtClass::FanPaar16 => {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            {
+                let raw = elem_to_le_word(coeff) as u16;
+                if !matches!(crate::kernel::proof(), Proof::Scalar) {
+                    return ExtPrepared::Gf16Fp(FpTowerTables::from_raw(raw));
+                }
+            }
+            #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+            if crate::kernel::proof().neon().is_some() {
+                return ExtPrepared::Gf16Fp(FpTowerTables::from_raw(elem_to_le_word(coeff) as u16));
+            }
+            ExtPrepared::Scalar(coeff)
+        }
+        ExtClass::Rijndael32 => {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if matches!(crate::kernel::proof(), Proof::V3GfniCrypto(_)) {
+                let raw = elem_to_le_word(coeff) as u32;
+                return ExtPrepared::Gf32Compact {
+                    coeff: raw,
+                    tiles: gf32_tiles_raw(raw),
+                };
+            }
+            #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+            if matches!(crate::kernel::proof(), Proof::V4x(_)) {
+                let raw = elem_to_le_word(coeff) as u32;
+                return ExtPrepared::Gf32Compact {
+                    coeff: raw,
+                    tiles: gf32_tiles_raw(raw),
+                };
+            }
+            #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+            if crate::kernel::proof().neon().is_some() {
+                return ExtPrepared::Word32(elem_to_le_word(coeff) as u32);
+            }
+            ExtPrepared::Scalar(coeff)
+        }
+        ExtClass::Rijndael64 => {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if matches!(crate::kernel::proof(), Proof::V3GfniCrypto(_)) {
+                let raw = elem_to_le_word(coeff);
+                return ExtPrepared::Gf64Compact {
+                    coeff: raw,
+                    tiles: gf64_tiles_raw(raw),
+                };
+            }
+            #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+            if matches!(crate::kernel::proof(), Proof::V4x(_)) {
+                let raw = elem_to_le_word(coeff);
+                return ExtPrepared::Gf64Compact {
+                    coeff: raw,
+                    tiles: gf64_tiles_raw(raw),
+                };
+            }
+            #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+            if crate::kernel::proof().neon().is_some() {
+                return ExtPrepared::Word64(elem_to_le_word(coeff));
+            }
+            ExtPrepared::Scalar(coeff)
+        }
+        ExtClass::FanPaar32 => ExtPrepared::Word32(elem_to_le_word(coeff) as u32),
+        ExtClass::FanPaar64 => ExtPrepared::Word64(elem_to_le_word(coeff)),
+        ExtClass::UnpaddedBinary | ExtClass::Scalar => ExtPrepared::Scalar(coeff),
+    }
+}
+
+#[inline]
+pub(crate) fn prepared_coeff<S: ExtensionSpec<D>, const D: usize>(
+    prepared: &ExtPrepared<Extension<S, D>>,
+) -> Elem<Extension<S, D>> {
+    match prepared {
+        ExtPrepared::Scalar(e) => *e,
+        ExtPrepared::QuadMersenne31(pair) => qm31_to_elem(*pair),
+        ExtPrepared::Gf8(b) => elem_from_le_word(u64::from(*b)),
+        ExtPrepared::Gf16Compact(c) => elem_from_le_word(u64::from(c.coeff)),
+        ExtPrepared::Gf16Tables(t) => elem_from_le_word(u64::from(t.coeff)),
+        ExtPrepared::Gf16Fp(t) => elem_from_le_word(u64::from(t.coeff.to_raw())),
+        ExtPrepared::Gf32Compact { coeff, .. } | ExtPrepared::Word32(coeff) => {
+            elem_from_le_word(u64::from(*coeff))
+        }
+        ExtPrepared::Gf64Compact { coeff, .. } | ExtPrepared::Word64(coeff) => {
+            elem_from_le_word(*coeff)
+        }
+    }
+}
+
+#[inline]
+#[allow(clippy::extra_unused_type_parameters)]
+pub(crate) fn backend<S: ExtensionSpec<D>, const D: usize>() -> Backend {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                return match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(_) => Backend::V4x,
+                    Proof::V3GfniCrypto(_) | Proof::V3(_) => Backend::V3,
+                    Proof::V2(_) => Backend::V2,
+                    Proof::Scalar => Backend::Scalar,
+                };
+            }
+            ExtClass::Rijndael16 | ExtClass::FanPaar16 => return proof.backend(),
+            ExtClass::Rijndael32 | ExtClass::Rijndael64 => {
+                return match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(_) => Backend::V4x,
+                    Proof::V3GfniCrypto(_) => Backend::V3GfniCrypto,
+                    _ => Backend::Scalar,
+                };
+            }
+            ExtClass::FanPaar8 => {
+                return match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(_) => Backend::V3,
+                    Proof::V3GfniCrypto(_) | Proof::V3(_) => Backend::V3,
+                    Proof::V2(_) => Backend::V2,
+                    Proof::Scalar => Backend::Scalar,
+                };
+            }
+            ExtClass::FanPaar32 | ExtClass::FanPaar64 => {
+                return match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(_) => Backend::V4x,
+                    Proof::V3GfniCrypto(_) => Backend::V3GfniCrypto,
+                    Proof::V3(_) => Backend::V3,
+                    Proof::V2(_) | Proof::Scalar => Backend::Scalar,
+                };
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    {
+        let proof = crate::kernel::proof();
+        if proof.neon().is_some() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31
+                | ExtClass::Rijndael16
+                | ExtClass::FanPaar16
+                | ExtClass::Rijndael32
+                | ExtClass::Rijndael64
+                | ExtClass::FanPaar8
+                | ExtClass::FanPaar32
+                | ExtClass::FanPaar64 => return proof.backend(),
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+            }
+        }
+    }
+    Backend::Scalar
+}
+
+#[inline]
+pub(crate) fn add_assign<S: ExtensionSpec<D>, const D: usize>(dst: &mut [u8], src: &[u8]) {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        bytes::xor(dst, src);
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let len = dst.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                return x86_qm31::add_assign_avx512(t.v4(), dst, src);
+            }
+        }
+        if len >= QUAD_VECTOR_ADD_MIN_BYTES {
+            if let Some(t) = proof.v3() {
+                return x86_qm31::add_assign_avx2(t, dst, src);
+            }
+        }
+        if let Some(t) = proof.v2() {
+            return x86_qm31::add_assign_sse42(t, dst, src);
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::add_assign_sve2(t, dst, src);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::add_assign_neon(t, dst, src);
+        }
+    }
+    fallback::add_assign::<Extension<S, D>>(dst, src);
+}
+
+#[inline]
+pub(crate) fn sub_assign<S: ExtensionSpec<D>, const D: usize>(dst: &mut [u8], src: &[u8]) {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        bytes::xor(dst, src);
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let len = dst.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                return x86_qm31::sub_assign_avx512(t.v4(), dst, src);
+            }
+        }
+        if len >= QUAD_VECTOR_ADD_MIN_BYTES {
+            if let Some(t) = proof.v3() {
+                return x86_qm31::sub_assign_avx2(t, dst, src);
+            }
+        }
+        if let Some(t) = proof.v2() {
+            return x86_qm31::sub_assign_sse42(t, dst, src);
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::sub_assign_sve2(t, dst, src);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::sub_assign_neon(t, dst, src);
+        }
+    }
+    fallback::sub_assign::<Extension<S, D>>(dst, src);
+}
+
+#[inline]
+pub(crate) fn sub_into<S: ExtensionSpec<D>, const D: usize>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        bytes::sub_into_xor(dst, a, b);
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let len = dst.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                return x86_qm31::sub_into_avx512(t.v4(), dst, a, b);
+            }
+        }
+        if len >= QUAD_VECTOR_ADD_MIN_BYTES {
+            if let Some(t) = proof.v3() {
+                return x86_qm31::sub_into_avx2(t, dst, a, b);
+            }
+        }
+        if let Some(t) = proof.v2() {
+            return x86_qm31::sub_into_sse42(t, dst, a, b);
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::sub_into_sve2(t, dst, a, b);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::sub_into_neon(t, dst, a, b);
+        }
+    }
+    fallback::sub_into::<Extension<S, D>>(dst, a, b);
+}
+
+#[inline]
+pub(crate) fn add_gather_offsets<S: ExtensionSpec<D>, const D: usize>(
+    region: &[u8],
+    dst: &mut [u8],
+    offsets: &[u32],
+) {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        bytes::xor_gather(region, dst, offsets);
+        return;
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::add_gather_offsets_sve2(t, region, dst, offsets);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::add_gather_offsets_neon(t, region, dst, offsets);
+        }
+    }
+    let live = dst.len();
+    for &start in offsets {
+        add_assign::<S, D>(dst, &region[start as usize..start as usize + live]);
+    }
+}
+
+#[inline]
+pub(crate) fn add_scalar<S: ExtensionSpec<D>, const D: usize, const SUB: bool>(
+    dst: &mut [u8],
+    value: &ExtPrepared<Extension<S, D>>,
+) {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        let elem = prepared_coeff::<S, D>(value);
+        let mut buf = [0u8; 8];
+        let bytes_len = <Extension<S, D> as FieldBuffer>::BYTES;
+        if bytes_len <= 8 {
+            Extension::<S, D>::encode(&mut buf[..bytes_len], elem);
+            if dst.len() > crate::kernel::routing::XOR_INLINE_MAX {
+                bytes::xor_broadcast(dst, &buf[..bytes_len]);
+                return;
+            }
+            for chunk in dst.chunks_exact_mut(bytes_len) {
+                for (d, &v) in chunk.iter_mut().zip(&buf[..bytes_len]) {
+                    *d ^= v;
+                }
+            }
+            return;
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let ExtPrepared::QuadMersenne31(pair) = *value else {
+            unreachable!();
+        };
+        let len = dst.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                if SUB {
+                    return x86_qm31::sub_assign_scalar_avx512(t.v4(), dst, pair);
+                }
+                return x86_qm31::add_assign_scalar_avx512(t.v4(), dst, pair);
+            }
+        }
+        if len >= QUAD_VECTOR_ADD_MIN_BYTES {
+            if let Some(t) = proof.v3() {
+                if SUB {
+                    return x86_qm31::sub_assign_scalar_avx2(t, dst, pair);
+                }
+                return x86_qm31::add_assign_scalar_avx2(t, dst, pair);
+            }
+        }
+        if let Some(t) = proof.v2() {
+            if SUB {
+                return x86_qm31::sub_assign_scalar_sse42(t, dst, pair);
+            }
+            return x86_qm31::add_assign_scalar_sse42(t, dst, pair);
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            let ExtPrepared::QuadMersenne31(pair) = *value else {
+                unreachable!();
+            };
+            if SUB {
+                return arm_sve2_qm31::sub_assign_scalar_sve2(t, dst, pair);
+            }
+            return arm_sve2_qm31::add_assign_scalar_sve2(t, dst, pair);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            let ExtPrepared::QuadMersenne31(pair) = *value else {
+                unreachable!();
+            };
+            if SUB {
+                return arm_qm31::sub_assign_scalar_neon(t, dst, pair);
+            }
+            return arm_qm31::add_assign_scalar_neon(t, dst, pair);
+        }
+    }
+    fallback::add_scalar::<Extension<S, D>, SUB>(dst, prepared_coeff::<S, D>(value));
+}
+
+#[inline]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn mul_assign<S: ExtensionSpec<D>, const D: usize>(
+    dst: &mut [u8],
+    coeff: &ExtPrepared<Extension<S, D>>,
+) {
+    let raw_coeff = prepared_coeff::<S, D>(coeff);
+    if raw_coeff.is_one() {
+        let class = ExtClassOf::<S, D>::KIND;
+        if !(is_unpadded_binary(class) || class == ExtClass::QuadMersenne31) {
+            fallback::mul_assign::<Extension<S, D>>(dst, raw_coeff);
+        }
+        return;
+    }
+    if raw_coeff.is_zero() {
+        dst.fill(0);
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let ExtPrepared::QuadMersenne31(pair) = *coeff else {
+                    unreachable!();
+                };
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if dst.len() >= 64 {
+                        return x86_qm31::mul_assign_avx512(t.v4(), dst, pair);
+                    }
+                }
+                if dst.len() >= QUAD_VECTOR_MUL_MIN_BYTES {
+                    if let Some(t) = proof.v3() {
+                        return x86_qm31::mul_assign_avx2(t, dst, pair);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_qm31::mul_assign_sse42(t, dst, pair);
+                    }
+                }
+            }
+            ExtClass::FanPaar8 => {
+                let p = prep_to_gf8(coeff);
+                if dst.len() >= FAN_PAAR_BYTE_SIMD_MIN {
+                    match proof {
+                        #[cfg(feature = "simd512")]
+                        Proof::V4x(t) => return x86_gf8::mul_assign_avx2(t.v3(), dst, p.table),
+                        Proof::V3GfniCrypto(t) => {
+                            return x86_gf8::mul_assign_avx2(t.v3(), dst, p.table);
+                        }
+                        Proof::V3(t) => return x86_gf8::mul_assign_avx2(t, dst, p.table),
+                        Proof::V2(t) => return x86_gf8::mul_assign_ssse3(t, dst, p.table),
+                        Proof::Scalar => {}
+                    }
+                }
+                return x86_gf8::mul_assign_nibble(dst, p.table);
+            }
+            ExtClass::Rijndael16 => match coeff {
+                ExtPrepared::Gf16Compact(compact) => {
+                    #[cfg(feature = "simd512")]
+                    if let Some(t) = proof.v4x() {
+                        if dst.len() >= 64 {
+                            return x86_gf16::mul_assign_avx512(t, dst, *compact);
+                        }
+                    }
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf16::mul_assign_gfni(t, dst, *compact);
+                    }
+                }
+                ExtPrepared::Gf16Tables(tables) => match proof {
+                    Proof::V3(t) => return x86_gf16::mul_assign_avx2(t, dst, tables),
+                    Proof::V2(t) => return x86_gf16::mul_assign_ssse3(t, dst, tables),
+                    _ => {}
+                },
+                _ => {}
+            },
+            ExtClass::FanPaar16 => {
+                if let ExtPrepared::Gf16Fp(tables) = coeff {
+                    match proof {
+                        #[cfg(feature = "simd512")]
+                        Proof::V4x(t) => {
+                            return x86_fp::gf16::mul_assign_avx2(t.v3(), dst, tables);
+                        }
+                        Proof::V3GfniCrypto(t) => {
+                            return x86_fp::gf16::mul_assign_avx2(t.v3(), dst, tables);
+                        }
+                        Proof::V3(t) => return x86_fp::gf16::mul_assign_avx2(t, dst, tables),
+                        Proof::V2(t) => return x86_fp::gf16::mul_assign_ssse3(t, dst, tables),
+                        Proof::Scalar => {}
+                    }
+                }
+            }
+            ExtClass::Rijndael32 => {
+                if let ExtPrepared::Gf32Compact { coeff, tiles } = *coeff {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf32::mul_assign_gfni(
+                            t,
+                            dst,
+                            Elem::<Rijndael32>::from_internal(coeff),
+                            tiles,
+                        );
+                    }
+                }
+            }
+            ExtClass::Rijndael64 => {
+                if let ExtPrepared::Gf64Compact { coeff, tiles } = *coeff {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf64::mul_assign_gfni(
+                            t,
+                            dst,
+                            Elem::<Rijndael64>::from_internal(coeff),
+                            tiles,
+                        );
+                    }
+                }
+            }
+            ExtClass::FanPaar32 => {
+                if let ExtPrepared::Word32(word) = *coeff {
+                    if let Some(t) = proof.v3() {
+                        return x86_fp::gf32::mul_assign_avx2(
+                            t,
+                            dst,
+                            Elem::<FanPaar32>::from_internal(word),
+                        );
+                    }
+                }
+            }
+            ExtClass::FanPaar64 => {
+                if let ExtPrepared::Word64(word) = *coeff {
+                    if let Some(t) = proof.v3() {
+                        return x86_fp::gf64::mul_assign_avx2(
+                            t,
+                            dst,
+                            Elem::<FanPaar64>::from_internal(word),
+                        );
+                    }
+                }
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    let ExtPrepared::QuadMersenne31(pair) = *coeff else {
+                        unreachable!();
+                    };
+                    return arm_sve2_qm31::mul_assign_sve2(t, dst, pair);
+                }
+                ExtClass::FanPaar8 => {
+                    let p = arm_prep_to_gf8(coeff);
+                    return arm_sve2_gf8::mul_assign_sve2(t, dst, p.table);
+                }
+                ExtClass::Rijndael16 => {
+                    if let ExtPrepared::Gf16Tables(tables) = coeff {
+                        return arm_sve2_bin::mul_assign_gf16_sve2(t, dst, tables);
+                    }
+                }
+                ExtClass::FanPaar16 => {
+                    if let ExtPrepared::Gf16Fp(tables) = coeff {
+                        return arm_sve2_bin::mul_assign_gf16_sve2(t, dst, tables);
+                    }
+                }
+                ExtClass::Rijndael32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        return arm_sve2_bin::mul_assign_rijndael32_sve2(
+                            t,
+                            dst,
+                            Elem::<Rijndael32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::Rijndael64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        return arm_sve2_bin::mul_assign_rijndael64_sve2(
+                            t,
+                            dst,
+                            Elem::<Rijndael64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        return arm_sve2_bin::mul_assign_fan_paar32_sve2(
+                            t,
+                            dst,
+                            Elem::<FanPaar32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        return arm_sve2_bin::mul_assign_fan_paar64_sve2(
+                            t,
+                            dst,
+                            Elem::<FanPaar64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+            }
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    let ExtPrepared::QuadMersenne31(pair) = *coeff else {
+                        unreachable!();
+                    };
+                    return arm_qm31::mul_assign_neon(t, dst, pair);
+                }
+                ExtClass::FanPaar8 => {
+                    let p = arm_prep_to_gf8(coeff);
+                    return arm_gf8::mul_assign_neon(t, dst, p.table);
+                }
+                ExtClass::Rijndael16 => {
+                    if let ExtPrepared::Gf16Tables(tables) = coeff {
+                        return arm_bin::mul_assign_gf16_neon(t, dst, tables);
+                    }
+                }
+                ExtClass::FanPaar16 => {
+                    if let ExtPrepared::Gf16Fp(tables) = coeff {
+                        return arm_bin::mul_assign_gf16_neon(t, dst, tables);
+                    }
+                }
+                ExtClass::Rijndael32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        return arm_bin::mul_assign_rijndael32_neon(
+                            t,
+                            dst,
+                            Elem::<Rijndael32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::Rijndael64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        return arm_bin::mul_assign_rijndael64_neon(
+                            t,
+                            dst,
+                            Elem::<Rijndael64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        return arm_bin::mul_assign_fan_paar32_neon(
+                            t,
+                            dst,
+                            Elem::<FanPaar32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        return arm_bin::mul_assign_fan_paar64_neon(
+                            t,
+                            dst,
+                            Elem::<FanPaar64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+            }
+        }
+    }
+    fallback::mul_assign::<Extension<S, D>>(dst, raw_coeff);
+}
+
+#[inline]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn mul_row<S: ExtensionSpec<D>, const D: usize, const ACC: bool>(
+    dst: &mut [u8],
+    coeff: &ExtPrepared<Extension<S, D>>,
+    src: &[u8],
+) {
+    let raw_coeff = prepared_coeff::<S, D>(coeff);
+    if raw_coeff.is_zero() {
+        if !ACC {
+            dst.fill(0);
+        }
+        return;
+    }
+    if raw_coeff.is_one() {
+        if ACC {
+            add_assign::<S, D>(dst, src);
+        } else {
+            let class = ExtClassOf::<S, D>::KIND;
+            if is_unpadded_binary(class) || class == ExtClass::QuadMersenne31 {
+                dst.copy_from_slice(src);
+            } else {
+                fallback::mul_row::<Extension<S, D>, false>(dst, raw_coeff, src);
+            }
+        }
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let ExtPrepared::QuadMersenne31(pair) = *coeff else {
+                    unreachable!();
+                };
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if dst.len() >= 64 {
+                        if ACC {
+                            return x86_qm31::mul_add_avx512(t.v4(), dst, pair, src);
+                        }
+                        return x86_qm31::mul_into_avx512(t.v4(), dst, pair, src);
+                    }
+                }
+                if dst.len() >= QUAD_VECTOR_MUL_MIN_BYTES {
+                    if let Some(t) = proof.v3() {
+                        if ACC {
+                            return x86_qm31::mul_add_avx2(t, dst, pair, src);
+                        }
+                        return x86_qm31::mul_into_avx2(t, dst, pair, src);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v2() {
+                        if ACC {
+                            return x86_qm31::mul_add_sse42(t, dst, pair, src);
+                        }
+                        return x86_qm31::mul_into_sse42(t, dst, pair, src);
+                    }
+                }
+            }
+            ExtClass::FanPaar8 => {
+                let p = prep_to_gf8(coeff);
+                if dst.len() >= FAN_PAAR_BYTE_SIMD_MIN {
+                    match proof {
+                        #[cfg(feature = "simd512")]
+                        Proof::V4x(t) => {
+                            if ACC {
+                                return x86_gf8::mul_add_avx2(t.v3(), dst, p.table, src);
+                            }
+                            return x86_gf8::mul_into_avx2(t.v3(), dst, p.table, src);
+                        }
+                        Proof::V3GfniCrypto(t) => {
+                            if ACC {
+                                return x86_gf8::mul_add_avx2(t.v3(), dst, p.table, src);
+                            }
+                            return x86_gf8::mul_into_avx2(t.v3(), dst, p.table, src);
+                        }
+                        Proof::V3(t) => {
+                            if ACC {
+                                return x86_gf8::mul_add_avx2(t, dst, p.table, src);
+                            }
+                            return x86_gf8::mul_into_avx2(t, dst, p.table, src);
+                        }
+                        Proof::V2(t) => {
+                            if ACC {
+                                return x86_gf8::mul_add_ssse3(t, dst, p.table, src);
+                            }
+                            return x86_gf8::mul_into_ssse3(t, dst, p.table, src);
+                        }
+                        Proof::Scalar => {}
+                    }
+                }
+                if ACC {
+                    return x86_gf8::mul_add_nibble(dst, p.table, src);
+                }
+                return x86_gf8::mul_into_nibble(dst, p.table, src);
+            }
+            ExtClass::Rijndael16 => match coeff {
+                ExtPrepared::Gf16Compact(compact) => {
+                    #[cfg(feature = "simd512")]
+                    if let Some(t) = proof.v4x() {
+                        if dst.len() >= 64 {
+                            if ACC {
+                                return x86_gf16::mul_add_avx512(t, dst, *compact, src);
+                            }
+                            return x86_gf16::mul_into_avx512(t, dst, *compact, src);
+                        }
+                    }
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        if ACC {
+                            return x86_gf16::mul_add_gfni(t, dst, *compact, src);
+                        }
+                        return x86_gf16::mul_into_gfni(t, dst, *compact, src);
+                    }
+                }
+                ExtPrepared::Gf16Tables(tables) => match proof {
+                    Proof::V3(t) => {
+                        if ACC {
+                            return x86_gf16::mul_add_avx2(t, dst, tables, src);
+                        }
+                        return x86_gf16::mul_into_avx2(t, dst, tables, src);
+                    }
+                    Proof::V2(t) => {
+                        if ACC {
+                            return x86_gf16::mul_add_ssse3(t, dst, tables, src);
+                        }
+                        return x86_gf16::mul_into_ssse3(t, dst, tables, src);
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
+            ExtClass::FanPaar16 => {
+                if let ExtPrepared::Gf16Fp(tables) = coeff {
+                    match proof {
+                        #[cfg(feature = "simd512")]
+                        Proof::V4x(t) => {
+                            if ACC {
+                                return x86_fp::gf16::mul_add_avx2(t.v3(), dst, tables, src);
+                            }
+                            return x86_fp::gf16::mul_into_avx2(t.v3(), dst, tables, src);
+                        }
+                        Proof::V3GfniCrypto(t) => {
+                            if ACC {
+                                return x86_fp::gf16::mul_add_avx2(t.v3(), dst, tables, src);
+                            }
+                            return x86_fp::gf16::mul_into_avx2(t.v3(), dst, tables, src);
+                        }
+                        Proof::V3(t) => {
+                            if ACC {
+                                return x86_fp::gf16::mul_add_avx2(t, dst, tables, src);
+                            }
+                            return x86_fp::gf16::mul_into_avx2(t, dst, tables, src);
+                        }
+                        Proof::V2(t) => {
+                            if ACC {
+                                return x86_fp::gf16::mul_add_ssse3(t, dst, tables, src);
+                            }
+                            return x86_fp::gf16::mul_into_ssse3(t, dst, tables, src);
+                        }
+                        Proof::Scalar => {}
+                    }
+                }
+            }
+            ExtClass::Rijndael32 => {
+                if let ExtPrepared::Gf32Compact { coeff, tiles } = *coeff {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        let e = Elem::<Rijndael32>::from_internal(coeff);
+                        if ACC {
+                            return x86_gf32::mul_add_gfni(t, dst, e, tiles, src);
+                        }
+                        return x86_gf32::mul_into_gfni(t, dst, e, tiles, src);
+                    }
+                }
+            }
+            ExtClass::Rijndael64 => {
+                if let ExtPrepared::Gf64Compact { coeff, tiles } = *coeff {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        let e = Elem::<Rijndael64>::from_internal(coeff);
+                        if ACC {
+                            return x86_gf64::mul_add_gfni(t, dst, e, tiles, src);
+                        }
+                        return x86_gf64::mul_into_gfni(t, dst, e, tiles, src);
+                    }
+                }
+            }
+            ExtClass::FanPaar32 => {
+                if let ExtPrepared::Word32(word) = *coeff {
+                    if let Some(t) = proof.v3() {
+                        let e = Elem::<FanPaar32>::from_internal(word);
+                        if ACC {
+                            return x86_fp::gf32::mul_add_avx2(t, dst, e, src);
+                        }
+                        return x86_fp::gf32::mul_into_avx2(t, dst, e, src);
+                    }
+                }
+            }
+            ExtClass::FanPaar64 => {
+                if let ExtPrepared::Word64(word) = *coeff {
+                    if let Some(t) = proof.v3() {
+                        let e = Elem::<FanPaar64>::from_internal(word);
+                        if ACC {
+                            return x86_fp::gf64::mul_add_avx2(t, dst, e, src);
+                        }
+                        return x86_fp::gf64::mul_into_avx2(t, dst, e, src);
+                    }
+                }
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    let ExtPrepared::QuadMersenne31(pair) = *coeff else {
+                        unreachable!();
+                    };
+                    if ACC {
+                        return arm_sve2_qm31::mul_add_sve2(t, dst, pair, src);
+                    }
+                    return arm_sve2_qm31::mul_into_sve2(t, dst, pair, src);
+                }
+                ExtClass::FanPaar8 => {
+                    let p = arm_prep_to_gf8(coeff);
+                    if ACC {
+                        return arm_sve2_gf8::mul_add_sve2(t, dst, p.table, src);
+                    }
+                    return arm_sve2_gf8::mul_into_sve2(t, dst, p.table, src);
+                }
+                ExtClass::Rijndael16 => {
+                    if let ExtPrepared::Gf16Tables(tables) = coeff {
+                        if ACC {
+                            return arm_sve2_bin::mul_add_gf16_sve2(t, dst, tables, src);
+                        }
+                        return arm_sve2_bin::mul_into_gf16_sve2(t, dst, tables, src);
+                    }
+                }
+                ExtClass::FanPaar16 => {
+                    if let ExtPrepared::Gf16Fp(tables) = coeff {
+                        if ACC {
+                            return arm_sve2_bin::mul_add_gf16_sve2(t, dst, tables, src);
+                        }
+                        return arm_sve2_bin::mul_into_gf16_sve2(t, dst, tables, src);
+                    }
+                }
+                ExtClass::Rijndael32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        let e = Elem::<Rijndael32>::from_internal(w);
+                        if ACC {
+                            return arm_sve2_bin::mul_add_rijndael32_sve2(t, dst, e, src);
+                        }
+                        return arm_sve2_bin::mul_into_rijndael32_sve2(t, dst, e, src);
+                    }
+                }
+                ExtClass::Rijndael64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        let e = Elem::<Rijndael64>::from_internal(w);
+                        if ACC {
+                            return arm_sve2_bin::mul_add_rijndael64_sve2(t, dst, e, src);
+                        }
+                        return arm_sve2_bin::mul_into_rijndael64_sve2(t, dst, e, src);
+                    }
+                }
+                ExtClass::FanPaar32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        let e = Elem::<FanPaar32>::from_internal(w);
+                        if ACC {
+                            return arm_sve2_bin::mul_add_fan_paar32_sve2(t, dst, e, src);
+                        }
+                        return arm_sve2_bin::mul_into_fan_paar32_sve2(t, dst, e, src);
+                    }
+                }
+                ExtClass::FanPaar64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        let e = Elem::<FanPaar64>::from_internal(w);
+                        if ACC {
+                            return arm_sve2_bin::mul_add_fan_paar64_sve2(t, dst, e, src);
+                        }
+                        return arm_sve2_bin::mul_into_fan_paar64_sve2(t, dst, e, src);
+                    }
+                }
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+            }
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    let ExtPrepared::QuadMersenne31(pair) = *coeff else {
+                        unreachable!();
+                    };
+                    if ACC {
+                        return arm_qm31::mul_add_neon(t, dst, pair, src);
+                    }
+                    return arm_qm31::mul_into_neon(t, dst, pair, src);
+                }
+                ExtClass::FanPaar8 => {
+                    let p = arm_prep_to_gf8(coeff);
+                    if ACC {
+                        return arm_gf8::mul_add_neon(t, dst, p.table, src);
+                    }
+                    return arm_gf8::mul_into_neon(t, dst, p.table, src);
+                }
+                ExtClass::Rijndael16 => {
+                    if let ExtPrepared::Gf16Tables(tables) = coeff {
+                        if ACC {
+                            return arm_bin::mul_add_gf16_neon(t, dst, tables, src);
+                        }
+                        return arm_bin::mul_into_gf16_neon(t, dst, tables, src);
+                    }
+                }
+                ExtClass::FanPaar16 => {
+                    if let ExtPrepared::Gf16Fp(tables) = coeff {
+                        if ACC {
+                            return arm_bin::mul_add_gf16_neon(t, dst, tables, src);
+                        }
+                        return arm_bin::mul_into_gf16_neon(t, dst, tables, src);
+                    }
+                }
+                ExtClass::Rijndael32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        let e = Elem::<Rijndael32>::from_internal(w);
+                        if ACC {
+                            return arm_bin::mul_add_rijndael32_neon(t, dst, e, src);
+                        }
+                        return arm_bin::mul_into_rijndael32_neon(t, dst, e, src);
+                    }
+                }
+                ExtClass::Rijndael64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        let e = Elem::<Rijndael64>::from_internal(w);
+                        if ACC {
+                            return arm_bin::mul_add_rijndael64_neon(t, dst, e, src);
+                        }
+                        return arm_bin::mul_into_rijndael64_neon(t, dst, e, src);
+                    }
+                }
+                ExtClass::FanPaar32 => {
+                    if let ExtPrepared::Word32(w) = *coeff {
+                        let e = Elem::<FanPaar32>::from_internal(w);
+                        if ACC {
+                            return arm_bin::mul_add_fan_paar32_neon(t, dst, e, src);
+                        }
+                        return arm_bin::mul_into_fan_paar32_neon(t, dst, e, src);
+                    }
+                }
+                ExtClass::FanPaar64 => {
+                    if let ExtPrepared::Word64(w) = *coeff {
+                        let e = Elem::<FanPaar64>::from_internal(w);
+                        if ACC {
+                            return arm_bin::mul_add_fan_paar64_neon(t, dst, e, src);
+                        }
+                        return arm_bin::mul_into_fan_paar64_neon(t, dst, e, src);
+                    }
+                }
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+            }
+        }
+    }
+    fallback::mul_row::<Extension<S, D>, ACC>(dst, raw_coeff, src);
+}
+
+#[inline]
+pub(crate) fn scatter<S: ExtensionSpec<D>, const D: usize, const ACC: bool, C>(
+    rows: &mut [u8],
+    row_len: usize,
+    coeffs: &C,
+    src: &[u8],
+) where
+    Extension<S, D>: KernelDispatch<Prepared = ExtPrepared<Extension<S, D>>>,
+    C: Coeffs<Extension<S, D>>,
+{
+    if coeffs.len() == 0 || row_len == 0 {
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    match ExtClassOf::<S, D>::KIND {
+        ExtClass::FanPaar8 => {
+            let proof = crate::kernel::proof();
+            if ACC {
+                let adapter = Fp8Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        return x86_gf8::mul_add_scatter_avx2(t.v3(), rows, row_len, &adapter, src);
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf8::mul_add_scatter_avx2(t.v3(), rows, row_len, &adapter, src);
+                    }
+                    Proof::V3(t) => {
+                        return x86_gf8::mul_add_scatter_avx2(t, rows, row_len, &adapter, src);
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf8::mul_add_scatter_ssse3(t, rows, row_len, &adapter, src);
+                    }
+                    Proof::Scalar => {}
+                }
+            } else {
+                let terms = Fp8ScatterMatrix {
+                    coeffs,
+                    src,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        return x86_gf8::mul_into_matrix_avx2_with(
+                            t.v3(),
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf8::mul_into_matrix_avx2_with(
+                            t.v3(),
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V3(t) => {
+                        return x86_gf8::mul_into_matrix_avx2_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf8::mul_into_matrix_ssse3_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::Scalar => {}
+                }
+            }
+        }
+        ExtClass::Rijndael16 => {
+            let proof = crate::kernel::proof();
+            if ACC {
+                let adapter = Rij16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        let terms = Rij16ScatterMatrix {
+                            coeffs,
+                            src,
+                            _marker: core::marker::PhantomData,
+                        };
+                        return x86_gf16::mul_add_matrix_avx512_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf16::mul_add_scatter_gfni(t, rows, row_len, &adapter, src);
+                    }
+                    Proof::V3(t) => {
+                        return x86_gf16::mul_add_scatter_avx2(t, rows, row_len, &adapter, src);
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf16::mul_add_scatter_ssse3(t, rows, row_len, &adapter, src);
+                    }
+                    Proof::Scalar => {}
+                }
+            } else {
+                let terms = Rij16ScatterMatrix {
+                    coeffs,
+                    src,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        return x86_gf16::mul_into_matrix_avx512_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf16::mul_into_matrix_gfni_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V3(t) => {
+                        return x86_gf16::mul_into_matrix_avx2_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf16::mul_into_matrix_ssse3_with(
+                            t,
+                            rows,
+                            row_len,
+                            coeffs.len(),
+                            &terms,
+                        );
+                    }
+                    Proof::Scalar => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if let Some(t) = crate::kernel::proof().sve2() {
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let adapter = ArmQm31Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                return arm_sve2_qm31::mul_scatter_sve2::<ACC>(t, rows, row_len, &adapter, src);
+            }
+            ExtClass::FanPaar8 => {
+                let adapter = ArmFp8Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_sve2_gf8::mul_add_scatter_sve2(t, rows, row_len, &adapter, src);
+                }
+                return arm_sve2_gf8::mul_into_scatter_sve2(t, rows, row_len, &adapter, src);
+            }
+            _ => {}
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if let Some(t) = crate::kernel::proof().neon() {
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let adapter = ArmQm31Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                return arm_qm31::mul_scatter_neon::<ACC>(t, rows, row_len, &adapter, src);
+            }
+            ExtClass::FanPaar8 => {
+                let adapter = ArmFp8Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_gf8::mul_add_scatter_neon(t, rows, row_len, &adapter, src);
+                }
+                return arm_gf8::mul_into_scatter_neon(t, rows, row_len, &adapter, src);
+            }
+            _ => {}
+        }
+    }
+    fallback::scatter::<Extension<S, D>, ACC, C>(rows, row_len, coeffs, src);
+}
+
+#[inline]
+pub(crate) fn gather<S: ExtensionSpec<D>, const D: usize, const ACC: bool, C>(
+    dst: &mut [u8],
+    coeffs: &C,
+    srcs: &[&[u8]],
+) where
+    Extension<S, D>: KernelDispatch<Prepared = ExtPrepared<Extension<S, D>>>,
+    C: Coeffs<Extension<S, D>>,
+{
+    if dst.is_empty() {
+        return;
+    }
+    if coeffs.len() == 0 {
+        if !ACC {
+            dst.fill(0);
+        }
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    match ExtClassOf::<S, D>::KIND {
+        ExtClass::FanPaar8 => {
+            let proof = crate::kernel::proof();
+            if ACC {
+                let adapter = Fp8Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        return x86_gf8::mul_add_gather_avx2(t.v3(), dst, &adapter, srcs);
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf8::mul_add_gather_avx2(t.v3(), dst, &adapter, srcs);
+                    }
+                    Proof::V3(t) => return x86_gf8::mul_add_gather_avx2(t, dst, &adapter, srcs),
+                    Proof::V2(t) => return x86_gf8::mul_add_gather_ssse3(t, dst, &adapter, srcs),
+                    Proof::Scalar => {}
+                }
+            } else {
+                let row_len = dst.len();
+                let terms = Fp8GatherMatrix {
+                    coeffs,
+                    srcs,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        return x86_gf8::mul_into_matrix_avx2_with(t.v3(), dst, row_len, 1, &terms);
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf8::mul_into_matrix_avx2_with(t.v3(), dst, row_len, 1, &terms);
+                    }
+                    Proof::V3(t) => {
+                        return x86_gf8::mul_into_matrix_avx2_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf8::mul_into_matrix_ssse3_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::Scalar => {}
+                }
+            }
+        }
+        ExtClass::Rijndael16 => {
+            let proof = crate::kernel::proof();
+            if ACC {
+                let adapter = Rij16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        let row_len = dst.len();
+                        let terms = Rij16GatherMatrix {
+                            coeffs,
+                            srcs,
+                            _marker: core::marker::PhantomData,
+                        };
+                        return x86_gf16::mul_add_matrix_avx512_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf16::mul_add_gather_gfni(t, dst, &adapter, srcs);
+                    }
+                    Proof::V3(t) => {
+                        let row_len = dst.len();
+                        let terms = Rij16GatherMatrix {
+                            coeffs,
+                            srcs,
+                            _marker: core::marker::PhantomData,
+                        };
+                        return x86_gf16::mul_add_matrix_avx2_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf16::mul_add_gather_ssse3(t, dst, &adapter, srcs);
+                    }
+                    Proof::Scalar => {}
+                }
+            } else {
+                let row_len = dst.len();
+                let terms = Rij16GatherMatrix {
+                    coeffs,
+                    srcs,
+                    _marker: core::marker::PhantomData,
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) => {
+                        return x86_gf16::mul_into_matrix_avx512_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::V3GfniCrypto(t) => {
+                        return x86_gf16::mul_into_matrix_gfni_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::V3(t) => {
+                        return x86_gf16::mul_into_matrix_avx2_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::V2(t) => {
+                        return x86_gf16::mul_into_matrix_ssse3_with(t, dst, row_len, 1, &terms);
+                    }
+                    Proof::Scalar => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if let Some(t) = crate::kernel::proof().sve2() {
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let adapter = ArmQm31Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_sve2_qm31::mul_add_gather_sve2(t, dst, &adapter, srcs);
+                }
+                return arm_sve2_qm31::mul_into_gather_sve2(t, dst, &adapter, srcs);
+            }
+            ExtClass::FanPaar8 => {
+                let adapter = ArmFp8Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_sve2_gf8::mul_add_gather_sve2(t, dst, &adapter, srcs);
+                }
+                return arm_sve2_gf8::mul_into_gather_sve2(t, dst, &adapter, srcs);
+            }
+            _ => {}
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if let Some(t) = crate::kernel::proof().neon() {
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let adapter = ArmQm31Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_qm31::mul_add_gather_neon(t, dst, &adapter, srcs);
+                }
+                return arm_qm31::mul_into_gather_neon(t, dst, &adapter, srcs);
+            }
+            ExtClass::FanPaar8 => {
+                let adapter = ArmFp8Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_gf8::mul_add_gather_neon(t, dst, &adapter, srcs);
+                }
+                return arm_gf8::mul_into_gather_neon(t, dst, &adapter, srcs);
+            }
+            _ => {}
+        }
+    }
+    fallback::gather::<Extension<S, D>, ACC, C>(dst, coeffs, srcs);
+}
+
+#[inline]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn matrix<S: ExtensionSpec<D>, const D: usize, const ACC: bool, M, R>(
+    dst: &mut [u8],
+    row_len: usize,
+    addr: &R,
+    matrix: &M,
+) where
+    Extension<S, D>: KernelDispatch<Prepared = ExtPrepared<Extension<S, D>>>,
+    M: Matrix<Extension<S, D>>,
+    R: RowAddr,
+{
+    let nrows = addr.len();
+    if nrows == 0 || row_len == 0 {
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    match ExtClassOf::<S, D>::KIND {
+        ExtClass::FanPaar8 => {
+            let terms = Fp8Matrix {
+                matrix,
+                _marker: core::marker::PhantomData,
+            };
+            let proof = crate::kernel::proof();
+            match proof {
+                #[cfg(feature = "simd512")]
+                Proof::V4x(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf8::mul_add_matrix_avx2_with(t.v3(), dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf8::mul_into_matrix_avx2_with(t.v3(), dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf8::mul_add_matrix_at_avx2_with(
+                                t.v3(),
+                                dst,
+                                row_len,
+                                &offsets,
+                                &terms,
+                            );
+                        } else {
+                            x86_gf8::mul_into_matrix_at_avx2_with(
+                                t.v3(),
+                                dst,
+                                row_len,
+                                &offsets,
+                                &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::V3GfniCrypto(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf8::mul_add_matrix_avx2_with(t.v3(), dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf8::mul_into_matrix_avx2_with(t.v3(), dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf8::mul_add_matrix_at_avx2_with(
+                                t.v3(),
+                                dst,
+                                row_len,
+                                &offsets,
+                                &terms,
+                            );
+                        } else {
+                            x86_gf8::mul_into_matrix_at_avx2_with(
+                                t.v3(),
+                                dst,
+                                row_len,
+                                &offsets,
+                                &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::V3(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf8::mul_add_matrix_avx2_with(t, dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf8::mul_into_matrix_avx2_with(t, dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf8::mul_add_matrix_at_avx2_with(t, dst, row_len, &offsets, &terms);
+                        } else {
+                            x86_gf8::mul_into_matrix_at_avx2_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::V2(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf8::mul_add_matrix_ssse3_with(t, dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf8::mul_into_matrix_ssse3_with(t, dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf8::mul_add_matrix_at_ssse3_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        } else {
+                            x86_gf8::mul_into_matrix_at_ssse3_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::Scalar => {}
+            }
+        }
+        ExtClass::Rijndael16 => {
+            let terms = Rij16Matrix {
+                matrix,
+                _marker: core::marker::PhantomData,
+            };
+            let proof = crate::kernel::proof();
+            match proof {
+                #[cfg(feature = "simd512")]
+                Proof::V4x(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf16::mul_add_matrix_avx512_with(t, dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf16::mul_into_matrix_avx512_with(t, dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf16::mul_add_matrix_at_avx512_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        } else {
+                            x86_gf16::mul_into_matrix_at_avx512_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::V3GfniCrypto(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf16::mul_add_matrix_gfni_with(t, dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf16::mul_into_matrix_gfni_with(t, dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf16::mul_add_matrix_at_gfni_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        } else {
+                            x86_gf16::mul_into_matrix_at_gfni_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::V3(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf16::mul_add_matrix_avx2_with(t, dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf16::mul_into_matrix_avx2_with(t, dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf16::mul_add_matrix_at_avx2_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        } else {
+                            x86_gf16::mul_into_matrix_at_avx2_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::V2(t) => {
+                    if let Some(c_len) = addr.contiguous_row_len() {
+                        if ACC {
+                            x86_gf16::mul_add_matrix_ssse3_with(t, dst, c_len, nrows, &terms);
+                        } else {
+                            x86_gf16::mul_into_matrix_ssse3_with(t, dst, c_len, nrows, &terms);
+                        }
+                    } else {
+                        let offsets = AddrOffsets(addr);
+                        if ACC {
+                            x86_gf16::mul_add_matrix_at_ssse3_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        } else {
+                            x86_gf16::mul_into_matrix_at_ssse3_with(
+                                t, dst, row_len, &offsets, &terms,
+                            );
+                        }
+                    }
+                    return;
+                }
+                Proof::Scalar => {}
+            }
+        }
+        _ => {}
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if let Some(t) = crate::kernel::proof().sve2() {
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let terms = ArmQm31Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    arm_sve2_qm31::mul_matrix_sve2_with::<_, ACC>(t, dst, c_len, &terms);
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    arm_sve2_qm31::mul_matrix_at_sve2_with::<_, _, ACC>(
+                        t, dst, &offsets, row_len, &terms,
+                    );
+                }
+                return;
+            }
+            ExtClass::FanPaar8 => {
+                let terms = ArmFp8Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    if ACC {
+                        arm_sve2_gf8::mul_add_matrix_sve2_with(t, dst, c_len, &terms);
+                    } else {
+                        arm_sve2_gf8::mul_into_matrix_sve2_with(t, dst, c_len, &terms);
+                    }
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    if ACC {
+                        arm_sve2_gf8::mul_add_matrix_at_sve2_with(
+                            t, dst, &offsets, row_len, &terms,
+                        );
+                    } else {
+                        arm_sve2_gf8::mul_into_matrix_at_sve2_with(
+                            t, dst, &offsets, row_len, &terms,
+                        );
+                    }
+                }
+                return;
+            }
+            ExtClass::Rijndael16 => {
+                let terms = ArmRij16Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    arm_sve2_bin::mul_matrix_gf16_sve2_with::<TowerTables, _, ACC>(
+                        t, dst, c_len, &terms,
+                    );
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    arm_sve2_bin::mul_matrix_at_gf16_sve2_with::<TowerTables, _, _, ACC>(
+                        t, dst, &offsets, row_len, &terms,
+                    );
+                }
+                return;
+            }
+            ExtClass::FanPaar16 => {
+                let terms = ArmFp16Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    arm_sve2_bin::mul_matrix_gf16_sve2_with::<FpTowerTables, _, ACC>(
+                        t, dst, c_len, &terms,
+                    );
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    arm_sve2_bin::mul_matrix_at_gf16_sve2_with::<FpTowerTables, _, _, ACC>(
+                        t, dst, &offsets, row_len, &terms,
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if let Some(t) = crate::kernel::proof().neon() {
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let terms = ArmQm31Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    arm_qm31::mul_matrix_neon_with::<_, ACC>(t, dst, c_len, &terms);
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    arm_qm31::mul_matrix_at_neon_with::<_, _, ACC>(
+                        t, dst, &offsets, row_len, &terms,
+                    );
+                }
+                return;
+            }
+            ExtClass::FanPaar8 => {
+                let terms = ArmFp8Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    if ACC {
+                        arm_gf8::mul_add_matrix_neon_with(t, dst, c_len, &terms);
+                    } else {
+                        arm_gf8::mul_into_matrix_neon_with(t, dst, c_len, &terms);
+                    }
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    if ACC {
+                        arm_gf8::mul_add_matrix_at_neon_with(t, dst, &offsets, row_len, &terms);
+                    } else {
+                        arm_gf8::mul_into_matrix_at_neon_with(t, dst, &offsets, row_len, &terms);
+                    }
+                }
+                return;
+            }
+            ExtClass::Rijndael16 => {
+                let terms = ArmRij16Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    arm_bin::mul_matrix_gf16_neon_with::<TowerTables, _, ACC>(
+                        t, dst, c_len, &terms,
+                    );
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    arm_bin::mul_matrix_at_gf16_neon_with::<TowerTables, _, _, ACC>(
+                        t, dst, &offsets, row_len, &terms,
+                    );
+                }
+                return;
+            }
+            ExtClass::FanPaar16 => {
+                let terms = ArmFp16Matrix {
+                    matrix,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if let Some(c_len) = addr.contiguous_row_len() {
+                    arm_bin::mul_matrix_gf16_neon_with::<FpTowerTables, _, ACC>(
+                        t, dst, c_len, &terms,
+                    );
+                } else {
+                    let offsets = AddrOffsets(addr);
+                    arm_bin::mul_matrix_at_gf16_neon_with::<FpTowerTables, _, _, ACC>(
+                        t, dst, &offsets, row_len, &terms,
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    fallback::matrix::<Extension<S, D>, ACC, M, R>(dst, row_len, addr, matrix);
+}
+
+#[cfg_attr(not(feature = "alloc"), allow(dead_code))]
+#[inline]
+pub(crate) fn matrix_rows_plan<S: ExtensionSpec<D>, const D: usize, const ACC: bool>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &[ExtPrepared<Extension<S, D>>],
+    srcs: &[&[u8]],
+) where
+    Extension<S, D>: KernelDispatch<Prepared = ExtPrepared<Extension<S, D>>>,
+{
+    if dsts.is_empty() || dsts[0].is_empty() {
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if ExtClassOf::<S, D>::KIND == ExtClass::Rijndael16 {
+        let terms = Rij16PreparedRowsMatrix {
+            coeffs,
+            nrows: dsts.len(),
+            srcs,
+        };
+        let proof = crate::kernel::proof();
+        match proof {
+            #[cfg(feature = "simd512")]
+            Proof::V4x(t) => {
+                if ACC {
+                    x86_gf16::mul_add_matrix_rows_avx512_with(t, dsts, &terms);
+                } else {
+                    x86_gf16::mul_into_matrix_rows_avx512_with(t, dsts, &terms);
+                }
+                return;
+            }
+            Proof::V3GfniCrypto(t) => {
+                if ACC {
+                    x86_gf16::mul_add_matrix_rows_gfni_with(t, dsts, &terms);
+                } else {
+                    x86_gf16::mul_into_matrix_rows_gfni_with(t, dsts, &terms);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    fallback::matrix_rows_plan::<Extension<S, D>, ACC>(dsts, coeffs, srcs);
+}
+
+#[inline]
+pub(crate) fn horner_lanes_into<S: ExtensionSpec<D>, const D: usize>(
+    dst: &mut [u8],
+    points: &[u8],
+    coeffs: &[u8],
+) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if ExtClassOf::<S, D>::KIND == ExtClass::Rijndael16 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().v3_gfni_crypto() {
+            return x86_gf16::horner_lanes_gfni(t, dst, points, coeffs, RIJNDAEL16_B);
+        }
+    }
+    fallback::horner_lanes_into::<Extension<S, D>>(dst, points, coeffs);
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn mul_elementwise_into<S: ExtensionSpec<D>, const D: usize>(
+    dst: &mut [u8],
+    a: &[u8],
+    b: &[u8],
+) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if dst.len() >= 64 {
+                        return x86_qm31::mul_elementwise_avx512(t.v4(), dst, a, b);
+                    }
+                }
+                if dst.len() >= QUAD_VECTOR_MUL_MIN_BYTES {
+                    if let Some(t) = proof.v3() {
+                        return x86_qm31::mul_elementwise_avx2(t, dst, a, b);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_qm31::mul_elementwise_sse42(t, dst, a, b);
+                    }
+                }
+            }
+            ExtClass::Rijndael16 => {
+                let delta = &AES_BANK[RIJNDAEL16_B as usize];
+                let red = (AES_POLY & 0xFF) as u8;
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if dst.len() >= 64 {
+                        return x86_gf16::mul_elementwise_avx512(t, dst, a, b, RIJNDAEL16_B, red);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf16::mul_elementwise_gfni(t, dst, a, b, RIJNDAEL16_B, red);
+                    }
+                }
+                if dst.len() >= 32 {
+                    if let Some(t) = proof.v3() {
+                        return x86_gf16::mul_elementwise_avx2(t, dst, a, b, delta, red);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_gf16::mul_elementwise_ssse3(t, dst, a, b, delta, red);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    return arm_sve2_qm31::mul_elementwise_sve2(t, dst, a, b);
+                }
+                ExtClass::Rijndael16 => {
+                    let delta = &AES_BANK[RIJNDAEL16_B as usize];
+                    let red = (AES_POLY & 0xFF) as u8;
+                    return arm_sve2_bin::mul_elementwise_gf16_sve2(t, dst, a, b, delta, red);
+                }
                 _ => {}
             }
-            let table = fp_scale_table(Elem::<FanPaar8Field> { raw: *coeff });
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            if dst.len() < crate::kernel::routing::FAN_PAAR_BYTE_SIMD_MIN {
-                // A partial SSSE3 lane uses the scalar nibble loop directly.
-                return gf8::mul_add_nibble(dst, table, src);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    return arm_qm31::mul_elementwise_neon(t, dst, a, b);
+                }
+                ExtClass::Rijndael16 => {
+                    let delta = &AES_BANK[RIJNDAEL16_B as usize];
+                    let red = (AES_POLY & 0xFF) as u8;
+                    return arm_bin::mul_elementwise_gf16_neon(t, dst, a, b, delta, red);
+                }
+                _ => {}
             }
-            return match fan_paar_byte_backend() {
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                Backend::V3 => x86::gf8::mul_add_avx2(x86_v3_token(), dst, table, src),
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                Backend::V2 => x86::gf8::mul_add_ssse3(x86_v2_token(), dst, table, src),
-                _ => gf8::mul_add_nibble(dst, table, src),
-            };
         }
-        scalar::mul_add::<F>(dst, Elem { raw: *coeff }, src);
     }
+    fallback::mul_elementwise_into::<Extension<S, D>>(dst, a, b);
+}
 
-    fn mul_into<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeff: &u8,
-        src: &[u8],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            let table = fp_scale_table(Elem::<FanPaar8Field> { raw: *coeff });
-            return match fan_paar_byte_backend() {
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                Backend::V3 => x86::gf8::mul_into_avx2(x86_v3_token(), dst, table, src),
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                Backend::V2 => x86::gf8::mul_into_ssse3(x86_v2_token(), dst, table, src),
-                _ => gf8::mul_into_nibble(dst, table, src),
-            };
-        }
-        dst.copy_from_slice(src);
-        scalar::mul_assign::<F>(dst, Elem { raw: *coeff });
-    }
-
-    fn mul_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], coeff: &u8) {
-        if is_fan_paar_byte::<F>() {
-            let table = fp_scale_table(Elem::<FanPaar8Field> { raw: *coeff });
-            return match fan_paar_byte_backend() {
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                Backend::V3 => x86::gf8::mul_assign_avx2(x86_v3_token(), dst, table),
-                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                Backend::V2 => x86::gf8::mul_assign_ssse3(x86_v2_token(), dst, table),
-                _ => gf8::mul_assign_nibble(dst, table),
-            };
-        }
-        scalar::mul_assign::<F>(dst, Elem { raw: *coeff });
-    }
-
-    fn mul_add_scatter<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        coeffs: &[Elem<F>],
-        src: &[u8],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            // An all-zero coefficient set contributes nothing, and the fused
-            // multi-row kernels would otherwise still read the source and
-            // rewrite every destination row.
-            if coeffs.iter().all(|c| c.raw == 0) {
-                return;
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn mul_elementwise_assign<S: ExtensionSpec<D>, const D: usize>(
+    dst: &mut [u8],
+    src: &[u8],
+) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if dst.len() >= 64 {
+                        return x86_qm31::mul_elementwise_assign_avx512(t.v4(), dst, src);
+                    }
+                }
+                if dst.len() >= QUAD_VECTOR_MUL_MIN_BYTES {
+                    if let Some(t) = proof.v3() {
+                        return x86_qm31::mul_elementwise_assign_avx2(t, dst, src);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_qm31::mul_elementwise_assign_sse42(t, dst, src);
+                    }
+                }
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            {
-                return match fan_paar_byte_backend() {
-                    Backend::V3 => x86::gf8::mul_add_scatter_avx2(
-                        x86_v3_token(),
-                        rows,
-                        row_len,
-                        &FanPaarResolved(coeffs),
-                        src,
-                    ),
-                    Backend::V2 => x86::gf8::mul_add_scatter_ssse3(
-                        x86_v2_token(),
-                        rows,
-                        row_len,
-                        &FanPaarResolved(coeffs),
-                        src,
-                    ),
-                    _ => {
-                        for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
-                            F::mul_add(RawDispatch, row, &coeff.raw, src);
+            ExtClass::Rijndael16 => {
+                let delta = &AES_BANK[RIJNDAEL16_B as usize];
+                let red = (AES_POLY & 0xFF) as u8;
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if dst.len() >= 64 {
+                        return x86_gf16::mul_elementwise_assign_avx512(
+                            t,
+                            dst,
+                            src,
+                            RIJNDAEL16_B,
+                            red,
+                        );
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf16::mul_elementwise_assign_gfni(
+                            t,
+                            dst,
+                            src,
+                            RIJNDAEL16_B,
+                            red,
+                        );
+                    }
+                }
+                if dst.len() >= 32 {
+                    if let Some(t) = proof.v3() {
+                        return x86_gf16::mul_elementwise_assign_avx2(t, dst, src, delta, red);
+                    }
+                }
+                if dst.len() >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_gf16::mul_elementwise_assign_ssse3(t, dst, src, delta, red);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    return arm_sve2_qm31::mul_elementwise_assign_sve2(t, dst, src);
+                }
+                ExtClass::Rijndael16 => {
+                    let delta = &AES_BANK[RIJNDAEL16_B as usize];
+                    let red = (AES_POLY & 0xFF) as u8;
+                    return arm_sve2_bin::mul_elementwise_assign_gf16_sve2(t, dst, src, delta, red);
+                }
+                _ => {}
+            }
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    return arm_qm31::mul_elementwise_assign_neon(t, dst, src);
+                }
+                ExtClass::Rijndael16 => {
+                    let delta = &AES_BANK[RIJNDAEL16_B as usize];
+                    let red = (AES_POLY & 0xFF) as u8;
+                    return arm_bin::mul_elementwise_assign_gf16_neon(t, dst, src, delta, red);
+                }
+                _ => {}
+            }
+        }
+    }
+    fallback::mul_elementwise_assign::<Extension<S, D>>(dst, src);
+}
+
+#[inline]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn butterfly_assign<S: ExtensionSpec<D>, const D: usize>(
+    low: &mut [u8],
+    high: &mut [u8],
+    dir: ButterflyDir,
+    twiddle: &ExtPrepared<Extension<S, D>>,
+) {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if !low.is_empty() {
+        let len = low.len();
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let ExtPrepared::QuadMersenne31(pair) = *twiddle else {
+                    unreachable!();
+                };
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if len >= 64 {
+                        return x86_qm31::butterfly_assign_avx512(t.v4(), low, high, dir, pair);
+                    }
+                }
+                if len >= 32 {
+                    if let Some(t) = proof.v3() {
+                        return x86_qm31::butterfly_assign_avx2(t, low, high, dir, pair);
+                    }
+                }
+                if len >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_qm31::butterfly_assign_sse42(t, low, high, dir, pair);
+                    }
+                }
+            }
+            ExtClass::FanPaar8 => {
+                let p = prep_to_gf8(twiddle);
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) if len >= 32 => {
+                        return x86_gf8::butterfly_assign_avx2(t.v3(), low, high, dir, p.table);
+                    }
+                    Proof::V3GfniCrypto(t) if len >= 32 => {
+                        return x86_gf8::butterfly_assign_avx2(t.v3(), low, high, dir, p.table);
+                    }
+                    Proof::V3(t) if len >= 32 => {
+                        return x86_gf8::butterfly_assign_avx2(t, low, high, dir, p.table);
+                    }
+                    _ if len >= 16 => {
+                        if let Some(t) = proof.v2() {
+                            return x86_gf8::butterfly_assign_ssse3(t, low, high, dir, p.table);
                         }
                     }
-                };
-            }
-            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-            {
-                for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
-                    F::mul_add(RawDispatch, row, &coeff.raw, src);
+                    _ => {}
                 }
-                return;
             }
-        }
-        scalar::mul_add_scatter::<F>(rows, row_len, coeffs, src);
-    }
-
-    fn mul_add_gather<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeffs: &[Elem<F>],
-        srcs: &[&[u8]],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            // As in the scatter arm: an all-zero coefficient set must leave
-            // the destination untouched instead of running the fused kernel.
-            if coeffs.iter().all(|c| c.raw == 0) {
-                return;
-            }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            {
-                return match fan_paar_byte_backend() {
-                    Backend::V3 => x86::gf8::mul_add_gather_avx2(
-                        x86_v3_token(),
-                        dst,
-                        &FanPaarResolved(coeffs),
-                        srcs,
-                    ),
-                    Backend::V2 => x86::gf8::mul_add_gather_ssse3(
-                        x86_v2_token(),
-                        dst,
-                        &FanPaarResolved(coeffs),
-                        srcs,
-                    ),
-                    _ => {
-                        for (coeff, &src) in coeffs.iter().zip(srcs) {
-                            F::mul_add(RawDispatch, dst, &coeff.raw, src);
+            ExtClass::Rijndael16 => match twiddle {
+                ExtPrepared::Gf16Compact(compact) => {
+                    #[cfg(feature = "simd512")]
+                    if let Some(t) = proof.v4x() {
+                        if len >= 64 {
+                            return x86_gf16::butterfly_assign_avx512(t, low, high, dir, *compact);
                         }
                     }
-                };
-            }
-            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-            {
-                for (coeff, &src) in coeffs.iter().zip(srcs) {
-                    F::mul_add(RawDispatch, dst, &coeff.raw, src);
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        if len >= 16 {
+                            return x86_gf16::butterfly_assign_gfni(t, low, high, dir, *compact);
+                        }
+                    }
                 }
-                return;
+                ExtPrepared::Gf16Tables(tables) => match proof {
+                    Proof::V3(t) if len >= 32 => {
+                        return x86_gf16::butterfly_assign_avx2(t, low, high, dir, tables);
+                    }
+                    _ if len >= 16 => {
+                        if let Some(t) = proof.v2() {
+                            return x86_gf16::butterfly_assign_ssse3(t, low, high, dir, tables);
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
+            ExtClass::FanPaar16 => {
+                if let ExtPrepared::Gf16Fp(tables) = twiddle {
+                    match proof {
+                        #[cfg(feature = "simd512")]
+                        Proof::V4x(t) if len >= 32 => {
+                            return x86_fp::gf16::butterfly_assign_avx2(
+                                t.v3(),
+                                low,
+                                high,
+                                dir,
+                                tables,
+                            );
+                        }
+                        Proof::V3GfniCrypto(t) if len >= 32 => {
+                            return x86_fp::gf16::butterfly_assign_avx2(
+                                t.v3(),
+                                low,
+                                high,
+                                dir,
+                                tables,
+                            );
+                        }
+                        Proof::V3(t) if len >= 32 => {
+                            return x86_fp::gf16::butterfly_assign_avx2(t, low, high, dir, tables);
+                        }
+                        _ if len >= 16 => {
+                            if let Some(t) = proof.v2() {
+                                return x86_fp::gf16::butterfly_assign_ssse3(
+                                    t, low, high, dir, tables,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ExtClass::Rijndael32 => {
+                if let ExtPrepared::Gf32Compact { coeff, tiles } = *twiddle {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        if len >= 32 {
+                            return x86_gf32::butterfly_assign_gfni(
+                                t,
+                                low,
+                                high,
+                                dir,
+                                Elem::<Rijndael32>::from_internal(coeff),
+                                tiles,
+                            );
+                        }
+                    }
+                }
+            }
+            ExtClass::Rijndael64 => {
+                if let ExtPrepared::Gf64Compact { coeff, tiles } = *twiddle {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        if len >= 32 {
+                            return x86_gf64::butterfly_assign_gfni(
+                                t,
+                                low,
+                                high,
+                                dir,
+                                Elem::<Rijndael64>::from_internal(coeff),
+                                tiles,
+                            );
+                        }
+                    }
+                }
+            }
+            ExtClass::FanPaar32 => {
+                if let ExtPrepared::Word32(word) = *twiddle {
+                    if let Some(t) = proof.v3() {
+                        if len >= 32 {
+                            return x86_fp::gf32::butterfly_assign_avx2(
+                                t,
+                                low,
+                                high,
+                                dir,
+                                Elem::<FanPaar32>::from_internal(word),
+                            );
+                        }
+                    }
+                }
+            }
+            ExtClass::FanPaar64 => {
+                if let ExtPrepared::Word64(word) = *twiddle {
+                    if let Some(t) = proof.v3() {
+                        if len >= 32 {
+                            return x86_fp::gf64::butterfly_assign_avx2(
+                                t,
+                                low,
+                                high,
+                                dir,
+                                Elem::<FanPaar64>::from_internal(word),
+                            );
+                        }
+                    }
+                }
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if !low.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    let ExtPrepared::QuadMersenne31(pair) = *twiddle else {
+                        unreachable!();
+                    };
+                    return arm_sve2_qm31::butterfly_assign_sve2(t, low, high, dir, pair);
+                }
+                ExtClass::FanPaar8 => {
+                    let p = arm_prep_to_gf8(twiddle);
+                    return arm_sve2_gf8::butterfly_assign_sve2(t, low, high, dir, p.table);
+                }
+                ExtClass::Rijndael16 => {
+                    if let ExtPrepared::Gf16Tables(tables) = twiddle {
+                        return arm_sve2_bin::butterfly_assign_gf16_sve2(t, low, high, dir, tables);
+                    }
+                }
+                ExtClass::FanPaar16 => {
+                    if let ExtPrepared::Gf16Fp(tables) = twiddle {
+                        return arm_sve2_bin::butterfly_assign_gf16_sve2(t, low, high, dir, tables);
+                    }
+                }
+                ExtClass::Rijndael32 => {
+                    if let ExtPrepared::Word32(w) = *twiddle {
+                        return arm_sve2_bin::butterfly_assign_rijndael32_sve2(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<Rijndael32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::Rijndael64 => {
+                    if let ExtPrepared::Word64(w) = *twiddle {
+                        return arm_sve2_bin::butterfly_assign_rijndael64_sve2(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<Rijndael64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar32 => {
+                    if let ExtPrepared::Word32(w) = *twiddle {
+                        return arm_sve2_bin::butterfly_assign_fan_paar32_sve2(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<FanPaar32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar64 => {
+                    if let ExtPrepared::Word64(w) = *twiddle {
+                        return arm_sve2_bin::butterfly_assign_fan_paar64_sve2(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<FanPaar64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
             }
         }
-        scalar::mul_add_gather::<F>(dst, coeffs, srcs);
     }
-
-    fn mul_add_matrix<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        terms: &[(&[Elem<F>], &[u8])],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            // An all-zero matrix contributes nothing; the fused kernels would
-            // otherwise still read every source and rewrite every row.
-            if terms
-                .iter()
-                .all(|(coeffs, _)| coeffs.iter().all(|c| c.raw == 0))
-            {
-                return;
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if !low.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            match ExtClassOf::<S, D>::KIND {
+                ExtClass::QuadMersenne31 => {
+                    let ExtPrepared::QuadMersenne31(pair) = *twiddle else {
+                        unreachable!();
+                    };
+                    return arm_qm31::butterfly_assign_neon(t, low, high, dir, pair);
+                }
+                ExtClass::FanPaar8 => {
+                    let p = arm_prep_to_gf8(twiddle);
+                    return arm_gf8::butterfly_assign_neon(t, low, high, dir, p.table);
+                }
+                ExtClass::Rijndael16 => {
+                    if let ExtPrepared::Gf16Tables(tables) = twiddle {
+                        return arm_bin::butterfly_assign_gf16_neon(t, low, high, dir, tables);
+                    }
+                }
+                ExtClass::FanPaar16 => {
+                    if let ExtPrepared::Gf16Fp(tables) = twiddle {
+                        return arm_bin::butterfly_assign_gf16_neon(t, low, high, dir, tables);
+                    }
+                }
+                ExtClass::Rijndael32 => {
+                    if let ExtPrepared::Word32(w) = *twiddle {
+                        return arm_bin::butterfly_assign_rijndael32_neon(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<Rijndael32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::Rijndael64 => {
+                    if let ExtPrepared::Word64(w) = *twiddle {
+                        return arm_bin::butterfly_assign_rijndael64_neon(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<Rijndael64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar32 => {
+                    if let ExtPrepared::Word32(w) = *twiddle {
+                        return arm_bin::butterfly_assign_fan_paar32_neon(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<FanPaar32>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::FanPaar64 => {
+                    if let ExtPrepared::Word64(w) = *twiddle {
+                        return arm_bin::butterfly_assign_fan_paar64_neon(
+                            t,
+                            low,
+                            high,
+                            dir,
+                            Elem::<FanPaar64>::from_internal(w),
+                        );
+                    }
+                }
+                ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            {
-                return match fan_paar_byte_backend() {
-                    Backend::V3 => x86::gf8::mul_add_matrix_avx2_with(
-                        x86_v3_token(),
-                        rows,
-                        row_len,
-                        nrows,
-                        &FanPaarTerms(terms),
-                    ),
-                    Backend::V2 => x86::gf8::mul_add_matrix_ssse3_with(
-                        x86_v2_token(),
-                        rows,
-                        row_len,
-                        nrows,
-                        &FanPaarTerms(terms),
-                    ),
-                    _ => {
-                        for &(coeffs, src) in terms {
-                            for (row, coeff) in
-                                rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs)
-                            {
-                                F::mul_add(RawDispatch, row, &coeff.raw, src);
+        }
+    }
+    fallback::butterfly_assign::<Extension<S, D>>(low, high, dir, prepared_coeff::<S, D>(twiddle));
+}
+
+#[inline]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+pub(crate) fn butterfly_rows_assign<S: ExtensionSpec<D>, const D: usize, C>(
+    low: &mut [u8],
+    high: &mut [u8],
+    row_len: usize,
+    dir: Radix2Dir,
+    twiddles: &C,
+) where
+    Extension<S, D>: KernelDispatch<Prepared = ExtPrepared<Extension<S, D>>>,
+    C: Coeffs<Extension<S, D>>,
+{
+    if low.is_empty() || row_len == 0 {
+        return;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        let n_rows = low.len() / row_len;
+        let proof = crate::kernel::proof();
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let get_pair = |j: usize| -> [u32; 2] {
+                    if let Some(ExtPrepared::QuadMersenne31(pair)) = twiddles.prepared(j) {
+                        *pair
+                    } else {
+                        elem_to_qm31(twiddles.value(j))
+                    }
+                };
+                match butterfly_backend(row_len) {
+                    #[cfg(feature = "simd512")]
+                    ResidueStrategy::Avx512 => {
+                        if let Some(t) = proof.v4() {
+                            return x86_qm31::butterfly_rows_assign_avx512(
+                                t, low, high, row_len, n_rows, dir, get_pair,
+                            );
+                        }
+                    }
+                    ResidueStrategy::Avx2 => {
+                        if let Some(t) = proof.v3() {
+                            return x86_qm31::butterfly_rows_assign_avx2(
+                                t, low, high, row_len, n_rows, dir, get_pair,
+                            );
+                        }
+                    }
+                    ResidueStrategy::Scalar => {
+                        if row_len >= 16 {
+                            if let Some(t) = proof.v2() {
+                                return x86_qm31::butterfly_rows_assign_sse42(
+                                    t, low, high, row_len, n_rows, dir, get_pair,
+                                );
                             }
                         }
                     }
-                };
+                }
             }
-            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-            {
-                for &(coeffs, src) in terms {
-                    for (row, coeff) in rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs) {
-                        F::mul_add(RawDispatch, row, &coeff.raw, src);
+            ExtClass::FanPaar8 => {
+                let get_tbl = |j: usize| -> &'static crate::kernel::tables::ScaleTable {
+                    let b = if let Some(ExtPrepared::Gf8(b)) = twiddles.prepared(j) {
+                        *b
+                    } else {
+                        elem_to_le_word(twiddles.value(j)) as u8
+                    };
+                    fp_scale_table_entry(b)
+                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) if row_len >= 32 => {
+                        return x86_gf8::butterfly_rows_assign_avx2(
+                            t.v3(),
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            get_tbl,
+                        );
+                    }
+                    Proof::V3GfniCrypto(t) if row_len >= 32 => {
+                        return x86_gf8::butterfly_rows_assign_avx2(
+                            t.v3(),
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            get_tbl,
+                        );
+                    }
+                    Proof::V3(t) if row_len >= 32 => {
+                        return x86_gf8::butterfly_rows_assign_avx2(
+                            t, low, high, row_len, n_rows, dir, get_tbl,
+                        );
+                    }
+                    _ if row_len >= 16 => {
+                        if let Some(t) = proof.v2() {
+                            return x86_gf8::butterfly_rows_assign_ssse3(
+                                t, low, high, row_len, n_rows, dir, get_tbl,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ExtClass::Rijndael16 => {
+                let get_compact = |j: usize| -> TowerCoeff {
+                    match twiddles.prepared(j) {
+                        Some(ExtPrepared::Gf16Compact(c)) => *c,
+                        Some(ExtPrepared::Gf16Tables(t)) => t.compact(),
+                        _ => TowerCoeff::from_raw(elem_to_le_word(twiddles.value(j)) as u16),
+                    }
+                };
+                let get_tables = |j: usize| -> TowerTables {
+                    match twiddles.prepared(j) {
+                        Some(ExtPrepared::Gf16Tables(t)) => *t,
+                        Some(ExtPrepared::Gf16Compact(c)) => TowerTables::from_raw(c.coeff),
+                        _ => TowerTables::from_raw(elem_to_le_word(twiddles.value(j)) as u16),
+                    }
+                };
+                #[cfg(feature = "simd512")]
+                if let Proof::V4x(t) = proof {
+                    if row_len >= 64 {
+                        return x86_gf16::butterfly_rows_assign_avx512(
+                            t,
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            get_compact,
+                        );
                     }
                 }
-                return;
+                if row_len >= 16 {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf16::butterfly_rows_assign_gfni(
+                            t,
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            get_compact,
+                        );
+                    }
+                }
+                if row_len >= 32 {
+                    if let Some(t) = proof.v3() {
+                        return x86_gf16::butterfly_rows_assign_avx2(
+                            t, low, high, row_len, n_rows, dir, get_tables,
+                        );
+                    }
+                }
+                if row_len >= 16 {
+                    if let Some(t) = proof.v2() {
+                        return x86_gf16::butterfly_rows_assign_ssse3(
+                            t, low, high, row_len, n_rows, dir, get_tables,
+                        );
+                    }
+                }
             }
-        }
-        scalar::mul_add_matrix::<F>(rows, row_len, nrows, terms);
-    }
-
-    fn mul_elementwise<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        a: &[u8],
-        b: &[u8],
-    ) {
-        scalar::mul_elementwise::<F>(dst, a, b);
-    }
-
-    #[cfg(feature = "alloc")]
-    fn mul_add_scatter_plan<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        values: &[Elem<F>],
-        coeffs: &[u8],
-        src: &[u8],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            // The prepared byte is the raw coefficient, so the plan runs the
-            // same fused route as the raw form, whose all-zero guard applies.
-            return Self::mul_add_scatter(RawDispatch, rows, row_len, values, src);
-        }
-        crate::kernel::fallback::mul_add_scatter_plan::<F>(rows, row_len, values, coeffs, src);
-    }
-
-    #[cfg(feature = "alloc")]
-    fn mul_add_gather_plan<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        values: &[Elem<F>],
-        coeffs: &[u8],
-        srcs: &[&[u8]],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            // The prepared values are the raw coefficients, so the plan runs
-            // the same fused route as the raw form, whose all-zero guard applies.
-            return Self::mul_add_gather(RawDispatch, dst, values, srcs);
-        }
-        crate::kernel::fallback::mul_add_gather_plan::<F>(dst, values, coeffs, srcs);
-    }
-
-    #[cfg(feature = "alloc")]
-    fn mul_add_matrix_plan<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        values: &[Elem<F>],
-        coeffs: &[u8],
-        srcs: &[&[u8]],
-    ) {
-        if is_fan_paar_byte::<F>() {
-            // An all-zero flat matrix contributes nothing; the fused kernels
-            // would otherwise still read every source and rewrite every row.
-            if values.iter().all(|c| c.raw == 0) {
-                return;
-            }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            {
-                let terms = FanPaarFlat {
-                    values,
-                    nrows,
-                    sources: srcs,
+            ExtClass::FanPaar16 => {
+                let get_fp = |j: usize| -> FpTowerTables {
+                    if let Some(ExtPrepared::Gf16Fp(tbl)) = twiddles.prepared(j) {
+                        *tbl
+                    } else {
+                        FpTowerTables::from_raw(elem_to_le_word(twiddles.value(j)) as u16)
+                    }
                 };
-                return match fan_paar_byte_backend() {
-                    Backend::V3 => x86::gf8::mul_add_matrix_avx2_with(
-                        x86_v3_token(),
-                        rows,
-                        row_len,
-                        nrows,
-                        &terms,
-                    ),
-                    Backend::V2 => x86::gf8::mul_add_matrix_ssse3_with(
-                        x86_v2_token(),
-                        rows,
-                        row_len,
-                        nrows,
-                        &terms,
-                    ),
-                    _ => crate::kernel::fallback::mul_add_matrix_plan::<F>(
-                        rows, row_len, nrows, values, coeffs, srcs,
-                    ),
-                };
+                match proof {
+                    #[cfg(feature = "simd512")]
+                    Proof::V4x(t) if row_len >= 32 => {
+                        return x86_fp::gf16::butterfly_rows_assign_avx2(
+                            t.v3(),
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            get_fp,
+                        );
+                    }
+                    Proof::V3GfniCrypto(t) if row_len >= 32 => {
+                        return x86_fp::gf16::butterfly_rows_assign_avx2(
+                            t.v3(),
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            get_fp,
+                        );
+                    }
+                    Proof::V3(t) if row_len >= 32 => {
+                        return x86_fp::gf16::butterfly_rows_assign_avx2(
+                            t, low, high, row_len, n_rows, dir, get_fp,
+                        );
+                    }
+                    _ if row_len >= 16 => {
+                        if let Some(t) = proof.v2() {
+                            return x86_fp::gf16::butterfly_rows_assign_ssse3(
+                                t, low, high, row_len, n_rows, dir, get_fp,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
             }
-            #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
-            {
-                crate::kernel::fallback::mul_add_matrix_plan::<F>(
-                    rows, row_len, nrows, values, coeffs, srcs,
+            ExtClass::Rijndael32 => {
+                if row_len >= 32 {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf32::butterfly_rows_assign_gfni(
+                            t,
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            |j| {
+                                let w = if let Some(ExtPrepared::Gf32Compact { coeff, .. }) =
+                                    twiddles.prepared(j)
+                                {
+                                    *coeff
+                                } else {
+                                    elem_to_le_word(twiddles.value(j)) as u32
+                                };
+                                Elem::<Rijndael32>::from_internal(w)
+                            },
+                        );
+                    }
+                }
+            }
+            ExtClass::Rijndael64 => {
+                if row_len >= 32 {
+                    if let Some(t) = proof.v3_gfni_crypto() {
+                        return x86_gf64::butterfly_rows_assign_gfni(
+                            t,
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            |j| {
+                                let w = if let Some(ExtPrepared::Gf64Compact { coeff, .. }) =
+                                    twiddles.prepared(j)
+                                {
+                                    *coeff
+                                } else {
+                                    elem_to_le_word(twiddles.value(j))
+                                };
+                                Elem::<Rijndael64>::from_internal(w)
+                            },
+                        );
+                    }
+                }
+            }
+            ExtClass::FanPaar32 => {
+                if row_len >= 32 {
+                    if let Some(t) = proof.v3() {
+                        return x86_fp::gf32::butterfly_rows_assign_avx2(
+                            t,
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            |j| {
+                                let w =
+                                    if let Some(ExtPrepared::Word32(word)) = twiddles.prepared(j) {
+                                        *word
+                                    } else {
+                                        elem_to_le_word(twiddles.value(j)) as u32
+                                    };
+                                Elem::<FanPaar32>::from_internal(w)
+                            },
+                        );
+                    }
+                }
+            }
+            ExtClass::FanPaar64 => {
+                if row_len >= 32 {
+                    if let Some(t) = proof.v3() {
+                        return x86_fp::gf64::butterfly_rows_assign_avx2(
+                            t,
+                            low,
+                            high,
+                            row_len,
+                            n_rows,
+                            dir,
+                            |j| {
+                                let w =
+                                    if let Some(ExtPrepared::Word64(word)) = twiddles.prepared(j) {
+                                        *word
+                                    } else {
+                                        elem_to_le_word(twiddles.value(j))
+                                    };
+                                Elem::<FanPaar64>::from_internal(w)
+                            },
+                        );
+                    }
+                }
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if let Some(t) = crate::kernel::proof().sve2() {
+        let n_rows = low.len() / row_len;
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let get_pair = |j: usize| -> [u32; 2] {
+                    if let Some(ExtPrepared::QuadMersenne31(pair)) = twiddles.prepared(j) {
+                        *pair
+                    } else {
+                        elem_to_qm31(twiddles.value(j))
+                    }
+                };
+                return arm_sve2_qm31::butterfly_rows_assign_sve2(
+                    t, low, high, row_len, n_rows, dir, get_pair,
                 );
-                return;
             }
+            ExtClass::FanPaar8 => {
+                let get_tbl = |j: usize| -> &'static crate::kernel::tables::ScaleTable {
+                    let b = if let Some(ExtPrepared::Gf8(b)) = twiddles.prepared(j) {
+                        *b
+                    } else {
+                        elem_to_le_word(twiddles.value(j)) as u8
+                    };
+                    fp_scale_table_entry(b)
+                };
+                return arm_sve2_gf8::butterfly_rows_assign_sve2(
+                    t, low, high, row_len, n_rows, dir, get_tbl,
+                );
+            }
+            ExtClass::Rijndael16 => {
+                return arm_sve2_bin::butterfly_rows_assign_gf16_sve2(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| match twiddles.prepared(j) {
+                        Some(ExtPrepared::Gf16Tables(tbl)) => *tbl,
+                        _ => TowerTables::from_raw(elem_to_le_word(twiddles.value(j)) as u16),
+                    },
+                );
+            }
+            ExtClass::FanPaar16 => {
+                return arm_sve2_bin::butterfly_rows_assign_gf16_sve2(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| match twiddles.prepared(j) {
+                        Some(ExtPrepared::Gf16Fp(tbl)) => *tbl,
+                        _ => FpTowerTables::from_raw(elem_to_le_word(twiddles.value(j)) as u16),
+                    },
+                );
+            }
+            ExtClass::Rijndael32 => {
+                return arm_sve2_bin::butterfly_rows_assign_rijndael32_sve2(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word32(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j)) as u32
+                        };
+                        Elem::<Rijndael32>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::Rijndael64 => {
+                return arm_sve2_bin::butterfly_rows_assign_rijndael64_sve2(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word64(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j))
+                        };
+                        Elem::<Rijndael64>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::FanPaar32 => {
+                return arm_sve2_bin::butterfly_rows_assign_fan_paar32_sve2(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word32(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j)) as u32
+                        };
+                        Elem::<FanPaar32>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::FanPaar64 => {
+                return arm_sve2_bin::butterfly_rows_assign_fan_paar64_sve2(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word64(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j))
+                        };
+                        Elem::<FanPaar64>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
         }
-        crate::kernel::fallback::mul_add_matrix_plan::<F>(
-            rows, row_len, nrows, values, coeffs, srcs,
-        );
     }
-
-    fallback_defaults!(
-        storage: mul_elementwise_assign, add_assign_scalar, sub_assign_scalar,
-        is_zero, is_equal, canonicalize_assign,
-        butterfly_dit_stage, butterfly_dit_stage_with,
-    );
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if let Some(t) = crate::kernel::proof().neon() {
+        let n_rows = low.len() / row_len;
+        match ExtClassOf::<S, D>::KIND {
+            ExtClass::QuadMersenne31 => {
+                let get_pair = |j: usize| -> [u32; 2] {
+                    if let Some(ExtPrepared::QuadMersenne31(pair)) = twiddles.prepared(j) {
+                        *pair
+                    } else {
+                        elem_to_qm31(twiddles.value(j))
+                    }
+                };
+                return arm_qm31::butterfly_rows_assign_neon(
+                    t, low, high, row_len, n_rows, dir, get_pair,
+                );
+            }
+            ExtClass::FanPaar8 => {
+                let get_tbl = |j: usize| -> &'static crate::kernel::tables::ScaleTable {
+                    let b = if let Some(ExtPrepared::Gf8(b)) = twiddles.prepared(j) {
+                        *b
+                    } else {
+                        elem_to_le_word(twiddles.value(j)) as u8
+                    };
+                    fp_scale_table_entry(b)
+                };
+                return arm_gf8::butterfly_rows_assign_neon(
+                    t, low, high, row_len, n_rows, dir, get_tbl,
+                );
+            }
+            ExtClass::Rijndael16 => {
+                return arm_bin::butterfly_rows_assign_gf16_neon(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| match twiddles.prepared(j) {
+                        Some(ExtPrepared::Gf16Tables(tbl)) => *tbl,
+                        _ => TowerTables::from_raw(elem_to_le_word(twiddles.value(j)) as u16),
+                    },
+                );
+            }
+            ExtClass::FanPaar16 => {
+                return arm_bin::butterfly_rows_assign_gf16_neon(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| match twiddles.prepared(j) {
+                        Some(ExtPrepared::Gf16Fp(tbl)) => *tbl,
+                        _ => FpTowerTables::from_raw(elem_to_le_word(twiddles.value(j)) as u16),
+                    },
+                );
+            }
+            ExtClass::Rijndael32 => {
+                return arm_bin::butterfly_rows_assign_rijndael32_neon(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word32(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j)) as u32
+                        };
+                        Elem::<Rijndael32>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::Rijndael64 => {
+                return arm_bin::butterfly_rows_assign_rijndael64_neon(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word64(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j))
+                        };
+                        Elem::<Rijndael64>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::FanPaar32 => {
+                return arm_bin::butterfly_rows_assign_fan_paar32_neon(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word32(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j)) as u32
+                        };
+                        Elem::<FanPaar32>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::FanPaar64 => {
+                return arm_bin::butterfly_rows_assign_fan_paar64_neon(
+                    t,
+                    low,
+                    high,
+                    row_len,
+                    n_rows,
+                    dir,
+                    |j| {
+                        let w = if let Some(ExtPrepared::Word64(word)) = twiddles.prepared(j) {
+                            *word
+                        } else {
+                            elem_to_le_word(twiddles.value(j))
+                        };
+                        Elem::<FanPaar64>::from_internal(w)
+                    },
+                );
+            }
+            ExtClass::UnpaddedBinary | ExtClass::Scalar => {}
+        }
+    }
+    fallback::butterfly_rows_assign::<Extension<S, D>, C>(low, high, row_len, dir, twiddles);
 }
 
-// ---------------------------------------------------------------------------
-// Component rows
-// ---------------------------------------------------------------------------
-
-/// Whether the row is the shipped prime extension, whose QM31 kernels it
-/// runs.
 #[inline]
-const fn is_quad_mersenne<F: Field>() -> bool {
-    matches!(
-        const { pinned::instance(F::DESCRIPTOR) },
-        Some(Instance::QuadMersenne31)
-    )
+pub(crate) fn is_zero<S: ExtensionSpec<D>, const D: usize>(row: &[u8]) -> bool {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        return row.iter().all(|&b| b == 0);
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let len = row.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                return x86_qm31::is_zero_avx512(t.v4(), row);
+            }
+        }
+        if len >= 32 {
+            if let Some(t) = proof.v3() {
+                return x86_qm31::is_zero_avx2(t, row);
+            }
+        }
+        if len >= 16 {
+            if let Some(t) = proof.v2() {
+                return x86_qm31::is_zero_sse42(t, row);
+            }
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !row.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::is_zero_sve2(t, row);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !row.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::is_zero_neon(t, row);
+        }
+    }
+    fallback::is_zero::<Extension<S, D>>(row)
 }
 
-/// The QM31 element of a component row structurally equal to the shipped
-/// prime extension, through its instance word.
 #[inline]
-fn quad<B: Field, const D: usize>(
-    raw: <Components as ExtensionStorage<B, D>>::Raw,
-) -> Elem<QuadMersenne31> {
-    let word = <Components as StorageRepr<B, D>>::to_pinned_word(raw);
-    // Splitting the instance word into its limbs: the truncation is the
-    // operation.
-    #[allow(clippy::cast_possible_truncation)]
-    let limbs = [word as u32, (word >> 32) as u32];
-    Elem { raw: limbs }
+pub(crate) fn is_equal<S: ExtensionSpec<D>, const D: usize>(left: &[u8], right: &[u8]) -> bool {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        return left == right;
+    }
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let len = left.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                return x86_qm31::is_equal_avx512(t.v4(), left, right);
+            }
+        }
+        if len >= 32 {
+            if let Some(t) = proof.v3() {
+                return x86_qm31::is_equal_avx2(t, left, right);
+            }
+        }
+        if len >= 16 {
+            if let Some(t) = proof.v2() {
+                return x86_qm31::is_equal_sse42(t, left, right);
+            }
+        }
+    }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !left.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::is_equal_sve2(t, left, right);
+        }
+    }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !left.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::is_equal_neon(t, left, right);
+        }
+    }
+    fallback::is_equal::<Extension<S, D>>(left, right)
 }
 
-/// The portable [`prime`] path, or the QM31 kernels for the shipped prime
-/// extension. The prepared coefficient is the raw component array.
-impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
-    type Prepared = [B::Raw; D];
-
-    #[inline]
-    fn backend<F: StorageRow<B, D, Self>>(_proof: RawDispatch) -> Backend {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::backend_report();
-        }
-        Backend::Scalar
+#[inline]
+pub(crate) fn canonicalize_assign<S: ExtensionSpec<D>, const D: usize>(dst: &mut [u8]) {
+    let class = ExtClassOf::<S, D>::KIND;
+    if is_unpadded_binary(class) {
+        return;
     }
-
-    #[inline]
-    fn prepare<F: StorageRow<B, D, Self>>(_proof: RawDispatch, coeff: Elem<F>) -> [B::Raw; D] {
-        coeff.raw
-    }
-
-    #[inline]
-    fn prepared_coeff<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        prepared: &[B::Raw; D],
-    ) -> Elem<F> {
-        Elem { raw: *prepared }
-    }
-
-    fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::add_assign(dst, src);
-        }
-        prime::add_assign::<F>(dst, src);
-    }
-
-    fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::sub_assign(dst, src);
-        }
-        prime::sub_assign::<F>(dst, src);
-    }
-
-    fn mul_add<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeff: &[B::Raw; D],
-        src: &[u8],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::mul_add(dst, quad::<B, D>(*coeff), src);
-        }
-        prime::mul_add::<F>(dst, Elem { raw: *coeff }, src);
-    }
-
-    /// One pass: decode, multiply, encode, never reading the old
-    /// destination.
-    fn mul_into<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeff: &[B::Raw; D],
-        src: &[u8],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::mul_into(dst, quad::<B, D>(*coeff), src);
-        }
-        prime::mul_into::<F>(dst, Elem { raw: *coeff }, src);
-    }
-
-    fn mul_assign<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeff: &[B::Raw; D],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::mul_assign(dst, quad::<B, D>(*coeff));
-        }
-        prime::mul_assign::<F>(dst, Elem { raw: *coeff });
-    }
-
-    fn mul_add_scatter<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        coeffs: &[Elem<F>],
-        src: &[u8],
-    ) {
-        if is_quad_mersenne::<F>() {
-            for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
-                quad_mersenne31::mul_add(row, quad::<B, D>(coeff.raw), src);
-            }
-            return;
-        }
-        prime::mul_add_scatter::<F>(rows, row_len, coeffs, src);
-    }
-
-    fn mul_add_gather<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        coeffs: &[Elem<F>],
-        srcs: &[&[u8]],
-    ) {
-        if is_quad_mersenne::<F>() {
-            for (coeff, &src) in coeffs.iter().zip(srcs) {
-                quad_mersenne31::mul_add(dst, quad::<B, D>(coeff.raw), src);
-            }
-            return;
-        }
-        prime::mul_add_gather::<F>(dst, coeffs, srcs);
-    }
-
-    fn mul_add_matrix<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        nrows: usize,
-        terms: &[(&[Elem<F>], &[u8])],
-    ) {
-        if is_quad_mersenne::<F>() {
-            for &(coeffs, src) in terms {
-                for (row, coeff) in rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs) {
-                    quad_mersenne31::mul_add(row, quad::<B, D>(coeff.raw), src);
-                }
-            }
-            return;
-        }
-        prime::mul_add_matrix::<F>(rows, row_len, nrows, terms);
-    }
-
-    fn mul_elementwise<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        a: &[u8],
-        b: &[u8],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::mul_elementwise(dst, a, b);
-        }
-        prime::mul_elementwise::<F>(dst, a, b);
-    }
-
-    fn mul_elementwise_assign<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        src: &[u8],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::mul_elementwise_assign(dst, src);
-        }
-        scalar::mul_elementwise_assign::<F>(dst, src);
-    }
-
-    /// Modular broadcast addition. The explicit override keeps every
-    /// characteristic, two included, off the binary XOR default: a
-    /// component row's lanes are base encodings.
-    fn add_assign_scalar<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        value: &[B::Raw; D],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::add_assign_scalar(dst, quad::<B, D>(*value));
-        }
-        prime::add_assign_scalar::<F>(dst, Elem { raw: *value });
-    }
-
-    /// Modular broadcast subtraction, for the same reason.
-    fn sub_assign_scalar<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        dst: &mut [u8],
-        value: &[B::Raw; D],
-    ) {
-        if is_quad_mersenne::<F>() {
-            return quad_mersenne31::sub_assign_scalar(dst, quad::<B, D>(*value));
-        }
-        prime::sub_assign_scalar::<F>(dst, Elem { raw: *value });
-    }
-
-    fn is_zero<F: StorageRow<B, D, Self>>(_proof: RawDispatch, row: &[u8]) -> bool {
-        if is_quad_mersenne::<F>() {
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            match crate::kernel::quad_mersenne_add_token() {
-                crate::kernel::QuadMersenneAddToken::V3(token) => {
-                    return crate::kernel::x86::mersenne31::is_zero_avx2(token, row);
-                }
-                crate::kernel::QuadMersenneAddToken::V2(token) => {
-                    return crate::kernel::x86::mersenne31::is_zero_sse42(token, row);
-                }
-                crate::kernel::QuadMersenneAddToken::Scalar => {}
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if class == ExtClass::QuadMersenne31 {
+        let len = dst.len();
+        let proof = crate::kernel::proof();
+        #[cfg(feature = "simd512")]
+        if let Proof::V4x(t) = proof {
+            if len >= 64 {
+                return x86_qm31::canonicalize_assign_avx512(t.v4(), dst);
             }
         }
-        crate::kernel::fallback::is_zero::<F>(row)
-    }
-
-    fn is_equal<F: StorageRow<B, D, Self>>(_proof: RawDispatch, left: &[u8], right: &[u8]) -> bool {
-        if is_quad_mersenne::<F>() {
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            match crate::kernel::quad_mersenne_add_token() {
-                crate::kernel::QuadMersenneAddToken::V3(token) => {
-                    return crate::kernel::x86::mersenne31::is_equal_avx2(token, left, right);
-                }
-                crate::kernel::QuadMersenneAddToken::V2(token) => {
-                    return crate::kernel::x86::mersenne31::is_equal_sse42(token, left, right);
-                }
-                crate::kernel::QuadMersenneAddToken::Scalar => {}
+        if len >= 32 {
+            if let Some(t) = proof.v3() {
+                return x86_qm31::canonicalize_assign_avx2(t, dst);
             }
         }
-        crate::kernel::fallback::is_equal::<F>(left, right)
-    }
-
-    fn canonicalize_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8]) {
-        if is_quad_mersenne::<F>() {
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            match crate::kernel::quad_mersenne_add_token() {
-                crate::kernel::QuadMersenneAddToken::V3(token) => {
-                    return crate::kernel::x86::mersenne31::canonicalize_assign_avx2(token, dst);
-                }
-                crate::kernel::QuadMersenneAddToken::V2(token) => {
-                    return crate::kernel::x86::mersenne31::canonicalize_assign_sse42(token, dst);
-                }
-                crate::kernel::QuadMersenneAddToken::Scalar => {}
+        if len >= 16 {
+            if let Some(t) = proof.v2() {
+                return x86_qm31::canonicalize_assign_sse42(t, dst);
             }
         }
-        crate::kernel::fallback::canonicalize_assign::<F>(dst);
     }
-
-    /// One radix-2 DIT butterfly stage. A structurally matched QM31 row at
-    /// or above the stage floors in [`crate::kernel::routing`] runs the
-    /// fused single-pass stage kernels, an AVX-512 host's shorter rows
-    /// keeping the AVX2 kernel, with the row's raw words supplying the
-    /// canonical `(re, im)` twiddle limbs in place; every other shape and
-    /// every other component row runs the portable stage body.
-    fn butterfly_dit_stage<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        twiddles: &[Elem<F>],
-    ) {
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if is_quad_mersenne::<F>() && !rows.is_empty() && !twiddles.is_empty() {
-            match crate::kernel::routing::butterfly_backend(row_len) {
-                #[cfg(feature = "simd512")]
-                crate::kernel::ResidueStrategy::Avx512 => {
-                    x86::quad_mersenne31::butterfly_dit_stage_avx512(
-                        crate::kernel::x86_v4_token(),
-                        rows,
-                        row_len,
-                        twiddles.len(),
-                        |j| quad::<B, D>(twiddles[j].raw).to_raw(),
-                    );
-                    return;
-                }
-                crate::kernel::ResidueStrategy::Avx2 => {
-                    x86::quad_mersenne31::butterfly_dit_stage_avx2(
-                        crate::kernel::x86_v3_token(),
-                        rows,
-                        row_len,
-                        twiddles.len(),
-                        |j| quad::<B, D>(twiddles[j].raw).to_raw(),
-                    );
-                    return;
-                }
-                crate::kernel::ResidueStrategy::Scalar => {}
-            }
+    #[cfg(all(feature = "sve2", target_arch = "aarch64", target_endian = "little"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().sve2() {
+            return arm_sve2_qm31::canonicalize_assign_sve2(t, dst);
         }
-        crate::kernel::fallback::butterfly_dit_stage::<F>(rows, row_len, twiddles);
     }
-
-    /// [`butterfly_dit_stage`](Self::butterfly_dit_stage) over
-    /// already-prepared coefficients. A structurally matched QM31 row's
-    /// prepared coefficient is its `(re, im)` limb pair, which the fused
-    /// kernels consume directly at the vector floors.
-    #[cfg(feature = "alloc")]
-    fn butterfly_dit_stage_with<F: StorageRow<B, D, Self>>(
-        _proof: RawDispatch,
-        rows: &mut [u8],
-        row_len: usize,
-        twiddles: &[Self::Prepared],
-    ) {
-        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-        if is_quad_mersenne::<F>() && !rows.is_empty() && !twiddles.is_empty() {
-            match crate::kernel::routing::butterfly_backend(row_len) {
-                #[cfg(feature = "simd512")]
-                crate::kernel::ResidueStrategy::Avx512 => {
-                    x86::quad_mersenne31::butterfly_dit_stage_avx512(
-                        crate::kernel::x86_v4_token(),
-                        rows,
-                        row_len,
-                        twiddles.len(),
-                        |j| quad::<B, D>(twiddles[j]).to_raw(),
-                    );
-                    return;
-                }
-                crate::kernel::ResidueStrategy::Avx2 => {
-                    x86::quad_mersenne31::butterfly_dit_stage_avx2(
-                        crate::kernel::x86_v3_token(),
-                        rows,
-                        row_len,
-                        twiddles.len(),
-                        |j| quad::<B, D>(twiddles[j]).to_raw(),
-                    );
-                    return;
-                }
-                crate::kernel::ResidueStrategy::Scalar => {}
-            }
+    #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+    if class == ExtClass::QuadMersenne31 && !dst.is_empty() {
+        if let Some(t) = crate::kernel::proof().neon() {
+            return arm_qm31::canonicalize_assign_neon(t, dst);
         }
-        crate::kernel::fallback::butterfly_dit_stage_with::<F>(rows, row_len, twiddles);
     }
-
-    fallback_defaults!(
-        storage: add_gather_offsets, mul_add_scatter_plan, mul_add_gather_plan,
-        mul_add_matrix_plan,
-    );
+    fallback::canonicalize_assign::<Extension<S, D>>(dst);
 }

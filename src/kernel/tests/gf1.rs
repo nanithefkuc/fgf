@@ -6,10 +6,9 @@
 /// the word loops (no packing, no masks). Geometry sweeps the same tail and
 /// boundary cases the public suite drives, minus the wrapper checks, so a
 /// wrapper bug cannot mask a kernel bug.
-use super::Vec;
+use super::{Gf1, Vec};
 
-use crate::field::binary::Polynomial;
-use crate::field::{Elem, FiniteField};
+use crate::field::{Elem, FieldElem};
 use crate::kernel::gf1 as k;
 
 fn bit(buf: &[u8], i: usize) -> bool {
@@ -158,14 +157,12 @@ fn weight_parity_and_gather_match_oracle() {
             "weight {bits_len}"
         );
 
-        let mut acc = Elem::<FiniteField<2, 1, Polynomial<3>>>::ZERO;
+        let mut acc = Elem::<Gf1>::ZERO;
         for i in 0..bits_len {
-            acc = acc.add(Elem::<FiniteField<2, 1, Polynomial<3>>>::from_raw(
-                u8::from(bit(&a, i) && bit(&b, i)),
-            ));
+            acc = acc.add(Elem::<Gf1>::from_raw(u8::from(bit(&a, i) && bit(&b, i))));
         }
         assert_eq!(
-            Elem::<FiniteField<2, 1, Polynomial<3>>>::from_raw(k::parity(&a, &b, bits_len) as u8),
+            Elem::<Gf1>::from_raw(k::parity(&a, &b, bits_len) as u8),
             acc,
             "parity {bits_len}"
         );

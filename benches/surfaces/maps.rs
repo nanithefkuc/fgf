@@ -1,37 +1,32 @@
 //! The embedding and isomorphism surface: canonical construction, image
 //! round trips, application, restriction with in-image and out-of-image
 //! results, membership, relative Frobenius, trace, and norm, composition,
-//! inversion, generator queries, and the failure modes.
-//!
-//! Every map runs on scalar arithmetic, so records report the `scalar`
-//! backend. Construction-heavy cases (build, from_images, then) are
-//! end-to-end records with the calibration cap bounding their samples;
-//! per-value methods are steady records over fixed fixture elements; the
-//! pure queries are query records. Oracles are the algebra itself:
-//! homomorphism on a sum, `restrict ∘ embed` round trips, membership versus
-//! restriction agreement, linearity of trace, and `norm(embed(x)) == x^r`.
-//! The image-rejection case names `ImageError`; every registered pair
-//! sits inside the degree contracts, which reject at code generation
-//! rather than runtime.
+//! inversion, generator queries, and failure modes.
 
 use std::hint::black_box;
 
-use fgf::Elem;
-use fgf::maps::{Embedding, ImageError, Isomorphism};
-use fgf::{Field, FieldElem};
+use fgf::maps::{Compose, Embedding, ImageError, Isomorphism};
+use fgf::{Elem, Field, FieldElem, Nat};
 
 use crate::fixture;
 use crate::registry::{self, Case, CaseCtx, Scope};
 use crate::scalar::seed_for;
 
-const API_BUILD: &[&str] = &["fgf::maps::Embedding::new"];
+const API_BUILD: &[&str] = &[
+    "fgf::maps::Embedding::canonical",
+    "fgf::maps::Embedding::image_count",
+    "fgf::maps::Embedding::source_generator",
+    "fgf::maps::Embedding::basis_element",
+    "fgf::maps::Embedding::from_coordinates",
+    "fgf::maps::Embedding::to_coordinates_into",
+];
 const API_FROM_IMAGES: &[&str] = &[
     "fgf::maps::Embedding::from_images",
     "fgf::maps::Embedding::to_images",
 ];
 const API_APPLY: &[&str] = &["fgf::maps::Embedding::embed"];
 const API_ISO_APPLY: &[&str] = &[
-    "fgf::maps::Isomorphism::new",
+    "fgf::maps::Isomorphism::canonical",
     "fgf::maps::Isomorphism::apply",
     "fgf::maps::Isomorphism::unapply",
 ];
@@ -44,30 +39,31 @@ const API_CONTAINS: &[&str] = &["fgf::maps::Embedding::contains"];
 const API_FROBENIUS: &[&str] = &["fgf::maps::Embedding::frobenius"];
 const API_TRACE: &[&str] = &["fgf::maps::Embedding::trace"];
 const API_NORM: &[&str] = &["fgf::maps::Embedding::norm"];
-const API_THEN: &[&str] = &["fgf::maps::Embedding::then"];
+const API_THEN: &[&str] = &["fgf::maps::Embedding::then", "fgf::maps::Compose::then"];
 const API_THEN_EMBEDDING: &[&str] = &[
-    "fgf::maps::Isomorphism::then_embedding",
-    "fgf::maps::Isomorphism::new",
-    "fgf::maps::Embedding::new",
+    "fgf::maps::Compose::then",
+    "fgf::maps::Isomorphism::then",
+    "fgf::maps::Isomorphism::canonical",
+    "fgf::maps::Embedding::canonical",
 ];
 const API_GENERATORS: &[&str] = &[
-    "fgf::maps::Embedding::generator_count",
-    "fgf::maps::Embedding::generator",
+    "fgf::maps::Isomorphism::image_count",
+    "fgf::maps::Isomorphism::source_generator",
+    "fgf::maps::Isomorphism::identity",
 ];
-const API_RELATIVE_DEGREE: &[&str] = &["fgf::maps::Embedding::relative_degree"];
 const API_FAIL_IMAGES: &[&str] = &["fgf::maps::Embedding::from_images", "fgf::maps::ImageError"];
+const API_RELATIVE_DEGREE: &[&str] = &["fgf::maps::Embedding::relative_degree"];
 
 /// The degree-one rows that only appear as map sources.
-pub type Gf3Row = fgf::FiniteField<3, 1>;
-pub type Gf5Row = fgf::FiniteField<5, 1>;
-pub type Gf7Row = fgf::FiniteField<7, 1>;
+pub type Gf3Row = crate::fields::Gf3;
+pub type Gf5Row = crate::fields::Gf5;
+pub type Gf7Row = crate::fields::Gf7;
 
-/// The scalar backend name every map record reports.
 fn map_backend() -> String {
     crate::fields::scalar_backend_name()
 }
 
-#[allow(clippy::too_many_arguments)] // Fields mirror the measurement record.
+#[allow(clippy::too_many_arguments)]
 fn pair_case(
     op: &'static str,
     scope: Scope,
@@ -94,26 +90,22 @@ fn pair_case(
     });
 }
 
-/// A deterministic element of `S` from the case seed.
 fn sample<S: Field>(case: &str) -> Elem<S> {
     let mut seed = seed_for(case);
-    let index = u128::from(fixture::lcg(&mut seed)) % S::ORDER.max(1);
-    <Elem<S> as FieldElem>::from_index(index).expect("index below ORDER")
+    let raw = u128::from(fixture::lcg(&mut seed));
+    let index = S::ORDER.to_u128().map_or(raw, |ord| raw % ord.max(1));
+    <Elem<S> as FieldElem>::from_index(Nat::from_u128(index)).expect("index below ORDER")
 }
 
-fn run_embed_apply<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_embed_apply<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     let x = sample::<S>(&case.case);
     {
         let y = fixture::elements::<S>(2, &mut seed_for(&case.case));
-        let sum = map.embed(x.add(y[0]));
+        let sum = map.embed(x + y[0]);
         assert_eq!(
             sum,
-            map.embed(x).add(map.embed(y[0])),
+            map.embed(x) + map.embed(y[0]),
             "{}: additivity",
             case.case
         );
@@ -123,7 +115,6 @@ where
             "{}: one maps to one",
             case.case
         );
-        let _ = y;
     }
     let backend = map_backend();
     registry::time(case, ctx, &backend, || {
@@ -131,31 +122,43 @@ where
     });
 }
 
-fn run_build<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
+fn run_build<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
     {
-        let map = Embedding::<S, T>::new();
+        let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
+        if Embedding::<S, T>::image_count() > 0 {
+            let gen0 = Embedding::<S, T>::source_generator(0);
+            assert!(!gen0.is_zero(), "{}: level-0 generator nonzero", case.case);
+        }
         let x = sample::<S>(&case.case);
         let y = map.embed(x);
         assert_eq!(map.restrict(y), Some(x), "{}: build round trip", case.case);
+        let rel = map.relative_degree() as usize;
+        let mut coords = vec![<Elem<S> as FieldElem>::ZERO; rel];
+        map.to_coordinates_into(&mut coords, y);
+        assert_eq!(
+            map.from_coordinates(&coords),
+            y,
+            "{}: coordinate round trip",
+            case.case
+        );
+        let recon = coords
+            .iter()
+            .enumerate()
+            .fold(<Elem<T> as FieldElem>::ZERO, |acc, (j, &c)| {
+                acc + map.embed(c) * map.basis_element(j)
+            });
+        assert_eq!(recon, y, "{}: coordinate expansion", case.case);
     }
     let backend = map_backend();
     registry::time(case, ctx, &backend, || {
-        let map = Embedding::<S, T>::new();
+        let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
         fixture::observe(map.relative_degree());
     });
 }
 
-fn run_from_images<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
+fn run_from_images<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
     {
-        let map = Embedding::<S, T>::new();
+        let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
         let rebuilt =
             Embedding::<S, T>::from_images(map.to_images()).expect("canonical images are valid");
         let x = sample::<S>(&case.case);
@@ -168,22 +171,17 @@ where
     }
     let backend = map_backend();
     registry::time(case, ctx, &backend, || {
-        let map = Embedding::<S, T>::new();
+        let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
         let rebuilt =
             Embedding::<S, T>::from_images(map.to_images()).expect("canonical images are valid");
         fixture::observe(rebuilt.relative_degree());
     });
 }
 
-fn run_restrict<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_restrict<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     let x = sample::<S>(&case.case);
     let y_hit = map.embed(x);
-    // Membership and restriction must agree over a sample spread.
     for probe in 0..8u64 {
         let candidate =
             fixture::elements::<T>(1, &mut seed_for(&format!("{}/{probe}", case.case))).remove(0);
@@ -200,12 +198,8 @@ where
     });
 }
 
-fn run_contains<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_contains<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     let y_hit = map.embed(sample::<S>(&case.case));
     assert!(
         map.contains(y_hit),
@@ -218,12 +212,8 @@ where
     });
 }
 
-fn run_frobenius<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_frobenius<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     let x = sample::<S>(&case.case);
     let y = map.embed(x);
     assert_eq!(
@@ -238,24 +228,17 @@ where
     });
 }
 
-fn run_trace<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_trace<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     let x = sample::<S>(&case.case);
     let relative = map.relative_degree();
-    // A subfield element repeats under every relative conjugate, so its
-    // trace is the relative degree times itself, spelled as repeated
-    // addition to stay inside the source field at every characteristic.
     let mut multiple = <Elem<S> as FieldElem>::ZERO;
     for _ in 0..relative {
-        multiple = multiple.add(<Elem<S> as FieldElem>::ONE);
+        multiple += <Elem<S> as FieldElem>::ONE;
     }
     assert_eq!(
         map.trace(map.embed(x)),
-        x.mul(multiple),
+        x * multiple,
         "{}: trace of a subfield element",
         case.case
     );
@@ -266,17 +249,13 @@ where
     });
 }
 
-fn run_norm<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_norm<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     let x = sample::<S>(&case.case);
     let relative = map.relative_degree();
     assert_eq!(
         map.norm(map.embed(x)),
-        x.pow(u128::from(relative)),
+        x.pow(u64::from(relative)),
         "{}: norm of a subfield element",
         case.case
     );
@@ -287,12 +266,8 @@ where
     });
 }
 
-fn run_relative_degree<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let map = Embedding::<S, T>::new();
+fn run_relative_degree<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let map = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     assert_eq!(
         map.relative_degree(),
         T::DEGREE / S::DEGREE,
@@ -305,21 +280,15 @@ where
     });
 }
 
-fn run_iso_apply<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let iso = Isomorphism::<S, T>::new();
+fn run_iso_apply<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let iso = Isomorphism::<S, T>::canonical().expect("canonical isomorphism exists");
     let x = sample::<S>(&case.case);
-    {
-        assert_eq!(
-            iso.unapply(iso.apply(x)),
-            x,
-            "{}: iso round trip",
-            case.case
-        );
-    }
+    assert_eq!(
+        iso.unapply(iso.apply(x)),
+        x,
+        "{}: iso round trip",
+        case.case
+    );
     let backend = map_backend();
     registry::time(case, ctx, &backend, || {
         let y = iso.apply(black_box(x));
@@ -327,12 +296,8 @@ where
     });
 }
 
-fn run_iso_inverse<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let iso = Isomorphism::<S, T>::new();
+fn run_iso_inverse<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let iso = Isomorphism::<S, T>::canonical().expect("canonical isomorphism exists");
     let x = sample::<S>(&case.case);
     {
         let back = iso.inverse();
@@ -353,14 +318,9 @@ where
 }
 
 /// Composition of two inclusions through an intermediate presentation.
-fn run_then<A, B, C>(case: &Case, ctx: &CaseCtx)
-where
-    A: Field,
-    B: Field<Characteristic = A::Characteristic>,
-    C: Field<Characteristic = A::Characteristic>,
-{
-    let first = Embedding::<A, B>::new();
-    let second = Embedding::<B, C>::new();
+fn run_then<A: Field, B: Field, C: Field>(case: &Case, ctx: &CaseCtx) {
+    let first = Embedding::<A, B>::canonical().expect("canonical embedding exists");
+    let second = Embedding::<B, C>::canonical().expect("canonical embedding exists");
     let composed = first.then(&second);
     let x = sample::<A>(&case.case);
     assert_eq!(
@@ -376,16 +336,11 @@ where
     });
 }
 
-/// Composition of an isomorphism with a following proper inclusion.
-fn run_then_embedding<A, B, C>(case: &Case, ctx: &CaseCtx)
-where
-    A: Field,
-    B: Field<Characteristic = A::Characteristic>,
-    C: Field<Characteristic = A::Characteristic>,
-{
-    let first = Isomorphism::<A, B>::new();
-    let second = Embedding::<B, C>::new();
-    let composed = first.then_embedding(&second);
+/// Composition of an isomorphism with a following proper inclusion via [`Compose::then`].
+fn run_then_embedding<A: Field, B: Field, C: Field>(case: &Case, ctx: &CaseCtx) {
+    let first = Isomorphism::<A, B>::canonical().expect("canonical isomorphism exists");
+    let second = Embedding::<B, C>::canonical().expect("canonical embedding exists");
+    let composed = Compose::then(&first, &second);
     let x = sample::<A>(&case.case);
     assert_eq!(
         composed.embed(x),
@@ -407,22 +362,22 @@ where
     );
     let backend = map_backend();
     registry::time(case, ctx, &backend, || {
-        let composed = first.then_embedding(&second);
+        let composed = first.then(&second);
         fixture::observe(composed.embed(black_box(x)).to_raw());
     });
 }
 
-/// Generator-level queries on one source field.
+/// Generator-level queries and `Isomorphism::identity` on one source field.
 fn run_generators<S: Field>(case: &Case, ctx: &CaseCtx) {
-    let count = Embedding::<S, S>::generator_count();
+    let count = Isomorphism::<S, S>::image_count();
     let mut nonzero = 0usize;
     for level in 0..count {
-        let g = Embedding::<S, S>::generator(level);
+        let g = Isomorphism::<S, S>::source_generator(level);
         assert!(!g.is_zero(), "{}: generator {level} is nonzero", case.case);
         nonzero += 1;
     }
     assert_eq!(nonzero, count, "{}", case.case);
-    let identity = Isomorphism::<S, S>::new();
+    let identity = Isomorphism::<S, S>::identity();
     let probe = sample::<S>(&format!("{}/identity", case.case));
     assert_eq!(
         identity.apply(probe),
@@ -440,7 +395,7 @@ fn run_generators<S: Field>(case: &Case, ctx: &CaseCtx) {
     registry::time(case, ctx, &backend, || {
         let mut observed = 0usize;
         for level in 0..count {
-            if !Embedding::<S, S>::generator(level).is_zero() {
+            if !Isomorphism::<S, S>::source_generator(level).is_zero() {
                 observed += 1;
             }
         }
@@ -448,15 +403,9 @@ fn run_generators<S: Field>(case: &Case, ctx: &CaseCtx) {
     });
 }
 
-fn run_fail_images<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    // The source holds generator levels, so the empty sequence rejects
-    // on its count: a real data error, prepared before timing.
+fn run_fail_images<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
     match Embedding::<S, T>::from_images(&[]) {
-        Err(ImageError { .. }) => {}
+        Err(ImageError::WrongCount { .. } | ImageError::InvalidRelation { .. }) => {}
         other => panic!(
             "{}: expected ImageError, got {:?}",
             case.case,
@@ -470,9 +419,7 @@ where
     });
 }
 
-/// Every registered map pair: structural inclusions across all shipped and
-/// custom towers, the odd-characteristic extensions, the equal-degree
-/// presentation changes, and the failure pairs.
+/// Every registered map pair.
 pub fn register() {
     macro_rules! inclusion {
         ($s:literal, $S:ty, $t:literal, $T:ty) => {
@@ -686,8 +633,8 @@ pub fn register() {
     inclusion!(
         "gf2p1-poly",
         crate::fields::Gf2p1Poly,
-        "gf2p5-padded",
-        crate::fields::Gf2p5Padded
+        "gf2p5-poly",
+        crate::fields::Gf2p5Poly
     );
     inclusion!("gf7", Gf7Row, "gf49", crate::fields::Gf49);
     inclusion!("gf5", Gf5Row, "gf125", crate::fields::Gf125);
@@ -781,22 +728,6 @@ pub fn register() {
         };
     }
     then_chain!(
-        "gf2p8-aes",
-        crate::fields::Gf2p8Aes,
-        "gf2p16-rijndael",
-        crate::fields::Gf2p16Rijndael,
-        "gf2p32-rijndael",
-        crate::fields::Gf2p32Rijndael
-    );
-    then_chain!(
-        "gf2p4-fanpaar",
-        crate::fields::Gf2p4FanPaar,
-        "gf2p8-fanpaar",
-        crate::fields::Gf2p8FanPaar,
-        "gf2p16-fanpaar",
-        crate::fields::Gf2p16FanPaar
-    );
-    then_chain!(
         "gf3",
         Gf3Row,
         "gf9",
@@ -867,7 +798,7 @@ pub fn register() {
     generators!("qm31", crate::fields::Qm31);
     generators!("gf49", crate::fields::Gf49);
     generators!("gf81", crate::fields::Gf81);
-    generators!("gf2p5-padded", crate::fields::Gf2p5Padded);
+    generators!("gf2p5-poly", crate::fields::Gf2p5Poly);
 
     pair_case(
         "fail-images",

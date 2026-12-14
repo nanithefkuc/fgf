@@ -1,217 +1,608 @@
-//! Binary fields by total degree and representation.
+//! Characteristic-two fields: [`Gf1`], [`Polynomial`], [`Normal`], [`Cantor`],
+//! and [`BinaryField`].
 //!
-//! GF(2^N) under the flat representation `R` is the canonical family row
-//! [`FiniteField<2, N, R>`](crate::FiniteField), and
-//! [`Elem`](crate::Elem) over it is its element. [`BinaryRepr`] is the
-//! sealed vocabulary of flat binary representations. [`BinaryField`] is
-//! the bound every binary field satisfies, flat rows and characteristic-two
-//! extension rows alike, and [`BinaryDegree`] pins the exact degree generic
-//! code may build on. The shipped quadratic towers
-//! ([`Rijndael16`] and the [`FanPaar`](FanPaar2) family) are
-//! extension rows of the [`extension`](crate::extension) family.
+//! - [`Gf1`] is $\mathbb{F}_2$ (`GF(2)`), implementing [`PrimeField`](crate::prime::PrimeField)
+//!   and [`BinaryField`] without [`FieldBuffer`](crate::FieldBuffer) (bit-packed
+//!   buffers live in [`crate::ops::bits`]).
+//! - [`Polynomial<S, W>`] covers flat polynomial bases `GF(2)[x]/(P(x))`
+//!   for degrees `2..=64` with the narrowest primitive unsigned word `W` (`u8`..`u64`).
+//! - [`Normal<S, W>`] and [`Cantor<S, W>`] cover ordered binary bases at degrees
+//!   `2`, `4`, and `8` (`W = u8`).
+//! - Extensions over a [`BinaryField`] base also implement [`BinaryField`].
 //!
-//! # Representation
+//! # Coordinate Conventions for [`Normal`] and [`Cantor`]
 //!
-//! [`Polynomial`] is the construction `GF(2)[x] / p(x)` for an irreducible
-//! degree-`N` `p` at every degree `1..=64`. The representation and its
-//! descriptor derive from the polynomial at compile time, so each polynomial
-//! is a distinct representation with fully `const` scalar arithmetic. A
-//! derived multiplicative generator exists on the frozen degrees one, two,
-//! four, and eight ([`HasGenerator`](crate::HasGenerator)); the wider degrees
-//! provide the field and its byte lanes but select no generator.
+//! Within [`fgf::field!`](crate::field!) and [`fgf::elem!`](crate::elem):
 //!
-//! | Constant | Polynomial | Convention |
-//! | --- | --- | --- |
-//! | [`AES`] | `0x11B` | AES/Rijndael |
-//! | [`RS`] | `0x11D` | Intel ISA-L, `klauspost/reedsolomon`, QR codes |
+//! - Basis seeds (`basis = normal(E)` / `basis = cantor(SEED)`), `elem!`
+//!   element literals, `generator = ...`, and extension `relation` leaf
+//!   coefficients all use **polynomial-basis coordinate words** over `GF(2)[x]/(P(x))`
+//!   and are converted at compile time into the field's own basis.
+//! - [`Elem::from_raw`](crate::FieldElem::from_raw),
+//!   [`Elem::to_raw`](crate::FieldElem::to_raw), [`FieldBuffer`](crate::FieldBuffer)
+//!   lanes, and presentation indices operate directly on the field's **own** raw
+//!   basis coordinate words (normal or Cantor coordinates), which generally
+//!   differ numerically from polynomial-basis words (for instance, in a degree-8
+//!   normal basis, `elem!(N, 1)` equals `Elem::<N>::ONE` while
+//!   `Elem::<N>::ONE.to_raw() == 0xff`).
 //!
-//! Any other irreducible polynomial is spelled directly, such as
-//! `Polynomial<0x12D>` for Data Matrix, `Polynomial<0x187>` for the CCSDS
-//! Reed–Solomon field, or `Polynomial<0x1009>` for a degree-12 field.
-//! Distinct polynomials are unrelated encodings: a lane has different
-//! products under each, so a buffer carries one convention and never two.
-//! Every degree `2..=64` names its field `GF(2^N)/0x<polynomial>`, the
-//! polynomial in the minimal hexadecimal width that holds its leading term;
-//! degree one is plain `GF(2)` with no polynomial suffix.
-//!
-//! [`Normal`] wraps a polynomial basis element `E` into its conjugate basis:
-//! bit `i` selects `E^(2^i)`, and one is all `N` bits set. The descriptor pins
-//! both coordinate matrices; the inverse columns come from bounded
-//! enumeration of the forward map, never from a matrix solver.
-//!
-//! [`Cantor`] builds its basis from `SEED` through the relation
-//! `c_(N-1) = SEED` and `c_i = c_(i+1)^2 + c_(i+1)`; bit `i` selects `c_i`.
-//! Validity asserts that the chain reaches `c_0 == ONE` and checks basis rank
-//! by bounded enumeration, never by a matrix solver.
-//!
-//! Smallest valid instances of the ordered bases: `E = 2` over `P = 0x7`,
-//! `E = 8` over `P = 0x13`, and `E = 0x20` over [`AES`] and [`RS`]; the same
-//! seeds are the smallest Cantor instances.
-//!
-//! # Layout
-//!
-//! Raw storage is private to the crate. A flat row stores one element in the
-//! narrowest word that holds its degree: degrees `2..=8` in a `u8`, `9..=16`
-//! in a `u16`, `17..=32` in a `u32`, and `33..=64` in a `u64`. The word holds
-//! the `N` low coordinate bits and zero padding above them, and the stable
-//! byte encoding is its little-endian form, one to eight bytes wide. Degree
-//! one has no byte lane, and degree 64 is the crate's binary cap.
-//!
-//! [`FieldBuffer`](crate::FieldBuffer) lanes exist for every flat row of
-//! degree `2..=64`, including degree-2 and degree-4 [`Normal`] and [`Cantor`]
-//! rows. Decoding accepts every lane pattern: the little-endian word is read
-//! and the bits at and above the degree are masked off, so a padded degree's
-//! dirty high bits name the same element as its canonical bytes. Encoding
-//! always writes the canonical zero-padded bytes. Packed comparisons and
-//! [`ops::canonicalize_assign`](crate::ops::canonicalize_assign) decode
-//! padded lanes rather than comparing bytes. The byte-lane shortcuts
-//! preserve raw bytes exactly: zero accumulation and unit in-place scaling
-//! leave the destination untouched, unit overwrite copies the source bytes
-//! verbatim, and unit accumulation XORs raw source bytes into the
-//! destination, padding bits included.
-//!
-//! A shipped quadratic tower names `FiniteField<2, N, Extension<S, 2>>` as
-//! `a + b*t` over the previous level, under `t^2 + c1*t + c0 = 0`. The low
-//! `N/2` coordinate bits hold `a` and the high `N/2` bits hold `b`; storage
-//! bits at or above `N` are zero, and one is the base one in the low
-//! component. Its scalar identities are:
-//!
-//! ```text
-//! product:   (a*c + c0*b*d, a*d + b*c + c1*b*d)
-//! square:    (a^2 + c0*b^2, c1*b^2)
-//! conjugate: (a + c1*b, b)
-//! norm:      a^2 + c1*a*b + c0*b^2
-//! ```
-//!
-//! [`Rijndael16`], [`Rijndael32`], and [`Rijndael64`] root at the AES field
-//! with `c1 = 1` and `c0` equal to `0x20`, `0x2000`, and `0x2000_0000`. The
-//! Fan-Paar specs nest from GF(2) through the Wiedemann relation
-//! `t^2 + alpha*t + 1`, where `alpha` is the previous level's indeterminate
-//! (`1` over GF(2), then the raw `base_one << (h/2)` in its own packing).
-//! [`FanPaar2`] and [`FanPaar4`] keep their coordinate word in a padded byte
-//! and carry no byte buffer; every other instance fills its `u8`, `u16`,
-//! `u32`, or `u64` word exactly and encodes it little-endian.
-//!
-//! Each shipped instance carries its frozen generator and a full `const`
-//! surface on its concrete element type: constructors, byte and component
-//! conversions, and arithmetic, plus `mul_alpha` on Fan-Paar GF(2^8),
-//! GF(2^16), and GF(2^32).
-//!
-//! # Square roots
-//!
-//! Squaring is a field automorphism in characteristic two, so every element
-//! has exactly one square root. [`BinaryField::sqrt`] returns the `y` with
-//! `y^2 == x` for every `x`, and `sqrt(0) == 0`. The flat rows and the
-//! shipped towers also carry an inherent `const` `sqrt` method.
-//!
-//! # Totality and canonicalization
-//!
-//! By crate-wide convention `inv(0) == 0` and `x / 0 == 0`, in every build
-//! profile and under `const` evaluation alike.
-//!
-//! # Examples
-//!
-//! The same bytes multiply differently under the two degree-eight
-//! conventions:
-//!
-//! ```
-//! use fgf::{Elem, FiniteField, binary::{AES, Polynomial, RS}};
-//!
-//! let (a, b) = (0x53, 0xca);
-//! assert_eq!(
-//!     Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(a)
-//!         .mul(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(b))
-//!         .to_raw(),
-//!     0x01
-//! );
-//! assert_eq!(
-//!     Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(a)
-//!         .mul(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(b))
-//!         .to_raw(),
-//!     0x8f
-//! );
-//!
-//! // Any irreducible polynomial is a field; its generator is derived.
-//! assert_eq!(
-//!     Elem::<FiniteField<2, 8, Polynomial<0x12D>>>::GENERATOR.pow(255),
-//!     Elem::<FiniteField<2, 8, Polynomial<0x12D>>>::ONE
-//! );
-//! ```
-//!
-//! Wider degrees store their coordinates in the narrowest word that holds
-//! them, with canonical little-endian byte lanes:
-//!
-//! ```
-//! use fgf::{Elem, FieldBuffer, FiniteField, ops, binary::Polynomial};
-//!
-//! type Gf12 = FiniteField<2, 12, Polynomial<0x1009>>;
-//! let x = Elem::<Gf12>::from_raw(0xABC);
-//! assert_eq!(x.to_bytes(), [0xBC, 0x0A]);
-//! // Decoding masks the bits at and above the degree.
-//! assert_eq!(Elem::<Gf12>::from_bytes([0xBC, 0xFA]), x);
-//! assert_eq!(x * x.inv(), Elem::<Gf12>::ONE);
-//!
-//! let mut lanes = [0u8; 4];
-//! ops::pack::<Gf12>(&mut lanes, &[x, Elem::<Gf12>::ONE]);
-//! assert_eq!(lanes, [0xBC, 0x0A, 0x01, 0x00]);
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use fgf::FieldElem;
-//!
-//! // x^8 + 1 = (x + 1)^8 is reducible, so this field does not exist.
-//! let _ = fgf::Elem::<fgf::FiniteField<2, 8, fgf::binary::Polynomial<0x101>>>::from_raw(1);
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use fgf::FieldElem;
-//!
-//! // x^12 + 1 = (x + 1)^12 is reducible, so this field does not exist.
-//! let _ = fgf::Elem::<fgf::FiniteField<2, 12, fgf::binary::Polynomial<0x1001>>>::from_raw(1);
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use fgf::FieldElem;
-//!
-//! // The degree-eight polynomial does not match a degree-four field.
-//! let _ = fgf::Elem::<fgf::FiniteField<2, 4, fgf::binary::Polynomial<0x11B>>>::from_raw(1);
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use fgf::FieldElem;
-//!
-//! // E = 1 has all conjugates equal to one, so the basis collapses.
-//! let _ = fgf::Elem::<fgf::FiniteField<2, 8, fgf::binary::Normal<0x11B, 1>>>::from_raw(1);
-//! ```
-//!
-//! ```compile_fail,E0080
-//! use fgf::FieldElem;
-//!
-//! // SEED = 0 builds the zero chain, which never reaches one.
-//! let _ = fgf::Elem::<fgf::FiniteField<2, 8, fgf::binary::Cantor<0x11B, 0>>>::from_raw(1);
-//! ```
-//!
-//! A tower element round-trips through its base components:
-//!
-//! ```
-//! use fgf::{Elem, FiniteField, binary::Rijndael16, extension::Extension};
-//!
-//! type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-//!
-//! let x = Elem::<Gf16>::from_raw(0x1234);
-//! assert_eq!(x.mul(Elem::<Gf16>::ONE), x);
-//! assert_eq!(Elem::<Gf16>::GENERATOR.pow(65_535), Elem::<Gf16>::ONE);
-//!
-//! // Components are the base-field coefficients of `1` and `t`.
-//! let [low, high] = x.to_components();
-//! assert_eq!((low.to_raw(), high.to_raw()), (0x34, 0x12));
-//! assert_eq!(Elem::<Gf16>::from_components([low, high]), x);
-//! ```
+//! Arithmetic is variable-time and unsuitable for secret data.
 
-pub use crate::field::binary::tower::{
-    FanPaar2, FanPaar4, FanPaar8, FanPaar16, FanPaar32, FanPaar64, Rijndael16, Rijndael32,
+pub use crate::field::binary_family::{BinaryField, Cantor, Normal, Polynomial};
+
+use crate::Elem;
+use crate::int::Nat;
+
+crate::internal_field! {
+    /// The degree-one binary prime field $\mathbb{F}_2$ (`GF(2)`), with no [`FieldBuffer`](crate::FieldBuffer).
+    pub Gf1 = __gf1(name = "GF(2)", generator = 1);
+
+    /// The AES byte field $\mathbb{F}_{2^8} = \mathbb{F}_2\[x\]/(x^8 + x^4 + x^3 + x + 1)$ (`0x11B`).
+    pub Aes8 = binary(
+        0x11B,
+        name = "GF(2^8)/0x11B",
+        generator = 0x03,
+        display = bare_binary_hex,
+    );
+
+    /// The Reed–Solomon byte field $\mathbb{F}_{2^8} = \mathbb{F}_2\[x\]/(x^8 + x^4 + x^3 + x^2 + 1)$ (`0x11D`).
+    pub Rs8 = binary(
+        0x11D,
+        name = "GF(2^8)/0x11D",
+        generator = 0x02,
+        display = bare_binary_hex,
+    );
+
+    /// Packed degree-16 Rijndael tower extension over [`Aes8`] defined by `t^2 + t + 0x20`.
+    pub Rijndael16 = extension(
+        Aes8,
+        [0x20, 0x01],
+        storage = packed,
+        name = "GF(2^16)",
+        generator = [0x08, 0x01],
+        display = bare_binary_hex,
+    );
+
+    /// Packed degree-32 Rijndael tower extension over [`Rijndael16`] defined by `t^2 + t + 0x2000`.
+    pub Rijndael32 = extension(
+        Rijndael16,
+        [[0x00, 0x20], [0x01, 0x00]],
+        storage = packed,
+        name = "GF(2^32)",
+        generator = [[0x02, 0x00], [0x01, 0x00]],
+        display = bare_binary_hex,
+    );
+
+    /// Packed degree-64 Rijndael tower extension over [`Rijndael32`] defined by `t^2 + t + 0x2000_0000`.
+    pub Rijndael64 = extension(
+        Rijndael32,
+        [[0, [0x00, 0x20]], [[0x01, 0x00], 0]],
+        storage = packed,
+        name = "GF(2^64)",
+        generator = [[[0x04, 0x00], 0], [[0x01, 0x00], 0]],
+        display = bare_binary_hex,
+    );
+
+    /// Canonical Fan–Paar tower degree-2 field over [`Gf1`] defined by `t^2 + t + 1`.
+    pub FanPaar2 = extension(
+        Gf1,
+        [1, 1],
+        storage = packed,
+        name = "Fan-Paar GF(2^2)",
+        generator = [0, 1],
+        display = bare_binary_hex,
+    );
+
+    /// Canonical Fan–Paar tower degree-4 field over [`FanPaar2`].
+    pub FanPaar4 = extension(
+        FanPaar2,
+        [[1, 0], [0, 1]],
+        storage = packed,
+        name = "Fan-Paar GF(2^4)",
+        generator = [[1, 1], [1, 0]],
+        display = bare_binary_hex,
+    );
+
+    /// Canonical Fan–Paar tower degree-8 field over [`FanPaar4`].
+    pub FanPaar8 = extension(
+        FanPaar4,
+        [[[1, 0], 0], [0, [1, 0]]],
+        storage = packed,
+        name = "Fan-Paar GF(2^8)",
+        generator = [[[1, 0], [1, 1]], [[0, 1], 0]],
+        display = bare_binary_hex,
+    );
+
+    /// Canonical Fan–Paar tower degree-16 field over [`FanPaar8`].
+    pub FanPaar16 = extension(
+        FanPaar8,
+        [[[[1, 0], 0], 0], [0, [[1, 0], 0]]],
+        storage = packed,
+        name = "Fan-Paar GF(2^16)",
+        generator = [[[[0, 1], [1, 1]], [[1, 0], [1, 1]]], [[[0, 1], 0], [[0, 1], [1, 1]]]],
+        display = bare_binary_hex,
+    );
+
+    /// Canonical Fan–Paar tower degree-32 field over [`FanPaar16`].
+    pub FanPaar32 = extension(
+        FanPaar16,
+        [[[[[1, 0], 0], 0], 0], [0, [[[1, 0], 0], 0]]],
+        storage = packed,
+        name = "Fan-Paar GF(2^32)",
+        generator = [
+            [[[[0, 1], [0, 1]], [[0, 1], [1, 1]]], [[0, [1, 1]], [[1, 0], 0]]],
+            [[[[0, 1], 0], [[0, 1], [1, 1]]], [[[1, 1], 0], 0]],
+        ],
+        display = bare_binary_hex,
+    );
+
+    /// Canonical Fan–Paar tower degree-64 field over [`FanPaar32`].
+    pub FanPaar64 = extension(
+        FanPaar32,
+        [[[[[[1, 0], 0], 0], 0], 0], [0, [[[[1, 0], 0], 0], 0]]],
+        storage = packed,
+        name = "Fan-Paar GF(2^64)",
+        generator = [
+            [
+                [[[0, [0, 1]], [0, [0, 1]]], [[[1, 0], [1, 1]], [[1, 0], 0]]],
+                [[[0, [1, 1]], [[1, 0], [0, 1]]], [[[1, 0], [1, 1]], [0, [1, 1]]]],
+            ],
+            [
+                [[[[1, 0], [1, 1]], 0], [[[1, 1], [1, 0]], [0, [0, 1]]]],
+                [[[[1, 1], [1, 1]], 0], [[[1, 1], [1, 0]], 0]],
+            ],
+        ],
+        display = bare_binary_hex,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Preserved `const fn` arithmetic cores for the shipped binary towers
+// ---------------------------------------------------------------------------
+
+#[must_use]
+const fn aes8_mul_const(mut a: u8, mut b: u8) -> u8 {
+    let mut acc = 0u8;
+    let mut i = 0;
+    while i < 8 {
+        if (b & 1) != 0 {
+            acc ^= a;
+        }
+        let carry = a & 0x80;
+        a <<= 1;
+        if carry != 0 {
+            a ^= 0x1B;
+        }
+        b >>= 1;
+        i += 1;
+    }
+    acc
+}
+
+#[must_use]
+const fn aes8_inv_const(a: u8) -> u8 {
+    if a == 0 {
+        return 0;
+    }
+    // a^254 via bit-chain squaring: a^(2 + 4 + 8 + 16 + 32 + 64 + 128).
+    let a2 = aes8_mul_const(a, a);
+    let a4 = aes8_mul_const(a2, a2);
+    let a8 = aes8_mul_const(a4, a4);
+    let a16 = aes8_mul_const(a8, a8);
+    let a32 = aes8_mul_const(a16, a16);
+    let a64 = aes8_mul_const(a32, a32);
+    let a128 = aes8_mul_const(a64, a64);
+    let t = aes8_mul_const(a2, a4);
+    let t = aes8_mul_const(t, a8);
+    let t = aes8_mul_const(t, a16);
+    let t = aes8_mul_const(t, a32);
+    let t = aes8_mul_const(t, a64);
+    aes8_mul_const(t, a128)
+}
+
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+const fn rij_mul_const(a: u64, b: u64, bits: u32) -> u64 {
+    if bits == 8 {
+        return aes8_mul_const(a as u8, b as u8) as u64;
+    }
+    let h = bits / 2;
+    let mask = (1u64 << h) - 1;
+    let a0 = a & mask;
+    let a1 = (a >> h) & mask;
+    let b0 = b & mask;
+    let b1 = (b >> h) & mask;
+    let c0 = 0x20u64 << (h - 8);
+    let p00 = rij_mul_const(a0, b0, h);
+    let p11 = rij_mul_const(a1, b1, h);
+    let ps = rij_mul_const(a0 ^ a1, b0 ^ b1, h);
+    let lo = p00 ^ rij_mul_const(p11, c0, h);
+    let hi = ps ^ p00;
+    lo | (hi << h)
+}
+
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+const fn rij_inv_const(a: u64, bits: u32) -> u64 {
+    if a == 0 {
+        return 0;
+    }
+    if bits == 8 {
+        return aes8_inv_const(a as u8) as u64;
+    }
+    let h = bits / 2;
+    let mask = (1u64 << h) - 1;
+    let a0 = a & mask;
+    let a1 = (a >> h) & mask;
+    let c0 = 0x20u64 << (h - 8);
+    let a0_plus_a1 = a0 ^ a1;
+    let a1_sq = rij_mul_const(a1, a1, h);
+    let norm = rij_mul_const(a0, a0_plus_a1, h) ^ rij_mul_const(a1_sq, c0, h);
+    let inv_norm = rij_inv_const(norm, h);
+    let lo = rij_mul_const(a0_plus_a1, inv_norm, h);
+    let hi = rij_mul_const(a1, inv_norm, h);
+    lo | (hi << h)
+}
+
+#[must_use]
+const fn fp_mul_const(a: u64, b: u64, bits: u32) -> u64 {
+    if bits == 1 {
+        return (a & 1) & (b & 1);
+    }
+    let h = bits / 2;
+    let mask = (1u64 << h) - 1;
+    let a0 = a & mask;
+    let a1 = (a >> h) & mask;
+    let b0 = b & mask;
+    let b1 = (b >> h) & mask;
+    let c1 = 1u64 << (h / 2);
+    let p00 = fp_mul_const(a0, b0, h);
+    let p11 = fp_mul_const(a1, b1, h);
+    let ps = fp_mul_const(a0 ^ a1, b0 ^ b1, h);
+    let mid = ps ^ p00 ^ p11;
+    let lo = p00 ^ p11;
+    let hi = mid ^ fp_mul_const(p11, c1, h);
+    lo | (hi << h)
+}
+
+#[must_use]
+const fn fp_inv_const(a: u64, bits: u32) -> u64 {
+    if a == 0 {
+        return 0;
+    }
+    if bits == 1 {
+        return a & 1;
+    }
+    let h = bits / 2;
+    let mask = (1u64 << h) - 1;
+    let a0 = a & mask;
+    let a1 = (a >> h) & mask;
+    let c1 = 1u64 << (h / 2);
+    let conj0 = a0 ^ fp_mul_const(c1, a1, h);
+    let a1_sq = fp_mul_const(a1, a1, h);
+    let norm = fp_mul_const(a0, conj0, h) ^ a1_sq;
+    let inv_norm = fp_inv_const(norm, h);
+    let lo = fp_mul_const(conj0, inv_norm, h);
+    let hi = fp_mul_const(a1, inv_norm, h);
+    lo | (hi << h)
+}
+
+#[must_use]
+const fn fp_mul_alpha_const(a: u64, bits: u32) -> u64 {
+    let h = bits / 2;
+    let mask = (1u64 << h) - 1;
+    let a0 = a & mask;
+    let a1 = (a >> h) & mask;
+    let c1 = 1u64 << (h / 2);
+    let lo = a1;
+    let hi = a0 ^ fp_mul_const(a1, c1, h);
+    lo | (hi << h)
+}
+
+macro_rules! impl_shipped_binary_tower_const {
+    (
+        $field:ty,
+        $base:ty,
+        $w:ty,
+        $base_w:ty,
+        $ctor:ident,
+        $deg:literal,
+        $bytes:literal,
+        $raw_mask:expr,
+        $half_mask:expr,
+        $mul_fn:ident,
+        $inv_fn:ident
+    ) => {
+        /// Preserved 4.x inherent `const fn` arithmetic and conversions.
+        impl Elem<$field> {
+            /// Canonicalizes a raw lane word into `0..2^DEGREE`.
+            #[inline]
+            #[must_use]
+            pub const fn from_raw(raw: $w) -> Self {
+                Self::$ctor(raw & $raw_mask)
+            }
+
+            /// Returns the canonical raw lane word in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn to_raw(self) -> $w {
+                self.raw
+            }
+
+            /// Decodes a little-endian byte array into a canonical element in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; $bytes]) -> Self {
+                Self::from_raw(<$w>::from_le_bytes(bytes))
+            }
+
+            /// Encodes this element into a little-endian byte array in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn to_bytes(self) -> [u8; $bytes] {
+                self.raw.to_le_bytes()
+            }
+
+            /// Packs two canonical base-subfield components `[lo, hi]` in `const`.
+            #[inline]
+            #[must_use]
+            #[allow(clippy::cast_lossless)]
+            pub const fn from_components(components: [Elem<$base>; 2]) -> Self {
+                let lo = (components[0].raw as $w) & $half_mask;
+                let hi = (components[1].raw as $w) & $half_mask;
+                Self::$ctor(lo | (hi << ($deg / 2)))
+            }
+
+            /// Splits this element into `[lo, hi]` base-subfield components in `const`.
+            #[inline]
+            #[must_use]
+            #[allow(clippy::cast_possible_truncation)]
+            pub const fn to_components(self) -> [Elem<$base>; 2] {
+                let lo = Elem::<$base>::from_raw((self.raw & $half_mask) as $base_w);
+                let hi =
+                    Elem::<$base>::from_raw(((self.raw >> ($deg / 2)) & $half_mask) as $base_w);
+                [lo, hi]
+            }
+
+            /// Returns `self` (already canonicalized).
+            #[inline]
+            #[must_use]
+            pub const fn canonical(self) -> Self {
+                self
+            }
+
+            /// Returns `true` when `self == 0`.
+            #[inline]
+            #[must_use]
+            pub const fn is_zero(self) -> bool {
+                self.raw == 0
+            }
+
+            /// Returns `true` when `self == 1`.
+            #[inline]
+            #[must_use]
+            pub const fn is_one(self) -> bool {
+                self.raw == 1
+            }
+
+            /// Adds two elements in characteristic 2 (`self ^ rhs`) in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn add(self, rhs: Self) -> Self {
+                Self::$ctor(self.raw ^ rhs.raw)
+            }
+
+            /// Subtracts `rhs` from `self` in characteristic 2 (`self ^ rhs`) in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn sub(self, rhs: Self) -> Self {
+                Self::$ctor(self.raw ^ rhs.raw)
+            }
+
+            /// Negates `self` in characteristic 2 (`self`) in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn neg(self) -> Self {
+                self
+            }
+
+            /// Multiplies two elements in `const`.
+            #[inline]
+            #[must_use]
+            #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+            pub const fn mul(self, rhs: Self) -> Self {
+                Self::$ctor($mul_fn(self.raw as u64, rhs.raw as u64, $deg) as $w)
+            }
+
+            /// Squares `self` in `const`.
+            #[inline]
+            #[must_use]
+            pub const fn square(self) -> Self {
+                self.mul(self)
+            }
+
+            /// Computes multiplicative inverse in `const` (`inv(0) == 0`).
+            #[inline]
+            #[must_use]
+            #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+            pub const fn inv(self) -> Self {
+                Self::$ctor($inv_fn(self.raw as u64, $deg) as $w)
+            }
+
+            /// Computes `self * rhs.inv()` in `const` (`x / 0 == 0`).
+            #[inline]
+            #[must_use]
+            pub const fn div(self, rhs: Self) -> Self {
+                self.mul(rhs.inv())
+            }
+
+            /// Raises `self` to `exponent` in `const` (`0^0 == 1`).
+            #[must_use]
+            pub const fn const_pow(self, exponent: Nat<'_>) -> Self {
+                let bits = exponent.bits();
+                let mut acc = Self::ONE;
+                let mut base = self;
+                let mut i = 0u32;
+                while i < bits {
+                    if exponent.bit(i) {
+                        acc = acc.mul(base);
+                    }
+                    if i + 1 < bits {
+                        base = base.square();
+                    }
+                    i += 1;
+                }
+                acc
+            }
+        }
+    };
+}
+
+impl_shipped_binary_tower_const!(
+    Rijndael16,
+    Aes8,
+    u16,
+    u8,
+    const_from_packed_u16,
+    16,
+    2,
+    u16::MAX,
+    0xFF,
+    rij_mul_const,
+    rij_inv_const
+);
+impl_shipped_binary_tower_const!(
+    Rijndael32,
+    Rijndael16,
+    u32,
+    u16,
+    const_from_packed_u32,
+    32,
+    4,
+    u32::MAX,
+    0xFFFF,
+    rij_mul_const,
+    rij_inv_const
+);
+impl_shipped_binary_tower_const!(
     Rijndael64,
-};
-pub use crate::field::binary::{
-    AES, BinaryDegree, BinaryField, BinaryRepr, Cantor, Normal, Polynomial, RS,
-};
+    Rijndael32,
+    u64,
+    u32,
+    const_from_packed_u64,
+    64,
+    8,
+    u64::MAX,
+    0xFFFF_FFFF,
+    rij_mul_const,
+    rij_inv_const
+);
+
+impl_shipped_binary_tower_const!(
+    FanPaar2,
+    Gf1,
+    u8,
+    u8,
+    const_from_packed_u8,
+    2,
+    1,
+    0x03,
+    0x01,
+    fp_mul_const,
+    fp_inv_const
+);
+impl_shipped_binary_tower_const!(
+    FanPaar4,
+    FanPaar2,
+    u8,
+    u8,
+    const_from_packed_u8,
+    4,
+    1,
+    0x0F,
+    0x03,
+    fp_mul_const,
+    fp_inv_const
+);
+impl_shipped_binary_tower_const!(
+    FanPaar8,
+    FanPaar4,
+    u8,
+    u8,
+    const_from_packed_u8,
+    8,
+    1,
+    0xFF,
+    0x0F,
+    fp_mul_const,
+    fp_inv_const
+);
+impl_shipped_binary_tower_const!(
+    FanPaar16,
+    FanPaar8,
+    u16,
+    u8,
+    const_from_packed_u16,
+    16,
+    2,
+    u16::MAX,
+    0xFF,
+    fp_mul_const,
+    fp_inv_const
+);
+impl_shipped_binary_tower_const!(
+    FanPaar32,
+    FanPaar16,
+    u32,
+    u16,
+    const_from_packed_u32,
+    32,
+    4,
+    u32::MAX,
+    0xFFFF,
+    fp_mul_const,
+    fp_inv_const
+);
+impl_shipped_binary_tower_const!(
+    FanPaar64,
+    FanPaar32,
+    u64,
+    u32,
+    const_from_packed_u64,
+    64,
+    8,
+    u64::MAX,
+    0xFFFF_FFFF,
+    fp_mul_const,
+    fp_inv_const
+);
+
+impl Elem<FanPaar8> {
+    /// Multiplies `self` by the extension indeterminate `alpha` (`0x10`) in `const`.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn mul_alpha(self) -> Self {
+        Self::const_from_packed_u8(fp_mul_alpha_const(self.raw as u64, 8) as u8)
+    }
+}
+
+impl Elem<FanPaar16> {
+    /// Multiplies `self` by the extension indeterminate `alpha` (`0x0100`) in `const`.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn mul_alpha(self) -> Self {
+        Self::const_from_packed_u16(fp_mul_alpha_const(self.raw as u64, 16) as u16)
+    }
+}
+
+impl Elem<FanPaar32> {
+    /// Multiplies `self` by the extension indeterminate `alpha` (`0x0001_0000`) in `const`.
+    #[inline]
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn mul_alpha(self) -> Self {
+        Self::const_from_packed_u32(fp_mul_alpha_const(self.raw as u64, 32) as u32)
+    }
+}

@@ -1,7 +1,6 @@
 // expect: error[E0576]
-use fgf::binary::{BinaryField, Polynomial};
-use fgf::FiniteField;
+use fgf::binary::{Aes8, BinaryField};
 
-fn probe() {
-    let _ = <FiniteField<2, 8, Polynomial<0x11B>> as BinaryField>::DESCRIPTION;
+pub fn probe() {
+    let _ = <Aes8 as BinaryField>::ZERO_STORAGE;
 }

@@ -1,8 +1,7 @@
 // expect: is private
+// expect-code: E0624
 use fgf::Field;
 
-// The prime-readout hook sits in the crate-private supertrait: generic
-// downstream code bounded by `Field` cannot call it.
-fn hook<F: Field>(raw: F::Raw) -> Option<u64> {
-    F::to_prime(raw)
+fn probe<F: Field>(x: F::Storage) -> F::Raw {
+    F::to_raw_storage(x)
 }

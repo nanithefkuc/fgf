@@ -1,0 +1,336 @@
+//! Each field type's own laws, encodings, and packed surface.
+//!
+//! Five rows cover the extension surface: GF(49) as `t^2 - 3` and GF(343) as
+//! `t^3 - 2` over the residue row at seven (component storage, quadratic
+//! and cubic relations, norm-form and Euclid inversion), GF(p^2) as
+//! `t^2 + 4` over the Mersenne fold row, a packed GF(2^16) as
+//! `t^2 + t + 0x21` over the AES byte field, and a padded packed GF(2^4)
+//! as `t^2 + t + omega` over GF(4). Exhaustive products, inverses, and
+//! component round trips of the odd rows, GF(343) included, live in the
+//! `reference` sibling module.
+
+use super::{Gf49, Gf343, Sample};
+
+use fgf::binary::Aes8;
+use fgf::extension::{ExtensionField, QuadMersenne31};
+use fgf::prime::Mersenne31;
+use fgf::{Backend, Elem, FieldBuffer, FieldElem, backend_for, ops};
+
+fgf::field! {
+    /// GF(p^2) as `t^2 + 4` over Mersenne31.
+    pub MersenneSquare = extension(Mersenne31, [4, 0]);
+    /// Packed GF(2^16) as `t^2 + t + 0x21` over `Aes8`.
+    pub Packed16 = extension(Aes8, [0x21, 0x01], storage = packed);
+    /// Flat GF(4) = `x^2 + x + 1`.
+    pub Gf4 = binary(7);
+    /// Packed GF(2^4) as `t^2 + t + omega` over `Gf4`.
+    pub Padded4 = extension(Gf4, [2, 1], storage = packed);
+}
+
+/// Builds one extension element from raw base-component values.
+macro_rules! comp {
+    ($row:ty, $degree:literal, [$($value:expr),* $(,)?]) => {
+        <$row as ExtensionField<$degree>>::from_components([
+            $(Elem::<<$row as ExtensionField<$degree>>::Base>::from_raw($value)),*
+        ])
+    };
+}
+
+/// Unpacks `$source` into `$destination` and checks each element against
+/// `$expected`, paired with `$rows`.
+macro_rules! unpacked_eq {
+    ($source:expr, $destination:expr, $rows:expr, |$element:ident, $pair:ident| $expected:expr) => {{
+        ops::unpack($destination, $source);
+        for (&$element, &$pair) in $destination.iter().zip($rows.iter()) {
+            assert!($expected);
+        }
+    }};
+}
+
+/// Independent shift-reduce product under the byte modulus `reduction`,
+/// reduced whenever `top` (the modulus's highest bit) appears.
+fn byte_mul(top: u16, reduction: u16, a: u8, b: u8) -> u8 {
+    let (mut a, mut b) = (u16::from(a), u16::from(b));
+    let mut product = 0u16;
+    while b != 0 {
+        if b & 1 == 1 {
+            product ^= a;
+        }
+        b >>= 1;
+        a <<= 1;
+        if a & top != 0 {
+            a ^= reduction;
+        }
+    }
+    product as u8
+}
+
+/// `(a0 + a1 t)(b0 + b1 t)` over a degree-two byte-field extension with
+/// `t^2 = t + constant`, which folds the high component into both.
+fn quad_mul(base: fn(u8, u8) -> u8, constant: u8, a: (u8, u8), b: (u8, u8)) -> (u8, u8) {
+    let low = base(a.0, b.0);
+    let cross = base(a.0, b.1) ^ base(a.1, b.0);
+    let high = base(a.1, b.1);
+    (low ^ base(high, constant), cross ^ high)
+}
+
+/// GF(2^8) product under the AES polynomial, and `(a0 + a1 t)(b0 + b1 t)`
+/// over the AES field with `t^2 = t + 0x21`.
+fn packed16_mul_ref(a: (u8, u8), b: (u8, u8)) -> (u8, u8) {
+    quad_mul(|x, y| byte_mul(0x100, 0x11B, x, y), 0x21, a, b)
+}
+
+/// `(a0 + a1 t)(b0 + b1 t)` over GF(4) under `x^2 + x + 1`, with
+/// `t^2 = t + omega`, `omega = 2`.
+fn padded4_mul_ref(a: (u8, u8), b: (u8, u8)) -> (u8, u8) {
+    quad_mul(|x, y| byte_mul(0x4, 0x7, x, y), 2, a, b)
+}
+
+#[test]
+#[rustfmt::skip]
+fn gf49_inverses_relation_bytes_and_backend() {
+    const ONE: Elem<Gf49> = Elem::<Gf49>::ONE;
+    for re in 0..7u8 {
+        for im in 0..7u8 {
+            let element = comp!(Gf49, 2, [re, im]);
+            assert_eq!(element * element.inv(), if element.is_zero() { Elem::ZERO } else { ONE });
+            let components = <Gf49 as ExtensionField<2>>::to_components(element);
+            assert_eq!(<Gf49 as ExtensionField<2>>::from_components(components), element);
+        }
+    }
+    // Total arithmetic, pow, distributivity, and negation conventions.
+    let a = comp!(Gf49, 2, [3, 5]);
+    assert!(Elem::<Gf49>::ZERO.inv().is_zero());
+    assert_eq!(a / Elem::<Gf49>::ZERO, Elem::<Gf49>::ZERO);
+    assert_eq!(Elem::<Gf49>::ZERO.pow(0), ONE);
+    assert_eq!(a.pow(0), ONE);
+    assert_eq!(a * (a.square() + a), a * a.square() + a * a);
+    assert_eq!(a + -a, Elem::<Gf49>::ZERO);
+    assert_eq!(a.pow(49 - 1), ONE);
+    // The defining relation `t^2 = 3`, so `t^2 + 4 = 0` over GF(7).
+    let t = comp!(Gf49, 2, [0, 1]);
+    let square = <Gf49 as ExtensionField<2>>::to_components(t * t);
+    assert_eq!((square[0].to_raw(), square[1].to_raw()), (3, 0));
+    assert_eq!(t.square() + comp!(Gf49, 2, [4, 0]), Elem::<Gf49>::ZERO);
+    // The base lane is one byte at characteristic seven, so both components
+    // fit two bytes.
+    assert_eq!(<Gf49 as FieldBuffer>::BYTES, 2);
+    let b = comp!(Gf49, 2, [6, 2]);
+    let mut bytes = [0u8; 2];
+    <Gf49 as FieldBuffer>::encode(&mut bytes, b);
+    assert_eq!(<Gf49 as FieldBuffer>::decode(&bytes), b);
+    assert_eq!(backend_for::<Gf49>(), Backend::Scalar);
+
+    let coeff = b.inv();
+    let mut row = [0u8; 4];
+    ops::pack(&mut row, &[ONE, b]);
+    let before = row;
+    ops::mul_add(&mut row, coeff, &before);
+    let mut unpacked = [Elem::<Gf49>::ZERO; 2];
+    ops::unpack(&mut unpacked, &row);
+    // `mul_add` accumulates: `1 + coeff` and `b + coeff*b`.
+    assert_eq!((unpacked[0], unpacked[1]), (ONE + coeff, b + coeff * b));
+}
+
+#[test]
+#[rustfmt::skip]
+fn gf343_relation_holds() {
+    // `t^3 = 2` holds at the indeterminate; exhaustive products, inverses, and
+    // component round trips against the reference live in `reference`.
+    let t = comp!(Gf343, 3, [0, 1, 0]);
+    assert_eq!(t * t * t, comp!(Gf343, 3, [2, 0, 0]));
+}
+
+#[test]
+#[rustfmt::skip]
+fn mersenne_square_inverses_relation_bytes() {
+    const ONE: Elem<MersenneSquare> = Elem::<MersenneSquare>::ONE;
+    assert_eq!(<MersenneSquare as FieldBuffer>::BYTES, 8);
+    let mut sample = Sample { state: 0xC0FF_EE01 };
+    for _ in 0..500 {
+        let re = (sample.next() % 0x7FFF_FFFF) as u32;
+        let im = (sample.next() % 0x7FFF_FFFF) as u32;
+        let a = comp!(MersenneSquare, 2, [re, im]);
+        assert_eq!(a * a.inv(), if a.is_zero() { Elem::ZERO } else { ONE });
+        let mut bytes = [0u8; 8];
+        <MersenneSquare as FieldBuffer>::encode(&mut bytes, a);
+        assert_eq!(<MersenneSquare as FieldBuffer>::decode(&bytes), a);
+    }
+    // The defining relation `t^2 = -4`.
+    let t = comp!(MersenneSquare, 2, [0, 1]);
+    assert_eq!(t * t, -comp!(MersenneSquare, 2, [4, 0]));
+}
+
+#[test]
+#[rustfmt::skip]
+fn packed16_matches_reference_exhaustively() {
+    // Every element against the reference on rotated partners, and the full
+    // field on the inverse identity.
+    const ONE: Elem<Packed16> = Elem::<Packed16>::ONE;
+    for word in 0u16..=u16::MAX {
+        let a = Elem::<Packed16>::from_raw(word);
+        assert_eq!(a * a.inv(), if a.is_zero() { Elem::ZERO } else { ONE });
+        let partner = word.rotate_left(7);
+        let expected = packed16_mul_ref((word as u8, (word >> 8) as u8), (partner as u8, (partner >> 8) as u8));
+        assert_eq!(
+            <Packed16 as ExtensionField<2>>::to_components(a * Elem::<Packed16>::from_raw(partner)),
+            [Elem::<Aes8>::from_raw(expected.0), Elem::<Aes8>::from_raw(expected.1)]
+        );
+    }
+}
+
+#[test]
+#[rustfmt::skip]
+fn packed16_relation_bytes_backend() {
+    // `t^2 + t + 0x21 = 0` at `t`; the components round-trip through the word.
+    let t = comp!(Packed16, 2, [0, 1]);
+    assert_eq!(t.square() + t + comp!(Packed16, 2, [0x21, 0]), Elem::<Packed16>::ZERO);
+    let components = <Packed16 as ExtensionField<2>>::to_components(t);
+    assert_eq!(<Packed16 as ExtensionField<2>>::from_components(components), t);
+    // The byte form is the little-endian word.
+    assert_eq!(<Packed16 as FieldBuffer>::BYTES, 2);
+    let mut bytes = [0u8; 2];
+    <Packed16 as FieldBuffer>::encode(&mut bytes, t);
+    assert_eq!(bytes, 0x0100u16.to_le_bytes());
+    assert_eq!(<Packed16 as FieldBuffer>::decode(&bytes), t);
+    assert_eq!(backend_for::<Packed16>(), Backend::Scalar);
+
+    let mut row = [0u8; 4];
+    ops::pack(&mut row, &[Elem::<Packed16>::ONE, t]);
+    let before = row;
+    ops::mul_add(&mut row, t, &before);
+    let mut unpacked = [Elem::<Packed16>::ZERO; 2];
+    ops::unpack(&mut unpacked, &row);
+    // `mul_add` accumulates: `1 + t` and `t + t^2`.
+    assert_eq!((unpacked[0], unpacked[1]), (Elem::<Packed16>::ONE + t, t + t * t));
+}
+
+#[test]
+#[rustfmt::skip]
+fn padded4_matches_reference_and_clears_padding() {
+    for word in 0u8..=0x0F {
+        let a = Elem::<Padded4>::from_raw(word);
+        assert_eq!(a.to_raw(), word);
+        // Construction clears padding bits.
+        assert_eq!(Elem::<Padded4>::from_raw(word | 0xF0).to_raw(), word);
+        for other in 0u8..=0x0F {
+            let b = Elem::<Padded4>::from_raw(other);
+            let expected = padded4_mul_ref((word & 3, word >> 2), (other & 3, other >> 2));
+            assert_eq!(
+                <Padded4 as ExtensionField<2>>::to_components(a * b),
+                [Elem::<Gf4>::from_raw(expected.0), Elem::<Gf4>::from_raw(expected.1)]
+            );
+        }
+        assert_eq!(a * a.inv(), if a.is_zero() { Elem::ZERO } else { Elem::<Padded4>::ONE });
+    }
+    // The defining relation `t^2 + t + omega = 0` at `t`.
+    let t = comp!(Padded4, 2, [0, 1]);
+    assert_eq!(t.square() + t + comp!(Padded4, 2, [2, 0]), Elem::<Padded4>::ZERO);
+}
+
+/// Exercise the checked packed surface over one odd-characteristic and one
+/// packed binary row, against element-level expectations.
+#[test]
+#[rustfmt::skip]
+fn packed_surface_matches_element_arithmetic() {
+    let rows: Vec<(Elem<Gf49>, Elem<Gf49>)> = [(6u8, 2u8), (3, 5), (1, 0)]
+        .iter()
+        .map(|&(re, im)| (comp!(Gf49, 2, [re, im]), comp!(Gf49, 2, [im, re])))
+        .collect();
+    const LANE: usize = <Gf49 as FieldBuffer>::BYTES;
+    let mut buffer = [0u8; 3 * LANE];
+    let flat: Vec<Elem<Gf49>> = rows.iter().map(|pair| pair.0).collect();
+    ops::pack(&mut buffer, &flat);
+    let mut unpacked = [Elem::<Gf49>::ZERO; 3];
+
+    // Elementwise addition and subtraction.
+    let mut sum = buffer;
+    ops::add_assign::<Gf49>(&mut sum, &buffer);
+    unpacked_eq!(&sum, &mut unpacked, &rows, |element, pair| element == pair.0 + pair.0);
+    ops::sub_assign::<Gf49>(&mut sum, &buffer);
+    unpacked_eq!(&sum, &mut unpacked, &rows, |element, pair| element == pair.0);
+
+    // Broadcast-scalar addition and subtraction.
+    let shift = rows[1].1;
+    ops::add_assign_scalar::<Gf49>(&mut sum, shift);
+    unpacked_eq!(&sum, &mut unpacked, &rows, |element, pair| element == pair.0 + shift);
+    ops::sub_assign_scalar::<Gf49>(&mut sum, shift);
+    unpacked_eq!(&sum, &mut unpacked, &rows, |element, pair| element == pair.0);
+
+    // Overwrite scaling and accumulating scaling.
+    let mut scaled = buffer;
+    ops::mul_into::<Gf49>(&mut scaled, shift, &buffer);
+    unpacked_eq!(&scaled, &mut unpacked, &rows, |element, pair| element == shift * pair.0);
+    ops::mul_add::<Gf49>(&mut scaled, shift, &buffer);
+    unpacked_eq!(&scaled, &mut unpacked, &rows, |element, pair| element == shift * pair.0 + shift * pair.0);
+    ops::mul_assign::<Gf49>(&mut scaled, shift);
+    unpacked_eq!(&scaled, &mut unpacked, &rows, |element, pair| element == shift * (shift * pair.0 + shift * pair.0));
+
+    // Elementwise multiplication.
+    let mut product = buffer;
+    ops::mul_elementwise_into::<Gf49>(&mut product, &buffer, &buffer);
+    unpacked_eq!(&product, &mut unpacked, &rows, |element, pair| element == pair.0 * pair.0);
+
+    // The scatter shape: two coefficients from one source row.
+    let mut scattered = [0u8; 2 * LANE];
+    ops::mul_add_scatter::<Gf49>(&mut scattered, LANE, &flat[1..3], &buffer[..LANE]);
+    ops::unpack(&mut unpacked[..2], &scattered);
+    assert_eq!((unpacked[0], unpacked[1]), (flat[1] * flat[0], flat[2] * flat[0]));
+
+    // The gather shape: two sources into one row.
+    let mut gathered = [0u8; LANE];
+    ops::mul_add_gather::<Gf49>(&mut gathered, &flat[1..3], &[&buffer[..LANE], &buffer[LANE..2 * LANE]]);
+    ops::unpack(&mut unpacked[..1], &gathered);
+    assert_eq!(unpacked[0], flat[1] * flat[0] + flat[2] * flat[1]);
+
+    // The matrix shape: one term of three coefficients into three two-element
+    // rows, overwriting the destination.
+    let mut matrix = [0u8; 3 * 2 * LANE];
+    ops::mul_into_matrix::<Gf49>(&mut matrix, 2 * LANE, 3, &[(&flat[0..3], &buffer[..2 * LANE])]);
+    let mut columns = [Elem::<Gf49>::ZERO; 6];
+    ops::unpack(&mut columns, &matrix);
+    for row in 0..3 {
+        assert_eq!((columns[2 * row], columns[2 * row + 1]), (flat[row] * flat[0], flat[row] * flat[1]));
+    }
+
+    // The offset-addressed gather matches in-place addition.
+    let mut region = [0u8; 4 * LANE];
+    region[..2 * LANE].copy_from_slice(&buffer[..2 * LANE]);
+    let source = region;
+    ops::add_gather_offsets::<Gf49>(&mut region[2 * LANE..], &[0, 0], &source);
+    ops::unpack(&mut unpacked[..2], &region[2 * LANE..]);
+    assert_eq!((unpacked[0], unpacked[1]), (flat[0] + flat[0], flat[1] + flat[1]));
+
+    // The same surface on the packed binary row: XOR addition and word lanes.
+    let packed_rows = [Elem::<Packed16>::from_raw(0x1234), Elem::<Packed16>::from_raw(0x0F0F)];
+    let mut packed_buffer = [0u8; 4];
+    ops::pack(&mut packed_buffer, &packed_rows);
+    let packed_source = packed_buffer;
+    ops::add_assign::<Packed16>(&mut packed_buffer, &packed_source);
+    let mut packed_out = [Elem::<Packed16>::ZERO; 2];
+    ops::unpack(&mut packed_out, &packed_buffer);
+    assert_eq!((packed_out[0].to_raw(), packed_out[1].to_raw()), (0, 0));
+    ops::mul_elementwise_into::<Packed16>(&mut packed_buffer, &packed_source, &packed_source);
+    ops::unpack(&mut packed_out, &packed_buffer);
+    assert_eq!(packed_out, [packed_rows[0] * packed_rows[0], packed_rows[1] * packed_rows[1]]);
+}
+
+/// `QuadMersenne31` names the quadratic extension row over Mersenne31 and
+/// satisfies `ExtensionField<2, Base = Mersenne31>`.
+#[test]
+fn quad_mersenne31_satisfies_extension_field_over_mersenne31() {
+    fn check<F: ExtensionField<2, Base = Mersenne31>>() {
+        assert_eq!(F::DEGREE, 2);
+    }
+    check::<QuadMersenne31>();
+    let x = Elem::<QuadMersenne31>::from_raw([3, 5]);
+    let comps = QuadMersenne31::to_components(x);
+    assert_eq!(
+        comps,
+        [
+            Elem::<Mersenne31>::from_raw(3),
+            Elem::<Mersenne31>::from_raw(5)
+        ]
+    );
+    assert_eq!(QuadMersenne31::from_components(comps), x);
+}

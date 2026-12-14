@@ -70,6 +70,8 @@ mod registry;
 mod scalar;
 #[path = "surfaces/spread.rs"]
 mod spread;
+#[path = "surfaces/views_and_ints.rs"]
+mod views_and_ints;
 
 use registry::{Case, CaseCtx};
 
@@ -170,6 +172,7 @@ fn build_registry() {
     details_math::register();
     details_maps::register();
     missing_calls::register();
+    views_and_ints::register();
     registry::add(control_case("exit"));
 }
 

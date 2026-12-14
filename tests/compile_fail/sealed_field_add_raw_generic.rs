@@ -1,6 +1,7 @@
 // expect: is private
+// expect-code: E0624
 use fgf::Field;
 
-fn probe<F: Field>(left: F::Raw, right: F::Raw) -> F::Raw {
-    F::add_raw(left, right)
+fn probe<F: Field>(left: F::Storage, right: F::Storage) -> F::Storage {
+    F::add_storage(left, right)
 }

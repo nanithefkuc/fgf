@@ -153,7 +153,7 @@ fn element<F: FieldBuffer>(seed: u64) -> Elem<F> {
     // Keep timed coefficients off the zero and one shortcuts so a cell
     // measures the multiply path rather than the dispatch fast paths.
     if value.is_zero() || value.is_one() {
-        <Elem<F> as FieldElem>::from_index(2).unwrap_or(value)
+        <Elem<F> as FieldElem>::from_index(2u64).unwrap_or(value)
     } else {
         value
     }
@@ -759,16 +759,18 @@ fn add_butterfly_stage<F: FieldBuffer>(
     family: &'static str,
 ) {
     for (operation, prep, row_len, half, blocks) in [
-        ("butterfly_dit_stage", "unprepared", 16, 8, 8),
-        ("butterfly_dit_stage", "unprepared", 32, 8, 8),
-        ("butterfly_dit_stage", "unprepared", 64, 8, 8),
-        ("butterfly_dit_stage", "unprepared", MID, 8, 8),
-        ("butterfly_dit_stage_with", "prepared", 16, 8, 8),
-        ("butterfly_dit_stage_with", "prepared", 32, 8, 8),
-        ("butterfly_dit_stage_with", "prepared", 64, 8, 8),
-        ("butterfly_dit_stage_with", "prepared", MID, 8, 8),
-        ("butterfly_dit_stage", "unprepared", 64, 32, 2),
-        ("butterfly_dit_stage", "unprepared", 64, 33, 2),
+        ("butterfly_dit_assign_rows", "unprepared", 16, 8, 8),
+        ("butterfly_dit_assign_rows", "unprepared", 32, 8, 8),
+        ("butterfly_dit_assign_rows", "unprepared", 64, 8, 8),
+        ("butterfly_dit_assign_rows", "unprepared", MID, 8, 8),
+        ("butterfly_dit_assign_rows_with", "prepared", 16, 8, 8),
+        ("butterfly_dit_assign_rows_with", "prepared", 32, 8, 8),
+        ("butterfly_dit_assign_rows_with", "prepared", 64, 8, 8),
+        ("butterfly_dit_assign_rows_with", "prepared", MID, 8, 8),
+        ("butterfly_dit_assign_rows", "unprepared", 64, 32, 2),
+        ("butterfly_dit_assign_rows", "unprepared", 64, 33, 2),
+        ("butterfly_dif_assign_rows", "unprepared", 64, 8, 8),
+        ("butterfly_dif_assign_rows_with", "prepared", 64, 8, 8),
     ] {
         push_butterfly::<F>(
             cells, field, family, operation, prep, row_len, half, blocks, 0,
@@ -1283,6 +1285,7 @@ pub fn registry() -> Vec<Cell> {
     add_field::<fields::ResidueU8High>(&mut cells, fields::RESIDUE_251, fields::FAMILY_PRIME);
     add_field::<fields::ResidueU32>(&mut cells, fields::RESIDUE_1E9P7, fields::FAMILY_PRIME);
     add_field::<fields::ResidueU64>(&mut cells, fields::RESIDUE_MAX, fields::FAMILY_PRIME);
+    add_field::<fields::ResidueU128>(&mut cells, fields::RESIDUE_127BIT, fields::FAMILY_PRIME);
     add_field::<fgf::prime::Mersenne31>(&mut cells, fields::M31, fields::FAMILY_M31);
     add_field::<fgf::prime::Goldilocks>(&mut cells, fields::GOLDILOCKS, fields::FAMILY_GDL);
     add_field::<fgf::extension::QuadMersenne31>(&mut cells, fields::QM31, fields::FAMILY_M31);
@@ -1540,6 +1543,7 @@ fn run_rows<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
 fn run_butterfly<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
     let seed = seed_for(&cell.id);
     let half = cell.rows / 2;
+    let half_bytes = half * cell.row_len;
     let len = cell.rows * cell.row_len * cell.sources;
     let rows = Aligned::from_packed::<F>(len, seed ^ 0xB0, Role::Dst, cell.align_offset);
     let mut state = seed ^ 0xB1;
@@ -1547,22 +1551,60 @@ fn run_butterfly<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
         .map(|_| element::<F>(fixture::lcg(&mut state)))
         .collect();
     match cell.operation {
-        "butterfly_dit_stage" => run_case(
+        "butterfly_dit_assign_rows" => run_case(
             cell,
             ctx,
             rows.duplicate(),
-            |expected| oracle::butterfly_dit_stage::<F>(expected, cell.row_len, &twiddles),
-            |rows| ops::butterfly_dit_stage::<F>(rows, cell.row_len, &twiddles),
+            |expected| oracle::butterfly_rows::<F>(expected, cell.row_len, &twiddles, true),
+            |rows| {
+                for block in rows.chunks_exact_mut(2 * half_bytes) {
+                    let (lo, hi) = block.split_at_mut(half_bytes);
+                    ops::butterfly_dit_assign_rows::<F>(lo, hi, cell.row_len, &twiddles);
+                }
+            },
         ),
-        "butterfly_dit_stage_with" => {
+        "butterfly_dit_assign_rows_with" => {
             let prepared = ops::CoeffVec::<F>::new(&twiddles);
             let view = prepared.as_ref();
             run_case(
                 cell,
                 ctx,
                 rows.duplicate(),
-                |expected| oracle::butterfly_dit_stage::<F>(expected, cell.row_len, &twiddles),
-                |rows| ops::butterfly_dit_stage_with::<F>(rows, cell.row_len, view),
+                |expected| oracle::butterfly_rows::<F>(expected, cell.row_len, &twiddles, true),
+                |rows| {
+                    for block in rows.chunks_exact_mut(2 * half_bytes) {
+                        let (lo, hi) = block.split_at_mut(half_bytes);
+                        ops::butterfly_dit_assign_rows_with::<F>(lo, hi, cell.row_len, view);
+                    }
+                },
+            )
+        }
+        "butterfly_dif_assign_rows" => run_case(
+            cell,
+            ctx,
+            rows.duplicate(),
+            |expected| oracle::butterfly_rows::<F>(expected, cell.row_len, &twiddles, false),
+            |rows| {
+                for block in rows.chunks_exact_mut(2 * half_bytes) {
+                    let (lo, hi) = block.split_at_mut(half_bytes);
+                    ops::butterfly_dif_assign_rows::<F>(lo, hi, cell.row_len, &twiddles);
+                }
+            },
+        ),
+        "butterfly_dif_assign_rows_with" => {
+            let prepared = ops::CoeffVec::<F>::new(&twiddles);
+            let view = prepared.as_ref();
+            run_case(
+                cell,
+                ctx,
+                rows.duplicate(),
+                |expected| oracle::butterfly_rows::<F>(expected, cell.row_len, &twiddles, false),
+                |rows| {
+                    for block in rows.chunks_exact_mut(2 * half_bytes) {
+                        let (lo, hi) = block.split_at_mut(half_bytes);
+                        ops::butterfly_dif_assign_rows_with::<F>(lo, hi, cell.row_len, view);
+                    }
+                },
             )
         }
         other => panic!("unregistered butterfly operation {other:?}"),

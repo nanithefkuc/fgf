@@ -1,15 +1,9 @@
 // expect: Embedding requires the source degree to divide the target degree
 // expect-code: E0080
-//! The degree contract of `from_images` rejects the reverse pair before
-//! any image is read, whatever sequence the caller supplies.
-use fgf::FiniteField;
-use fgf::binary::{AES, Polynomial, Rijndael16};
-use fgf::extension::Extension;
-use fgf::maps::Embedding;
+use fgf::binary::{Aes8, Rijndael16};
+use fgf::maps::{Embedding, ImageError};
+use fgf::{Elem, FieldElem};
 
-type Gf16 = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-type Aes = FiniteField<2, 8, Polynomial<AES>>;
-
-pub fn probe() {
-    let _ = Embedding::<Gf16, Aes>::from_images(&[]);
+pub fn probe() -> Result<Embedding<Rijndael16, Aes8>, ImageError> {
+    Embedding::<Rijndael16, Aes8>::from_images(&[Elem::<Aes8>::ONE, Elem::<Aes8>::ONE])
 }

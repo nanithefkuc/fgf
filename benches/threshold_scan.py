@@ -1407,60 +1407,25 @@ def _override(item_class: str, unit: str, axis: str, routes: str, citation: str 
 
 OVERRIDES: dict[str, dict] = {
     # Storage layout and representation constants.
-    "src/field/extension/storage.rs::impl StorageBuffer for Components::BYTES": _override(
-        STRUCTURAL, "bytes", "element width", ""
-    ),
-    "src/field/extension/storage.rs::impl StorageBuffer for Components::STORAGE_BITS": _override(
-        STRUCTURAL, "other", "element bit width", ""
-    ),
-    "src/kernel/tables.rs::IDENTITY_MAP": _override(STRUCTURAL, "other", "representation map", ""),
     "src/kernel/tables.rs::RIJNDAEL16_B": _override(STRUCTURAL, "other", "representation map", ""),
-    "src/kernel/tables.rs::impl ByteReprData for Cantor::AES_MAP_FORWARD": _override(
-        STRUCTURAL, "other", "representation map", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Cantor::AES_MAP_INVERSE": _override(
-        STRUCTURAL, "other", "representation map", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Cantor::REDUCTION_LOW": _override(
-        STRUCTURAL, "other", "reduction constant", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Normal::AES_MAP_FORWARD": _override(
-        STRUCTURAL, "other", "representation map", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Normal::AES_MAP_INVERSE": _override(
-        STRUCTURAL, "other", "representation map", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Normal::REDUCTION_LOW": _override(
-        STRUCTURAL, "other", "reduction constant", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Polynomial::AES_MAP_FORWARD": _override(
-        STRUCTURAL, "other", "representation map", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Polynomial::AES_MAP_INVERSE": _override(
-        STRUCTURAL, "other", "representation map", ""
-    ),
-    "src/kernel/tables.rs::impl ByteReprData for Polynomial::REDUCTION_LOW": _override(
-        STRUCTURAL, "other", "reduction constant", ""
-    ),
-    "src/kernel/x86/goldilocks.rs::P": _override(STRUCTURAL, "other", "modulus", ""),
-    "src/kernel/x86/goldilocks.rs::PM1": _override(STRUCTURAL, "other", "modulus minus one", ""),
-    "src/kernel/x86/goldilocks.rs::EPS": _override(STRUCTURAL, "other", "modulus mask", ""),
-    "src/kernel/x86/goldilocks/avx2.rs::SIGN": _override(STRUCTURAL, "other", "lane sign bit", ""),
-    "src/kernel/x86/goldilocks/avx2.rs::SHIFTED_P": _override(
+    "src/kernel/x86_64/goldilocks.rs::P": _override(STRUCTURAL, "other", "modulus", ""),
+    "src/kernel/x86_64/goldilocks.rs::PM1": _override(STRUCTURAL, "other", "modulus minus one", ""),
+    "src/kernel/x86_64/goldilocks.rs::EPS": _override(STRUCTURAL, "other", "modulus mask", ""),
+    "src/kernel/x86_64/goldilocks/avx2.rs::SIGN": _override(STRUCTURAL, "other", "lane sign bit", ""),
+    "src/kernel/x86_64/goldilocks/avx2.rs::SHIFTED_P": _override(
         STRUCTURAL, "other", "modulus offset", ""
     ),
-    "src/kernel/x86/goldilocks/avx512.rs::ODD_LANES": _override(
+    "src/kernel/x86_64/goldilocks/avx512.rs::ODD_LANES": _override(
         STRUCTURAL, "lanes", "lane mask", ""
     ),
-    "src/kernel/x86/goldilocks/sse42.rs::M32": _override(STRUCTURAL, "other", "modulus mask", ""),
-    "src/kernel/x86/mersenne31.rs::P": _override(STRUCTURAL, "other", "modulus", ""),
-    "src/kernel/x86/quad_mersenne31/avx512.rs::ODD_LANES": _override(
+    "src/kernel/x86_64/goldilocks/sse42.rs::M32": _override(STRUCTURAL, "other", "modulus mask", ""),
+    "src/kernel/x86_64/mersenne31.rs::P": _override(STRUCTURAL, "other", "modulus", ""),
+    "src/kernel/x86_64/quad_mersenne31/avx512.rs::ODD_LANES": _override(
         STRUCTURAL, "lanes", "lane mask", ""
     ),
     "src/ops/bits/count.rs::fn weight::SEGMENT_BITS": _override(
         STRUCTURAL, "count", "segment length", ""
     ),
-    "src/ops/recip.rs::SCRATCH_BYTES": _override(STRUCTURAL, "bytes", "scratch size", ""),
     # Routing thresholds.
     "src/kernel/routing.rs::XOR_INLINE_MAX": _override(
         ROUTING, "bytes", "buffer length", "inline scalar XOR <-> dispatched SIMD XOR"
@@ -1536,65 +1501,62 @@ OVERRIDES: dict[str, dict] = {
         ROUTING, "bytes", "row length", "unpeeled scatter <-> peeled AVX-512 scatter"
     ),
     # Kernel tuning parameters and schedules.
-    "src/kernel/x86.rs::PREFETCH_MIN": _override(
+    "src/kernel/x86_64.rs::PREFETCH_MIN": _override(
         TUNING, "bytes", "destination length", "prefetch branch"
     ),
-    "src/kernel/x86.rs::PREFETCH_AHEAD": _override(
+    "src/kernel/x86_64.rs::PREFETCH_AHEAD": _override(
         TUNING, "bytes", "prefetch distance", "prefetch distance"
     ),
-    "src/kernel/x86/gf16.rs::TERM_TILE": _override(
+    "src/kernel/x86_64/gf16.rs::TERM_TILE": _override(
         TUNING, "terms", "terms per resolved tile", "gather and matrix term tile"
     ),
-    "src/kernel/x86/gf16/avx512.rs::fn matrix_group::TERM_BLOCK": _override(
+    "src/kernel/x86_64/gf16/avx512.rs::fn matrix_group::TERM_BLOCK": _override(
         TUNING, "terms", "terms per destination block", "matrix term block"
     ),
-    "src/kernel/x86/gf16/gfni/gather.rs::SOURCE_GROUP": _override(
+    "src/kernel/x86_64/gf16/gfni/gather.rs::SOURCE_GROUP": _override(
         TUNING, "count", "sources per register group", "source register group"
     ),
-    "src/kernel/x86/gf16/gfni/matrix.rs::TERM_BLOCK": _override(
+    "src/kernel/x86_64/gf16/gfni/matrix.rs::TERM_BLOCK": _override(
         TUNING, "terms", "terms per destination block", "matrix term block"
     ),
-    "src/kernel/x86/gf8.rs::RESOLVE_CHUNK": _override(
+    "src/kernel/x86_64/gf8.rs::RESOLVE_CHUNK": _override(
         TUNING, "terms", "terms per resolve chunk", "coefficient resolve chunk"
     ),
-    "src/kernel/x86/gf8.rs::MATRIX_COLUMN_BLOCK": _override(
+    "src/kernel/x86_64/gf8.rs::MATRIX_COLUMN_BLOCK": _override(
         TUNING, "bytes", "column block", "whole-row <-> column-blocked matrix walk"
     ),
-    "src/kernel/x86/gf8/rows.rs::FEW_TERMS": _override(
+    "src/kernel/x86_64/gf8/rows.rs::FEW_TERMS": _override(
         TUNING, "terms", "term count", "four-row <-> six-row row group"
     ),
-    "src/kernel/x86/gf8/rows.rs::MAX_GROUP_ROWS": _override(
+    "src/kernel/x86_64/gf8/rows.rs::MAX_GROUP_ROWS": _override(
         TUNING, "rows", "row group width", "row group width"
     ),
-    "src/kernel/x86/gf8/rows.rs::THREE_LANE_MIN_TERMS": _override(
+    "src/kernel/x86_64/gf8/rows.rs::THREE_LANE_MIN_TERMS": _override(
         TUNING, "terms", "term count", "two-lane <-> three-lane row group"
     ),
-    "src/kernel/x86/gf8/rows.rs::THREE_LANE_MIN_ROW": _override(
+    "src/kernel/x86_64/gf8/rows.rs::THREE_LANE_MIN_ROW": _override(
         TUNING, "bytes", "row length", "two-lane <-> three-lane row group"
     ),
-    "src/kernel/x86/gf8/rows.rs::THREE_LANE_MAX_ROW": _override(
+    "src/kernel/x86_64/gf8/rows.rs::THREE_LANE_MAX_ROW": _override(
         TUNING, "bytes", "row length", "three-lane <-> two-lane row group"
     ),
-    "src/kernel/x86/gf8/rows.rs::MATRIX_PREFETCH_DISTANCE": _override(
+    "src/kernel/x86_64/gf8/rows.rs::MATRIX_PREFETCH_DISTANCE": _override(
         TUNING, "bytes", "prefetch distance", "prefetch distance"
     ),
-    "src/kernel/x86/gf8/rows.rs::MATRIX_PREFETCH_MIN": _override(
+    "src/kernel/x86_64/gf8/rows.rs::MATRIX_PREFETCH_MIN": _override(
         TUNING, "bytes", "row length", "prefetch branch"
     ),
-    "src/kernel/x86/mersenne31/avx512.rs::SCREEN_LANES": _override(
+    "src/kernel/x86_64/mersenne31/avx512.rs::SCREEN_LANES": _override(
         TUNING, "lanes", "lanes per screen group", "register screening group"
     ),
-    "src/kernel/x86/quad_mersenne31/avx512.rs::SCREEN_LANES": _override(
+    "src/kernel/x86_64/quad_mersenne31/avx512.rs::SCREEN_LANES": _override(
         TUNING, "lanes", "lanes per screen group", "register screening group"
     ),
-    "src/kernel/x86/residue/avx2/matrix.rs::TILE": _override(
+    "src/kernel/x86_64/residue/avx2/matrix.rs::TILE": _override(
         TUNING, "rows", "outputs per delayed tile", "delayed tile width"
     ),
-    "src/kernel/x86/residue/avx512/matrix.rs::TILE": _override(
+    "src/kernel/x86_64/residue/avx512/matrix.rs::TILE": _override(
         TUNING, "rows", "outputs per delayed tile", "delayed tile width"
-    ),
-    "src/ops/recip.rs::CHUNK_ELEMS": _override(
-        TUNING, "elements", "elements per batch chunk", "batch inversion chunk"
     ),
     # Routing thresholds written as literals.
     "src/kernel/routing.rs::GF8_NIBBLE_MUL_ASSIGN_MIN": _override(
@@ -1664,67 +1626,67 @@ OVERRIDES: dict[str, dict] = {
         ROUTING, "lanes", "row length in lanes", "scalar <-> AVX2 elementwise multiply"
     ),
     # Tuning literals.
-    "src/kernel/x86/gf8.rs::fn column_blocked::cmp:nrows==3:right": _override(
+    "src/kernel/x86_64/gf8.rs::fn column_blocked::cmp:nrows==3:right": _override(
         TUNING, "rows", "output row count", "whole-row <-> column-blocked matrix walk"
     ),
-    "src/kernel/x86/gf8.rs::fn column_blocked::cmp:nrows>4:right": _override(
+    "src/kernel/x86_64/gf8.rs::fn column_blocked::cmp:nrows>4:right": _override(
         TUNING, "rows", "output row count", "whole-row <-> column-blocked matrix walk"
     ),
-    "src/kernel/x86/gf8/gfni/gather.rs::fn mul_add_gather_gfni::cmp:dst.len()<128:right": _override(
+    "src/kernel/x86_64/gf8/gfni/gather.rs::fn mul_add_gather_gfni::cmp:dst.len()<128:right": _override(
         TUNING, "bytes", "destination length", "fused native tail <-> generic tail"
     ),
-    "src/kernel/x86/gf8/gfni/gather.rs::fn mul_add_gather_gfni::cmp:coeffs.count()>2:right": _override(
+    "src/kernel/x86_64/gf8/gfni/gather.rs::fn mul_add_gather_gfni::cmp:coeffs.count()>2:right": _override(
         TUNING, "count", "source count", "fused native tail <-> generic tail"
     ),
-    "src/kernel/x86/gf8/gfni/gather.rs::fn mul_add_gather_gfni::cmp:remainder.trailing_zeros()>=5:right": _override(
+    "src/kernel/x86_64/gf8/gfni/gather.rs::fn mul_add_gather_gfni::cmp:remainder.trailing_zeros()>=5:right": _override(
         TUNING, "count", "remainder alignment exponent", "fused native tail <-> generic tail"
     ),
-    "src/kernel/x86/gf8/avx512/matrix.rs::fn matrix_at_block::cmp:2<=nrows:left": _override(
+    "src/kernel/x86_64/gf8/avx512/matrix.rs::fn matrix_at_block::cmp:2<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "two-row group <-> one-row group"
     ),
-    "src/kernel/x86/gf8/avx512/matrix.rs::fn matrix_at_block::cmp:4<=nrows:left": _override(
+    "src/kernel/x86_64/gf8/avx512/matrix.rs::fn matrix_at_block::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
-    "src/kernel/x86/gf8/avx512/matrix.rs::fn matrix_block::cmp:2<=nrows:left": _override(
+    "src/kernel/x86_64/gf8/avx512/matrix.rs::fn matrix_block::cmp:2<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "two-row group <-> one-row group"
     ),
-    "src/kernel/x86/gf8/avx512/matrix.rs::fn matrix_block::cmp:4<=nrows:left": _override(
+    "src/kernel/x86_64/gf8/avx512/matrix.rs::fn matrix_block::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
-    "src/kernel/x86/gf16/avx512.rs::fn mul_add_matrix_avx512_with::cmp:2<=nrows:left": _override(
+    "src/kernel/x86_64/gf16/avx512.rs::fn matrix_walk::cmp:2<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "two-row group <-> one-row group"
     ),
-    "src/kernel/x86/gf16/avx512.rs::fn mul_add_matrix_avx512_with::cmp:4<=nrows:left": _override(
+    "src/kernel/x86_64/gf16/avx512.rs::fn matrix_walk::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
-    "src/kernel/x86/gf16/gfni/matrix.rs::fn mul_add_matrix_gfni_with::cmp:2<=nrows:left": _override(
+    "src/kernel/x86_64/gf16/gfni/matrix.rs::fn matrix_walk::cmp:2<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "two-row group <-> one-row group"
     ),
-    "src/kernel/x86/gf16/gfni/matrix.rs::fn mul_add_matrix_gfni_with::cmp:4<=nrows:left": _override(
+    "src/kernel/x86_64/gf16/gfni/matrix.rs::fn matrix_walk::cmp:4<=nrows:left": _override(
         TUNING, "rows", "remaining row count", "four-row group <-> smaller group"
     ),
-    "src/kernel/x86/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==1:right": _override(
+    "src/kernel/x86_64/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==1:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==3:right": _override(
+    "src/kernel/x86_64/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==3:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==4:right": _override(
+    "src/kernel/x86_64/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled==4:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled>=2:right": _override(
+    "src/kernel/x86_64/gf8/avx512/scatter.rs::fn mul_add_scatter_impl::cmp:filled>=2:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled==1:right": _override(
+    "src/kernel/x86_64/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled==1:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled==3:right": _override(
+    "src/kernel/x86_64/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled==3:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled==4:right": _override(
+    "src/kernel/x86_64/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled==4:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
-    "src/kernel/x86/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled>=2:right": _override(
+    "src/kernel/x86_64/gf8/gfni/scatter.rs::fn mul_add_scatter_impl::cmp:filled>=2:right": _override(
         TUNING, "count", "cohort fill", "partial cohort <-> full cohort"
     ),
 }

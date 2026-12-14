@@ -13,7 +13,7 @@
 use std::hint::black_box;
 
 use fgf::binary::BinaryField;
-use fgf::{Elem, FieldBuffer, ops};
+use fgf::{Elem, FieldBuffer, Nat, ops};
 use fgf::{Field, FieldElem};
 
 use crate::fields::{self, for_each_binary_bulk_field, for_each_bulk_field};
@@ -95,7 +95,7 @@ const API_EMPTY_ROUTES: &[&str] = &[
 
 /// Deterministic coefficient excluding shortcut values where possible.
 fn coeff<F: Field>(label: &str) -> Elem<F> {
-    if F::ORDER == 2 {
+    if F::ORDER == Nat::from_u64(2) {
         return <Elem<F> as FieldElem>::ONE;
     }
     let mut seed = seed_for(label);
@@ -165,7 +165,7 @@ fn bulk_case<F: FieldBuffer>(
         Some(size) => format!("bulk/{op}/{size}/{label}"),
         None => format!("bulk/{op}/{label}"),
     };
-    let unit = F::ORDER == 2;
+    let unit = F::ORDER == Nat::from_u64(2);
     let no_op = op == "zero-coeff" || (unit && matches!(op, "mul-assign" | "mul-assign-prepared"));
     let operation = match (unit, op) {
         (_, "zero-coeff") => "mul-add (zero no-op)".to_string(),
@@ -631,7 +631,7 @@ fn register_div_elementwise<F: FieldBuffer>(label: &'static str) {
                 let expected: Vec<_> = fixture::lanes::<F>(&ora)
                     .into_iter()
                     .zip(fixture::lanes::<F>(&orb))
-                    .map(|(x, y)| x.div(y))
+                    .map(|(x, y)| x / y)
                     .collect();
                 ops::div_elementwise_into::<F>(&mut got, &ora, &orb);
                 let mut encoded = vec![0u8; got.len()];
@@ -668,7 +668,7 @@ fn register_div_elementwise_assign<F: FieldBuffer>(label: &'static str) {
                 let expected: Vec<_> = fixture::lanes::<F>(&dividend)
                     .into_iter()
                     .zip(fixture::lanes::<F>(&orb))
-                    .map(|(x, y)| x.div(y))
+                    .map(|(x, y)| x / y)
                     .collect();
                 ops::div_elementwise_assign::<F>(&mut got, &orb);
                 let mut encoded = vec![0u8; got.len()];

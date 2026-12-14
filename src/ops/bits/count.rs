@@ -1,8 +1,8 @@
 //! Population count and inner product over the live bits.
 
 use super::geometry::{check_holds, check_pair};
-use crate::field::binary::Polynomial;
-use crate::field::{Elem, FiniteField};
+use crate::binary::Gf1;
+use crate::field::Elem;
 use crate::kernel::gf1;
 
 /// Hamming weight of the live bits `[0, bits)`.
@@ -76,18 +76,32 @@ pub fn is_zero(buf: &[u8], bits: usize) -> bool {
 /// The GF(2) inner product of two packed vectors: the parity of
 /// `popcount(a & b)` over the live bits.
 ///
-/// Returned as an [`Elem`] over GF(2) as
-/// [`FiniteField<2, 1, Polynomial<3>>`](crate::FiniteField); use
-/// [`is_one`](crate::FieldElem::is_one) to test it. Padding bits
-/// contribute nothing.
+/// Returned as an [`Elem`] over GF(2) ([`Gf1`]); use
+/// [`is_one`](crate::FieldElem::is_one) or equality with
+/// [`FieldElem::ONE`](crate::FieldElem::ONE) to test it. Padding bits and
+/// surplus bytes beyond `bits` contribute nothing.
 ///
 /// # Panics
 /// Panics if the slices differ in length or are shorter than
 /// [`bytes_for`](super::bytes_for)`(bits)`.
+///
+/// # Examples
+///
+/// ```
+/// use fgf::{Elem, FieldElem, binary::Gf1, ops::bits};
+///
+/// // Bits 0 and 2 are both set (even parity -> ZERO); bit 7 is dirty padding.
+/// let a = [0b1000_0101u8];
+/// let b = [0b1000_0111u8];
+/// assert_eq!(bits::dot_product(&a, &b, 7), Elem::<Gf1>::ZERO);
+///
+/// // Over 3 bits where only bit 0 matches, parity is ONE.
+/// assert!(bits::dot_product(&[0b0000_0001], &[0b0000_0101], 3).is_one());
+/// ```
 #[must_use]
-pub fn dot_product(a: &[u8], b: &[u8], bits: usize) -> Elem<FiniteField<2, 1, Polynomial<3>>> {
+pub fn dot_product(a: &[u8], b: &[u8], bits: usize) -> Elem<Gf1> {
     check_pair("bits::dot_product", "a", a.len(), "b", b.len());
     check_holds("bits::dot_product", "a", a.len(), bits);
     #[allow(clippy::cast_possible_truncation)] // parity is exactly 0 or 1
-    Elem::<FiniteField<2, 1, Polynomial<3>>>::from_raw(gf1::parity(a, b, bits) as u8)
+    Elem::<Gf1>::from_raw(gf1::parity(a, b, bits) as u8)
 }

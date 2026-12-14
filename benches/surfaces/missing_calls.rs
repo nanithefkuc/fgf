@@ -1,39 +1,26 @@
 //! Separate timed cases for stable public callables whose timed bodies no
-//! other panel carries: the direct isomorphism constructors and the
-//! generator accessor, the prepared-collection accessors, and the one-shot
-//! tuple-terms matrix overwrite over every bulk-kernel presentation.
-//!
-//! Map and collection work runs scalar arithmetic and reports the `scalar`
-//! backend; each accessor case times one call over a container
-//! built outside the timer. The one-shot matrix case runs 4 KiB rows with
-//! four sources and three outputs; coefficient preparation and the
-//! independent per-lane scalar oracle stay outside the timer, and every
-//! timed call overwrites a nonzero-seeded destination.
+//! other panel carries: canonical isomorphism constructors and image counts,
+//! prepared-collection accessors, scratch-backed inversion, and one-shot
+//! tuple-terms matrix overwrite.
 
 use std::hint::black_box;
 
 use fgf::maps::{Embedding, Isomorphism};
 use fgf::ops::{CoeffMatrix, CoeffVec};
-use fgf::{Elem, FieldBuffer, ops};
-use fgf::{Field, FieldElem};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, Nat, ops};
 
 use crate::fields::{self, Gf2p8Aes, Gf2p8Rs, Gf2p16Rijndael, for_each_bulk_field};
 use crate::fixture;
 use crate::registry::{self, Case, CaseCtx, Scope};
 use crate::scalar::seed_for;
 
-/// Fixed row size of the one-shot matrix overwrite, rounded down to whole
-/// elements.
 const ROW_TARGET: usize = 4096;
-/// Sources feeding one bulk matrix call.
 const SOURCES: usize = 4;
-/// Output rows of one bulk matrix call.
 const OUTPUTS: usize = 3;
-/// Prepared coefficients behind one collection accessor case.
 const VIEW_LEN: usize = 8;
 
-const API_ISO_NEW: &[&str] = &["fgf::maps::Isomorphism::new"];
-const API_GENERATOR_COUNT: &[&str] = &["fgf::maps::Embedding::generator_count"];
+const API_ISO_CANONICAL: &[&str] = &["fgf::maps::Isomorphism::canonical"];
+const API_IMAGE_COUNT: &[&str] = &["fgf::maps::Embedding::image_count"];
 const API_COEFFVEC_IS_EMPTY: &[&str] = &["fgf::ops::CoeffVec::is_empty"];
 const API_COEFFVEC_GET: &[&str] = &["fgf::ops::CoeffVec::get"];
 const API_COEFFVEC_VALUES: &[&str] = &["fgf::ops::CoeffVec::values"];
@@ -42,29 +29,25 @@ const API_COEFFMATRIX_OUTPUT_COUNT: &[&str] = &["fgf::ops::CoeffMatrix::output_c
 const API_COEFFMATRIX_IS_EMPTY: &[&str] = &["fgf::ops::CoeffMatrix::is_empty"];
 const API_COEFFMATRIX_TO_SOURCE_MAJOR: &[&str] = &["fgf::ops::CoeffMatrix::to_source_major"];
 const API_MATRIX_INTO_ONE_SHOT: &[&str] = &["fgf::ops::mul_into_matrix"];
-const API_BATCH_INVERT_ASSIGN: &[&str] = &["fgf::ops::batch_invert_assign_scratch"];
-const API_BATCH_INVERT_INTO: &[&str] = &["fgf::ops::batch_invert_into_scratch"];
+const API_INV_ASSIGN_SCRATCH: &[&str] = &["fgf::ops::inv_assign_scratch"];
 
-/// Elements in flight for one batch-inversion steady case.
 const BATCH_LEN: usize = 32;
 
 fn row_bytes<F: FieldBuffer>() -> usize {
     ROW_TARGET - ROW_TARGET % F::BYTES
 }
 
-/// The scalar backend name every map and collection record reports.
 fn scalar_backend() -> String {
     fields::scalar_backend_name()
 }
 
-/// A deterministic element of `S` from the case seed.
 fn sample<S: Field>(case: &str) -> Elem<S> {
     let mut seed = seed_for(case);
-    let index = u128::from(fixture::lcg(&mut seed)) % S::ORDER.max(1);
-    <Elem<S> as FieldElem>::from_index(index).expect("index below ORDER")
+    let raw = u128::from(fixture::lcg(&mut seed));
+    let index = S::ORDER.to_u128().map_or(raw, |ord| raw % ord.max(1));
+    <Elem<S> as FieldElem>::from_index(Nat::from_u128(index)).expect("index below ORDER")
 }
 
-/// Deterministic coefficients rejecting zero and, above GF(2), one.
 fn nontrivial_coeffs<F: Field>(label: &str, count: usize) -> Vec<Elem<F>> {
     use FieldElem as _;
     let mut seed = seed_for(label);
@@ -74,7 +57,7 @@ fn nontrivial_coeffs<F: Field>(label: &str, count: usize) -> Vec<Elem<F>> {
         if candidate.is_zero() {
             continue;
         }
-        if F::ORDER > 2 && candidate == <Elem<F> as FieldElem>::ONE {
+        if F::ORDER > Nat::from_u64(2) && candidate == <Elem<F> as FieldElem>::ONE {
             continue;
         }
         out.push(candidate);
@@ -82,8 +65,6 @@ fn nontrivial_coeffs<F: Field>(label: &str, count: usize) -> Vec<Elem<F>> {
     out
 }
 
-/// Independent overwrite oracle: `out[j] = sum_t coeff_sets[t][j] * srcs[t]`,
-/// computed per lane with `Elem` arithmetic and packed for byte comparison.
 fn overwrite_oracle<F: FieldBuffer>(
     outputs: usize,
     lanes: usize,
@@ -106,7 +87,6 @@ fn overwrite_oracle<F: FieldBuffer>(
     expected
 }
 
-/// One registered map case on the canonical AES-to-RS pair.
 fn add_map_case(
     op: &'static str,
     scope: Scope,
@@ -117,7 +97,7 @@ fn add_map_case(
     run: fn(&Case, &CaseCtx),
 ) {
     registry::add(Case {
-        case: format!("maps/direct-{op}/gf2p8-aes->gf2p8-rs"),
+        case: format!("scalar/missing-map-{op}/gf2p8-aes->gf2p8-rs"),
         api,
         field: "gf2p8-aes->gf2p8-rs".to_string(),
         operation: op.to_string(),
@@ -132,7 +112,6 @@ fn add_map_case(
     });
 }
 
-/// One registered query-scope case with zero logical bytes.
 fn add_query_case(
     case: String,
     field: &str,
@@ -157,13 +136,9 @@ fn add_query_case(
     });
 }
 
-fn run_iso_new<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
+fn run_iso_canonical<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
     {
-        let iso = Isomorphism::<S, T>::new();
+        let iso = Isomorphism::<S, T>::canonical().expect("canonical map exists");
         let x = sample::<S>(&case.case);
         let y = sample::<S>(&format!("{}/probe", case.case));
         assert_eq!(
@@ -173,40 +148,36 @@ where
             case.case
         );
         assert_eq!(
-            iso.apply(x.add(y)),
-            iso.apply(x).add(iso.apply(y)),
+            iso.apply(x + y),
+            iso.apply(x) + iso.apply(y),
             "{}: additive homomorphism",
             case.case
         );
         assert_eq!(
-            iso.apply(x.mul(y)),
-            iso.apply(x).mul(iso.apply(y)),
+            iso.apply(x * y),
+            iso.apply(x) * iso.apply(y),
             "{}: multiplicative homomorphism",
             case.case
         );
     }
     let backend = scalar_backend();
     registry::time(case, ctx, &backend, || {
-        let iso = Isomorphism::<S, T>::new();
+        let iso = Isomorphism::<S, T>::canonical().expect("canonical map exists");
         fixture::observe(iso.to_images().len());
     });
 }
 
-fn run_generator_count<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let iso = Isomorphism::<S, T>::new();
+fn run_image_count<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let emb = Embedding::<S, T>::canonical().expect("canonical embedding exists");
     assert_eq!(
-        Embedding::<S, T>::generator_count(),
-        iso.to_images().len(),
-        "{}: generator count matches the canonical image count",
+        Embedding::<S, T>::image_count(),
+        emb.to_images().len(),
+        "{}: image count matches the canonical image count",
         case.case
     );
     let backend = scalar_backend();
     registry::time(case, ctx, &backend, || {
-        fixture::observe(Embedding::<S, T>::generator_count());
+        fixture::observe(Embedding::<S, T>::image_count());
     });
 }
 
@@ -254,14 +225,12 @@ fn run_coeffvec_get(case: &Case, ctx: &CaseCtx) {
 fn run_coeffvec_values(case: &Case, ctx: &CaseCtx) {
     let cs = nontrivial_coeffs::<Gf2p16Rijndael>(&case.case, VIEW_LEN);
     let prepared = CoeffVec::<Gf2p16Rijndael>::new(&cs);
-    {
-        let collected: Vec<Elem<Gf2p16Rijndael>> = prepared.values().collect();
-        assert_eq!(
-            collected, cs,
-            "{}: values reproduce the coefficients in order",
-            case.case
-        );
-    }
+    let collected: Vec<Elem<Gf2p16Rijndael>> = prepared.values().collect();
+    assert_eq!(
+        collected, cs,
+        "{}: values reproduce coefficients",
+        case.case
+    );
     let backend = scalar_backend();
     registry::time(case, ctx, &backend, || {
         let _ = fixture::observe(black_box(&prepared).values());
@@ -272,14 +241,12 @@ fn run_coeffvecref_values(case: &Case, ctx: &CaseCtx) {
     let cs = nontrivial_coeffs::<Gf2p16Rijndael>(&case.case, VIEW_LEN);
     let prepared = CoeffVec::<Gf2p16Rijndael>::new(&cs);
     let view = prepared.as_ref();
-    {
-        let collected: Vec<Elem<Gf2p16Rijndael>> = view.values().collect();
-        assert_eq!(
-            collected, cs,
-            "{}: view values reproduce the coefficients in order",
-            case.case
-        );
-    }
+    let collected: Vec<Elem<Gf2p16Rijndael>> = view.values().collect();
+    assert_eq!(
+        collected, cs,
+        "{}: view values reproduce coefficients",
+        case.case
+    );
     let backend = scalar_backend();
     registry::time(case, ctx, &backend, || {
         let _ = fixture::observe(black_box(view).values());
@@ -324,22 +291,14 @@ fn run_coeffmatrix_is_empty(case: &Case, ctx: &CaseCtx) {
 fn run_coeffmatrix_to_source_major(case: &Case, ctx: &CaseCtx) {
     let cs = nontrivial_coeffs::<Gf2p16Rijndael>(&case.case, SOURCES * OUTPUTS);
     let matrix = CoeffMatrix::<Gf2p16Rijndael>::from_source_major(SOURCES, OUTPUTS, &cs);
-    {
-        let collected: Vec<Elem<Gf2p16Rijndael>> = matrix.to_source_major();
-        assert_eq!(
-            collected, cs,
-            "{}: to_source_major reproduces the source-major order",
-            case.case
-        );
-    }
+    let collected: Vec<Elem<Gf2p16Rijndael>> = matrix.to_source_major();
+    assert_eq!(collected, cs, "{}: source-major round trip", case.case);
     let backend = scalar_backend();
     registry::time(case, ctx, &backend, || {
         let _ = fixture::observe(black_box(&matrix).to_source_major());
     });
 }
 
-/// Deterministic batch entries with every fifth entry zero, so the zero
-/// shortcut and the shared inversion both run in the timed body.
 fn batch_case_values<F: Field>(case: &str) -> Vec<Elem<F>> {
     let mut seed = seed_for(case);
     let mut values = fixture::elements::<F>(BATCH_LEN, &mut seed);
@@ -351,12 +310,12 @@ fn batch_case_values<F: Field>(case: &str) -> Vec<Elem<F>> {
     values
 }
 
-fn run_batch_invert_assign<F: Field>(case: &Case, ctx: &CaseCtx) {
+fn run_inv_assign_scratch<F: Field>(case: &Case, ctx: &CaseCtx) {
     let values = batch_case_values::<F>(&case.case);
     let mut scratch = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
     {
         let mut got = values.clone();
-        ops::batch_invert_assign_scratch::<F>(&mut got, &mut scratch);
+        ops::inv_assign_scratch::<F>(&mut got, &mut scratch);
         for (index, value) in values.iter().enumerate() {
             assert_eq!(
                 got[index],
@@ -369,39 +328,11 @@ fn run_batch_invert_assign<F: Field>(case: &Case, ctx: &CaseCtx) {
     let mut got = values;
     let backend = scalar_backend();
     registry::time(case, ctx, &backend, || {
-        ops::batch_invert_assign_scratch::<F>(black_box(&mut got), black_box(&mut scratch));
+        ops::inv_assign_scratch::<F>(black_box(&mut got), black_box(&mut scratch));
         fixture::observe(got.len());
     });
 }
 
-fn run_batch_invert_into<F: Field>(case: &Case, ctx: &CaseCtx) {
-    let src = batch_case_values::<F>(&case.case);
-    let mut scratch = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
-    {
-        let mut got = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
-        ops::batch_invert_into_scratch::<F>(&mut got, &src, &mut scratch);
-        for (index, value) in src.iter().enumerate() {
-            assert_eq!(
-                got[index],
-                <Elem<F> as FieldElem>::inv(*value),
-                "{}: entry {index}",
-                case.case
-            );
-        }
-    }
-    let mut dst = vec![<Elem<F> as FieldElem>::ZERO; BATCH_LEN];
-    let backend = scalar_backend();
-    registry::time(case, ctx, &backend, || {
-        ops::batch_invert_into_scratch::<F>(
-            black_box(&mut dst),
-            black_box(&src),
-            black_box(&mut scratch),
-        );
-        fixture::observe(dst.len());
-    });
-}
-
-/// One registered steady case over the panel's batch-inversion field.
 fn add_batch_case(
     op: &'static str,
     api: &'static [&'static str],
@@ -424,10 +355,7 @@ fn add_batch_case(
     });
 }
 
-fn register_matrix_into_one_shot<F>(label: &'static str)
-where
-    F: FieldBuffer,
-{
+fn register_matrix_into_one_shot<F: FieldBuffer>(label: &'static str) {
     let row = row_bytes::<F>();
     let traffic = row * SOURCES * OUTPUTS;
     registry::add(Case {
@@ -479,26 +407,25 @@ where
     });
 }
 
-/// Register the missing-call panel: one separate timed case per stable
-/// callable whose timed body no other panel carries.
+/// Register the missing-call panel.
 pub fn register() {
     add_map_case(
-        "new",
+        "canonical",
         Scope::Setup,
-        API_ISO_NEW,
+        API_ISO_CANONICAL,
         1,
         1,
         1,
-        run_iso_new::<Gf2p8Aes, Gf2p8Rs>,
+        run_iso_canonical::<Gf2p8Aes, Gf2p8Rs>,
     );
     add_map_case(
-        "generator_count",
+        "image_count",
         Scope::Query,
-        API_GENERATOR_COUNT,
+        API_IMAGE_COUNT,
         1,
         0,
         0,
-        run_generator_count::<Gf2p8Aes, Gf2p8Rs>,
+        run_image_count::<Gf2p8Aes, Gf2p16Rijndael>,
     );
 
     add_query_case(
@@ -559,16 +486,10 @@ pub fn register() {
     );
 
     add_batch_case(
-        "invert-assign",
-        API_BATCH_INVERT_ASSIGN,
-        "batch inversion in place",
-        run_batch_invert_assign::<Gf2p16Rijndael>,
-    );
-    add_batch_case(
-        "invert-into",
-        API_BATCH_INVERT_INTO,
-        "batch inversion overwrite",
-        run_batch_invert_into::<Gf2p16Rijndael>,
+        "inv-assign-scratch",
+        API_INV_ASSIGN_SCRATCH,
+        "batch inversion in place with scratch",
+        run_inv_assign_scratch::<Gf2p16Rijndael>,
     );
 
     macro_rules! bulk {

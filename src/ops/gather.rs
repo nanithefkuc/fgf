@@ -36,12 +36,12 @@ use super::single::mul_into_with;
 /// two-slice operation in this crate.
 ///
 /// ```
-/// use fgf::{FiniteField, binary::{AES, Polynomial}, ops};
+/// use fgf::{binary::Aes8, ops};
 ///
 /// // Two 2-byte rows in one backing region, folded into `dst`.
 /// let region = [0x01u8, 0x02, 0x10, 0x20];
 /// let mut dst = [0x40u8, 0x80];
-/// ops::add_gather_offsets::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &[0, 2], &region);
+/// ops::add_gather_offsets::<Aes8>(&mut dst, &[0, 2], &region);
 /// assert_eq!(dst, [0x51, 0xa2]);
 /// ```
 #[inline]
@@ -85,14 +85,13 @@ pub fn add_gather_offsets<F: FieldBuffer>(dst: &mut [u8], offsets: &[u32], regio
 /// this crate.
 ///
 /// ```
-/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+/// use fgf::{Elem, FieldElem, binary::Aes8, ops};
 ///
-/// type F = FiniteField<2, 8, Polynomial<AES>>;
 /// // Two 2-byte rows in one backing region, weighted and folded.
 /// let region = [0x01u8, 0x02, 0x10, 0x20];
-/// let coeffs = [Elem::<F>::from_raw(0x02), Elem::<F>::ONE];
+/// let coeffs = [Elem::<Aes8>::from_raw(0x02), Elem::<Aes8>::ONE];
 /// let mut dst = [0u8; 2];
-/// ops::mul_add_gather_offsets::<F>(&mut dst, &coeffs, &[0, 2], &region);
+/// ops::mul_add_gather_offsets::<Aes8>(&mut dst, &coeffs, &[0, 2], &region);
 /// assert_eq!(dst, [0x12, 0x24]);
 /// ```
 pub fn mul_add_gather_offsets<F: FieldBuffer>(
@@ -152,14 +151,13 @@ pub fn mul_add_gather_offsets<F: FieldBuffer>(
 /// this crate.
 ///
 /// ```
-/// use fgf::{Elem, FiniteField, binary::{AES, Polynomial}, ops};
+/// use fgf::{Elem, FieldElem, binary::Aes8, ops};
 ///
-/// type F = FiniteField<2, 8, Polynomial<AES>>;
 /// // Two 2-byte rows in one backing region; the prior bytes are ignored.
 /// let region = [0x01u8, 0x02, 0x10, 0x20];
-/// let coeffs = [Elem::<F>::from_raw(0x02), Elem::<F>::ONE];
+/// let coeffs = [Elem::<Aes8>::from_raw(0x02), Elem::<Aes8>::ONE];
 /// let mut dst = [0xFFu8; 2];
-/// ops::mul_into_gather_offsets::<F>(&mut dst, &coeffs, &[0, 2], &region);
+/// ops::mul_into_gather_offsets::<Aes8>(&mut dst, &coeffs, &[0, 2], &region);
 /// assert_eq!(dst, [0x12, 0x24]);
 /// ```
 pub fn mul_into_gather_offsets<F: FieldBuffer>(
@@ -229,9 +227,9 @@ fn gather_offsets_chunks<F: FieldBuffer, const OVERWRITE: bool>(
         }
         let chunk = &coeffs[start..end];
         if OVERWRITE && start == 0 {
-            F::mul_into_gather(RawDispatch, dst, chunk, &srcs[..end - start]);
+            F::gather::<false, _>(RawDispatch, dst, &chunk, &srcs[..end - start]);
         } else {
-            F::mul_add_gather(RawDispatch, dst, chunk, &srcs[..end - start]);
+            F::gather::<true, _>(RawDispatch, dst, &chunk, &srcs[..end - start]);
         }
         start = end;
     }
@@ -267,7 +265,7 @@ pub fn mul_add_gather<F: FieldBuffer>(dst: &mut [u8], coeffs: &[Elem<F>], srcs: 
     if dst.is_empty() || srcs.is_empty() || coeffs.iter().all(|c| c.is_zero()) {
         return;
     }
-    F::mul_add_gather(RawDispatch, dst, coeffs, srcs);
+    F::gather::<true, _>(RawDispatch, dst, &coeffs, srcs);
 }
 
 /// Folds many sources into one row using prepared coefficients.
@@ -304,7 +302,7 @@ pub fn mul_add_gather_with<F: FieldBuffer>(
     if dst.is_empty() || srcs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
         return;
     }
-    F::mul_add_gather_plan(RawDispatch, dst, coeffs.values, coeffs.prepared, srcs);
+    F::gather::<true, _>(RawDispatch, dst, &coeffs, srcs);
 }
 
 /// Overwrites one row with a field dot product:
@@ -343,7 +341,7 @@ pub fn mul_into_gather<F: FieldBuffer>(dst: &mut [u8], coeffs: &[Elem<F>], srcs:
         mul_into::<F>(dst, *coeff, srcs[0]);
         return;
     }
-    F::mul_into_gather(RawDispatch, dst, coeffs, srcs);
+    F::gather::<false, _>(RawDispatch, dst, &coeffs, srcs);
 }
 
 /// Overwrites one row with a field dot product using prepared coefficients.
@@ -388,5 +386,5 @@ pub fn mul_into_gather_with<F: FieldBuffer>(
         mul_into_with::<F>(dst, &coeff, srcs[0]);
         return;
     }
-    F::mul_into_gather_plan(RawDispatch, dst, coeffs.values, coeffs.prepared, srcs);
+    F::gather::<false, _>(RawDispatch, dst, &coeffs, srcs);
 }

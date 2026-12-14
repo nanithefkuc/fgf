@@ -6,48 +6,38 @@
 //! `Isomorphism<S, T>` names the equal-degree map; construction and
 //! application allocate nothing, and repeated application reuses the
 //! stored images without rebuilding them. Stored images rebuild a map
-//! through `from_images`, and `then` composes inclusions by image
+//! through `from_images`, and `Compose::then` composes maps by image
 //! transport.
 
 #![forbid(unsafe_code)]
 
-use fgf::binary::Polynomial;
-use fgf::binary::{AES, RS};
-use fgf::maps::{Embedding, Isomorphism};
-use fgf::{Elem, FiniteField};
+use fgf::binary::{Aes8, FanPaar16, Gf1, Rijndael16, Rijndael64, Rs8};
+use fgf::maps::{Compose, Embedding, Isomorphism};
+use fgf::{Elem, FieldElem, field};
 
-// Callers name their own fields; the canonical `FiniteField<2, N, R>` type is the API.
-type Gf1 = fgf::FiniteField<2, 1, fgf::binary::Polynomial<3>>;
-type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
-type Gf64 = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::Rijndael64, 2>>;
-type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
-
-type Aes = FiniteField<2, 8, Polynomial<AES>>;
-type Nibble = FiniteField<2, 4, Polynomial<0x13>>;
+field! {
+    Nibble = binary(0x13);
+}
 
 fn main() {
     // Below the AES field the ladder inclusions are smallest-raw-root maps,
     // not literal byte relabelling: the indeterminate of x^4 + x + 1 lands
     // on 0x5C inside the AES field.
-    let small = Embedding::<Nibble, Aes>::new();
+    let small = Embedding::<Nibble, Aes8>::canonical().expect("ladder covers Nibble -> Aes8");
     let x = Elem::<Nibble>::from_raw(2);
     let image = small.embed(x);
-    assert_eq!(image, Elem::<Aes>::from_raw(0x5C));
+    assert_eq!(image, Elem::<Aes8>::from_raw(0x5C));
     assert!(small.contains(image));
     assert_eq!(small.restrict(image), Some(x));
-    assert_eq!(small.restrict(Elem::<Aes>::from_raw(2)), None);
+    assert_eq!(small.restrict(Elem::<Aes8>::from_raw(2)), None);
     println!("GF(16) x embeds into AES as {image}; the literal byte 2 is outside the image.");
 
     // Equal degree is a change of presentation. The AES-to-Reed-Solomon map
     // is a ring isomorphism: it preserves one and products, and the
     // inverse inverts it.
-    let involution =
-        Isomorphism::<FiniteField<2, 8, Polynomial<AES>>, FiniteField<2, 8, Polynomial<RS>>>::new();
-    let (a, b) = (Elem::<Aes>::from_raw(0x53), Elem::<Aes>::from_raw(0xca));
-    assert_eq!(
-        involution.apply(Elem::<Aes>::ONE),
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE
-    );
+    let involution = Isomorphism::<Aes8, Rs8>::canonical().expect("ladder covers Aes8 -> Rs8");
+    let (a, b) = (Elem::<Aes8>::from_raw(0x53), Elem::<Aes8>::from_raw(0xca));
+    assert_eq!(involution.apply(Elem::<Aes8>::ONE), Elem::<Rs8>::ONE);
     assert_eq!(
         involution.apply(a * b),
         involution.apply(a) * involution.apply(b)
@@ -61,37 +51,39 @@ fn main() {
 
     // Above the AES field, inclusions keep the base in the low component.
     // The relative Frobenius, trace, and norm come with the embedding.
-    let tower = Embedding::<Aes, Gf16>::new();
-    let (lo, hi) = (Elem::<Aes>::from_raw(0x53), Elem::<Aes>::from_raw(0xca));
-    let z = Elem::<Gf16>::from_components([lo, hi]);
+    let tower = Embedding::<Aes8, Rijndael16>::canonical()
+        .expect("structural inclusion covers Aes8 -> Rijndael16");
+    let (lo, hi) = (Elem::<Aes8>::from_raw(0x53), Elem::<Aes8>::from_raw(0xca));
+    let z = Elem::<Rijndael16>::from_components([lo, hi]);
     assert_eq!(
         tower.embed(lo),
-        Elem::<Gf16>::from_components([lo, Elem::<Aes>::ZERO])
+        Elem::<Rijndael16>::from_components([lo, Elem::<Aes8>::ZERO])
     );
     assert_eq!(
         tower.frobenius(z),
-        Elem::<Gf16>::from_components([lo + hi, hi])
+        Elem::<Rijndael16>::from_components([lo + hi, hi])
     );
     assert_eq!(tower.trace(z), hi);
     assert_eq!(
         tower.norm(z),
-        lo.square() + lo * hi + Elem::<Aes>::from_raw(0x20) * hi.square()
+        lo.square() + lo * hi + Elem::<Aes8>::from_raw(0x20) * hi.square()
     );
-    let indeterminate = Elem::<Gf16>::from_raw(0x0100);
+    let indeterminate = Elem::<Rijndael16>::from_raw(0x0100);
     assert!(!tower.contains(indeterminate));
     assert_eq!(tower.restrict(indeterminate), None);
     println!(
-        "Gf16 z={z} has relative trace {hi} and norm {}.",
+        "Rijndael16 z={z} has relative trace {hi} and norm {}.",
         tower.norm(z)
     );
 
     // Cross-basis at equal degree: the Fan-Paar tower through the same
     // ladder. Equal descriptions map identically; different descriptions
     // still compare as fields, not as raw bytes.
-    let cross = Isomorphism::<FanPaar16Field, Gf16>::new();
+    let cross = Isomorphism::<FanPaar16, Rijndael16>::canonical()
+        .expect("ladder covers FanPaar16 -> Rijndael16");
     let (p, q) = (
-        Elem::<FanPaar16Field>::from_raw(0x35C2),
-        Elem::<FanPaar16Field>::from_raw(0x1234),
+        Elem::<FanPaar16>::from_raw(0x35C2),
+        Elem::<FanPaar16>::from_raw(0x1234),
     );
     assert_eq!(cross.unapply(cross.apply(p * q)), p * q);
     assert_ne!(cross.apply(p).to_raw(), p.to_raw());
@@ -103,36 +95,44 @@ fn main() {
     // Through to degree 64: commuting triangles make the composite the
     // embedding of the composite pair, and the relative Frobenius has the
     // extension order.
-    let wide = Embedding::<Gf16, Gf64>::new();
+    let wide = Embedding::<Rijndael16, Rijndael64>::canonical()
+        .expect("structural inclusion covers Rijndael16 -> Rijndael64");
     let lifted = wide.embed(z);
     assert!(wide.contains(lifted));
     assert_eq!(wide.restrict(lifted), Some(z));
     assert_eq!(
         wide.embed(tower.embed(lo)),
-        Embedding::<Aes, Gf64>::new().embed(lo)
+        Embedding::<Aes8, Rijndael64>::canonical()
+            .unwrap()
+            .embed(lo)
     );
     let mut frobenius = lifted;
     for _ in 0..4 {
         frobenius = wide.frobenius(frobenius);
     }
     assert_eq!(frobenius, lifted);
-    println!("Gf16 z={z} lifts into GF(2^64) as {lifted}; four Frobenius steps return it.");
+    println!("Rijndael16 z={z} lifts into GF(2^64) as {lifted}; four Frobenius steps return it.");
 
     // Stored images rebuild the map: from_images accepts to_images's
     // order, and the rebuilt embedding agrees with the original one.
-    let rebuilt = Embedding::<Aes, Gf16>::from_images(tower.to_images()).unwrap();
+    let rebuilt = Embedding::<Aes8, Rijndael16>::from_images(tower.to_images()).unwrap();
     assert_eq!(rebuilt.embed(lo), tower.embed(lo));
 
-    // Composition chains by image transport: tower.then(&wide) is the
-    // AES-into-GF(2^64) inclusion, and it commutes with the steps.
-    let ladder = tower.then(&wide);
+    // Composition chains by image transport: Compose::then(&tower, &wide)
+    // is the AES-into-GF(2^64) inclusion, and it commutes with the steps.
+    let ladder = Compose::then(&tower, &wide);
     assert_eq!(ladder.embed(lo), wide.embed(tower.embed(lo)));
-    assert_eq!(ladder.embed(lo), Embedding::<Aes, Gf64>::new().embed(lo));
+    assert_eq!(
+        ladder.embed(lo),
+        Embedding::<Aes8, Rijndael64>::canonical()
+            .unwrap()
+            .embed(lo)
+    );
     println!("tower.then(&wide) composes into one AES-into-GF(2^64) inclusion.");
 
     // Embedding<Gf1, T> carries the absolute trace and norm.
-    let absolute = Embedding::<Gf1, Gf16>::new();
-    let mut conjugate_sum = Elem::<Gf16>::ZERO;
+    let absolute = Embedding::<Gf1, Rijndael16>::canonical().unwrap();
+    let mut conjugate_sum = Elem::<Rijndael16>::ZERO;
     let mut power = z;
     for _ in 0..16 {
         conjugate_sum += power;
@@ -144,9 +144,8 @@ fn main() {
         u8::from(absolute.trace(z).is_one())
     );
 
-    // A pair whose degrees do not divide does not compile, and image
-    // sequences that fail validation reject as values: the empty
+    // Image sequences that fail validation reject as values: the empty
     // sequence has the wrong count for a one-level source.
-    assert!(Embedding::<Aes, Gf16>::from_images(&[]).is_err());
+    assert!(Embedding::<Aes8, Rijndael16>::from_images(&[]).is_err());
     println!("a wrong-count image sequence rejects with ImageError instead of panicking.");
 }

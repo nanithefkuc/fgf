@@ -35,8 +35,7 @@
 //! here is geometry: a [`XorRange`] derives a
 //! bit range's window and masks once for [`xor_range_with`] to apply to
 //! many buffer pairs. The scalar oracle for this surface is
-//! [`Elem`](crate::Elem) over GF(2) as
-//! [`FiniteField<2, 1, Polynomial<3>>`](crate::FiniteField).
+//! [`Elem`](crate::Elem) over GF(2) as [`Gf1`](crate::binary::Gf1).
 //!
 //! ```
 //! use fgf::ops::bits;

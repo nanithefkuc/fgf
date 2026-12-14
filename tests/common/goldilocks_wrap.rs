@@ -1,8 +1,5 @@
-use fgf::Field;
-use fgf::prime::{Goldilocks, PrimeIdentity};
-
-/// The Goldilocks characteristic, read through the prime identity.
-const P: u64 = <<Goldilocks as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC;
+/// The Goldilocks characteristic `2^64 - 2^32 + 1`.
+const P: u64 = 0xFFFF_FFFF_0000_0001;
 
 /// `a * b (mod p)` by direct 128-bit integer reduction.
 pub(super) fn mulmod(a: u64, b: u64) -> u64 {

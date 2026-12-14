@@ -7,7 +7,7 @@ use super::*;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 use crate::kernel::tests::tier_gate;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::kernel::x86;
+use crate::kernel::x86_64 as x86;
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod avx2;
@@ -20,7 +20,7 @@ fn xor_gather_rejects_a_source_past_the_region() {
     // Offset 1 leaves the 8-byte window one byte short of the region's end.
     let region = noise(16, 0x5c);
     let mut dst = noise(8, 0x5d);
-    crate::kernel::xor_gather(&region, &mut dst, &[8, 9]);
+    crate::kernel::bytes::xor_gather(&region, &mut dst, &[8, 9]);
 }
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -43,7 +43,7 @@ fn vector_xor_matches_scalar_xor() {
             }
         }
     });
-    tier_gate::run_entry(x86::xor_sse2, |token, entry| {
+    tier_gate::run_entry(x86::bytes::xor_sse2, |token, entry| {
         for &len in XOR_LENGTHS {
             for &(dst_prefix, src_prefix) in &[(0usize, 0usize), (1, 3), (15, 17), (31, 7)] {
                 let mut dst_storage = noise(dst_prefix + len, 0x2d);

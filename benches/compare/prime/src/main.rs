@@ -50,7 +50,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use fgf::extension::QuadMersenne31;
-use fgf::prime::{Goldilocks, Mersenne31, PrimeIdentity};
+use fgf::prime::{Goldilocks, Mersenne31};
 use fgf::{Elem, Field, FieldBuffer};
 use fgf::{backend, backend_for, ops};
 use p3_field::extension::Complex;
@@ -61,10 +61,14 @@ use p3_field::{
 use p3_goldilocks::Goldilocks as P3Gld;
 use p3_mersenne_31::Mersenne31 as P3M31;
 
-/// The Mersenne31 characteristic, read through the prime identity.
-const M31_MODULUS: u64 = <<Mersenne31 as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC;
-/// The Goldilocks characteristic, read through the prime identity.
-const GLD_MODULUS: u64 = <<Goldilocks as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC;
+/// The Mersenne31 characteristic.
+const M31_MODULUS: u64 = Mersenne31::CHARACTERISTIC
+    .to_u64()
+    .expect("Mersenne31 characteristic fits u64");
+/// The Goldilocks characteristic.
+const GLD_MODULUS: u64 = Goldilocks::CHARACTERISTIC
+    .to_u64()
+    .expect("Goldilocks characteristic fits u64");
 
 /// One raw draw folded into the Mersenne31 residue range.
 fn m31_lane(raw: u64) -> u32 {

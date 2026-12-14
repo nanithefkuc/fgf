@@ -1,112 +1,187 @@
-//! Precomputed per-coefficient multiplication tables.
+//! Precomputed per-coefficient multiplication tables and compile-time banks.
 //!
-//! Two families, matching the two ways SIMD hardware can multiply in a binary
-//! field:
+//! Two families matching hardware and portable binary multiplication:
 //!
-//! - [`ScaleTable`] — split-nibble shuffle tables for one GF(2^8) coefficient.
-//!   `c * x` is decomposed as `c * (x & 0xf) ^ c * (x & 0xf0)`, each half a
-//!   16-entry lookup that `PSHUFB`/`TBL` performs on every lane at once.
-//! - [`TowerCoeff`] — the two broadcast words that turn one GF(2^16) tower
-//!   multiply into two byte-wide multiplies of the source and its
-//!   adjacent-swapped self. No table at all, which is what makes the GFNI and
-//!   `PMULL` paths cheap.
-//!
-//! Each GF(2^8) polynomial carries one nibble bank and one affine bank, built
-//! at compile time from that field's scalar multiply and promoted to rodata
-//! once per polynomial a program uses; all 256 coefficients cost 8 KiB plus
-//! 2 KiB and stay resident in L1/L2. The field layer's
-//! [`ByteReprData`](crate::field::binary::byte::ByteReprData) contract
-//! exposes a representation's banks, AES nativity, AES isomorphism, and
-//! reduction byte to the dispatch layer, which resolves coefficients once
-//! and hands the kernels plain values; this module implements it per
-//! presentation family. GF(2^16) has 65536 coefficients, so a
-//! full bank would be ~9 MiB and thrash cache. A GF(2^16) coefficient is
-//! instead resolved per call into its four base-field factors (two base
-//! multiplies, [`TowerCoeff::new`]) and, on shuffle backends, four table
-//! copies out of the shared bank ([`TowerTables::new`]) — amortized over the
-//! whole buffer, or hoisted out entirely with `Coeff`/`CoeffVec`.
+//! - [`ScaleTable`] — split-nibble lookup tables (`lo[16], hi[16]`) for any
+//!   degree `2..=8` binary field (`Polynomial<S, u8>`, `Normal<S, u8>`,
+//!   `Cantor<S, u8>`). Built at compile time as associated-const banks from
+//!   the field's reduction polynomial (and basis matrices), automatically masking
+//!   any padding bits above `DEGREE`.
+//! - [`Poly16Tables`] (`cfg(feature = "std")`) — lazy 4×16 nibble lookup tables
+//!   for degrees `9..=16` (`Polynomial<S, u16>`), initialized inline on first
+//!   use without heap allocation.
+//! - Shipped tower helpers ([`TowerCoeff`], [`TowerTables`], [`FpScaleTable`],
+//!   [`FpTowerTables`], [`Tower2Coeff`], [`gf32_tiles`], [`gf64_tiles`]) for
+//!   the Rijndael and Fan–Paar SIMD kernels (`UOW-07`).
 
-use crate::field::FiniteField;
-use crate::field::binary::byte::{ByteReprData, ScaleTable};
-use crate::field::binary::tower::{FanPaar8Field, FanPaar16Field, Rijndael16Field};
-use crate::field::binary::{AES, Polynomial};
-use crate::field::{Cantor, Elem, Normal};
+use core::marker::PhantomData;
 
-/// Reference shift-and-XOR multiply under the degree-eight polynomial `poly`.
-///
-/// `const`, allocation-free, and independent of every table: the oracle the
-/// banks below are built from.
-const fn xtime_mul(poly: u128, mut a: u8, b: u8) -> u8 {
-    let reduction = (poly & 0xFF) as u8;
-    let mut acc: u8 = 0;
+use crate::__private::{BinaryCantorSpec, BinaryNormalSpec, BinaryPolySpec};
+use crate::Elem;
+use crate::binary::{Aes8, FanPaar8, FanPaar16, Rijndael16, Rijndael32, Rijndael64};
+use crate::field::FieldElem;
+use crate::field::binary_family::{apply_basis_u8, low_mask};
+
+/// AES polynomial `x^8 + x^4 + x^3 + x + 1` (`0x11B`).
+#[allow(dead_code)]
+pub(crate) const AES_POLY: u128 = 0x11B;
+
+/// The Rijndael16 relation's constant byte, `t^2 + t + 0x20`.
+#[allow(dead_code)]
+pub(crate) const RIJNDAEL16_B: u8 = 0x20;
+
+/// Split-nibble multiplication tables for one degree `<= 8` binary coefficient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScaleTable {
+    /// Canonical coefficient byte.
+    pub coeff: u8,
+    /// `lo[i] = coeff * (i & mask)` for `i in 0..16`.
+    pub lo: [u8; 16],
+    /// `hi[i] = coeff * ((i << 4) & mask)` for `i in 0..16`.
+    pub hi: [u8; 16],
+}
+
+/// The table halves consumed by fixed-coefficient byte nibble kernels.
+#[allow(dead_code)]
+pub trait NibbleTable {
+    /// Borrows the low- and high-nibble product tables.
+    fn halves(&self) -> (&[u8; 16], &[u8; 16]);
+}
+
+impl NibbleTable for ScaleTable {
+    #[inline]
+    fn halves(&self) -> (&[u8; 16], &[u8; 16]) {
+        (&self.lo, &self.hi)
+    }
+}
+
+impl<T: NibbleTable + ?Sized> NibbleTable for &T {
+    #[inline]
+    fn halves(&self) -> (&[u8; 16], &[u8; 16]) {
+        (**self).halves()
+    }
+}
+
+/// Four-factor nibble lookup set consumed by 16-bit tower kernels (`gf16` / `fan_paar16`).
+#[allow(dead_code)]
+pub trait NibbleFactors {
+    /// Borrows factor `index`'s low-nibble lookup table.
+    fn lo(&self, index: usize) -> &[u8; 16];
+    /// Borrows factor `index`'s high-nibble lookup table.
+    fn hi(&self, index: usize) -> &[u8; 16];
+}
+
+impl NibbleFactors for [&'static ScaleTable; 4] {
+    #[inline]
+    fn lo(&self, index: usize) -> &[u8; 16] {
+        &self[index].lo
+    }
+
+    #[inline]
+    fn hi(&self, index: usize) -> &[u8; 16] {
+        &self[index].hi
+    }
+}
+
+impl NibbleFactors for [&'static FpScaleTable; 4] {
+    #[inline]
+    fn lo(&self, index: usize) -> &[u8; 16] {
+        &self[index].lo
+    }
+
+    #[inline]
+    fn hi(&self, index: usize) -> &[u8; 16] {
+        &self[index].hi
+    }
+}
+
+/// Multiplies `a` by `x` modulo `poly` for degree `2..=8` in `const`.
+#[inline]
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+const fn xtime_poly_step(a: u8, degree: u32, poly: u128) -> u8 {
+    let shifted = (a as u16) << 1;
+    if ((shifted >> degree) & 1) != 0 {
+        (shifted ^ (poly as u16)) as u8
+    } else {
+        shifted as u8
+    }
+}
+
+/// Builds a [`ScaleTable`] directly from the 8 basis-vector products `[c * e_0, ..., c * e_7]`.
+#[must_use]
+const fn scale_table_from_cols(coeff: u8, cols: [u8; 8]) -> ScaleTable {
+    let mut lo = [0u8; 16];
+    let mut hi = [0u8; 16];
     let mut i = 0;
-    while i < 8 {
-        if (b >> i) & 1 == 1 {
-            acc ^= a;
+    while i < 16 {
+        let mut l = 0u8;
+        let mut h = 0u8;
+        if (i & 1) != 0 {
+            l ^= cols[0];
+            h ^= cols[4];
         }
-        let overflow = a & 0x80 != 0;
-        a <<= 1;
-        if overflow {
-            a ^= reduction;
+        if (i & 2) != 0 {
+            l ^= cols[1];
+            h ^= cols[5];
         }
+        if (i & 4) != 0 {
+            l ^= cols[2];
+            h ^= cols[6];
+        }
+        if (i & 8) != 0 {
+            l ^= cols[3];
+            h ^= cols[7];
+        }
+        lo[i] = l;
+        hi[i] = h;
         i += 1;
     }
-    acc
+    ScaleTable { coeff, lo, hi }
 }
 
-impl ScaleTable {
-    /// Build the nibble tables for `coeff`.
-    #[must_use]
-    // Loop counters are bounded by the array sizes (16, 256), so every cast
-    // below is exact; `const fn` rules out `try_into`.
-    #[allow(clippy::cast_possible_truncation)]
-    pub const fn new<const POLY: u128>(coeff: Elem<FiniteField<2, 8, Polynomial<POLY>>>) -> Self {
-        let mut lo = [0u8; 16];
-        let mut hi = [0u8; 16];
-        let mut i = 0;
-        while i < 16 {
-            lo[i] = xtime_mul(POLY, i as u8, coeff.to_raw());
-            hi[i] = xtime_mul(POLY, (i as u8) << 4, coeff.to_raw());
-            i += 1;
-        }
-        Self {
-            coeff: coeff.to_raw(),
-            lo,
-            hi,
-        }
-    }
-}
-
-/// Build the `VGF2P8AFFINEQB` matrix qword that multiplies by `coeff`.
-///
-/// Multiplication by a fixed coefficient in any GF(2^8) is an 8×8 GF(2)
-/// linear map, and `VGF2P8AFFINEQB` applies an arbitrary such map per byte
-/// lane — unlike `GF2P8MULB`, which bakes in the AES polynomial. The
-/// instruction computes `dst.bit[b] = parity(map.byte[7 - b] & x)` per lane,
-/// so the qword for coefficient `c` stores the product map transposed and
-/// row-reversed: byte `r`, bit `k` is bit `7 - r` of the column `c * x^k`.
-/// Every entry derives from the field's own reference multiply — never from
-/// another library's tables — and is validated against a scalar model of
-/// the instruction in this module's tests.
+/// Computes the 8 basis-vector product columns `[c * e_0, ..., c * e_7]` in `Polynomial`.
 #[must_use]
-pub const fn build_affine_map<const POLY: u128>(
-    coeff: Elem<FiniteField<2, 8, Polynomial<POLY>>>,
-) -> u64 {
-    let mut columns = [0u8; 8];
-    let mut k = 0;
-    while k < 8 {
-        columns[k] = xtime_mul(POLY, coeff.to_raw(), 1 << k);
+const fn poly_cols(degree: u32, poly: u128, coeff: u8) -> [u8; 8] {
+    #[allow(clippy::cast_possible_truncation)]
+    let mask = low_mask(degree) as u8;
+    let mut cols = [0u8; 8];
+    let mut cur = coeff & mask;
+    let mut k = 0usize;
+    while k < degree as usize {
+        cols[k] = cur;
+        cur = xtime_poly_step(cur, degree, poly);
         k += 1;
     }
-    linear_map(columns)
+    cols
 }
 
-/// The `VGF2P8AFFINEQB` matrix qword of the GF(2)-linear byte map whose
-/// image of `x^k` is `columns[k]`.
-const fn linear_map(columns: [u8; 8]) -> u64 {
+/// Computes the 8 basis-vector product columns `[c * e_0, ..., c * e_7]` in `Normal` / `Cantor`.
+#[must_use]
+const fn basis_cols(
+    degree: u32,
+    poly: u128,
+    to_base: [u8; 8],
+    from_base: [u8; 8],
+    coeff: u8,
+) -> [u8; 8] {
+    #[allow(clippy::cast_possible_truncation)]
+    let mask = low_mask(degree) as u8;
+    let c_poly = apply_basis_u8(to_base, coeff & mask);
+    let pcols = poly_cols(degree, poly, c_poly);
+    let mut cols = [0u8; 8];
+    let mut k = 0usize;
+    while k < degree as usize {
+        cols[k] = apply_basis_u8(from_base, apply_basis_u8(pcols, to_base[k]));
+        k += 1;
+    }
+    cols
+}
+
+/// The `VGF2P8AFFINEQB` matrix qword of the GF(2)-linear byte map whose image of `e_k` is `columns[k]`.
+#[must_use]
+pub(crate) const fn linear_map(columns: [u8; 8]) -> u64 {
     let mut map = 0u64;
-    // Row `r` of the instruction's matrix carries, across bits `k`, bit
-    // `7 - r` of every column.
     let mut r = 0;
     while r < 8 {
         let mut row = 0u8;
@@ -121,60 +196,148 @@ const fn linear_map(columns: [u8; 8]) -> u64 {
     map
 }
 
-/// The per-representation table banks, one entry per coefficient.
-struct Bank<const POLY: u128>;
-
-impl<const POLY: u128> Bank<POLY> {
-    /// The nibble tables of every coefficient, 8 KiB.
-    ///
-    /// Promoted `&'static` items rather than `const` arrays: a `const` array
-    /// would be materialized onto the stack at every use site instead of
-    /// being borrowed from rodata.
-    const SCALE: &'static [ScaleTable; 256] = &build_bank::<POLY>();
-
-    /// The `VGF2P8AFFINEQB` matrix of every coefficient, 2 KiB.
-    const AFFINE: &'static [u64; 256] = &build_affine_bank::<POLY>();
-}
-
-/// The AES nibble bank, shared by the GF(2^16) elementwise dispatch arms.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-pub(crate) const AES_BANK: &[ScaleTable; 256] = Bank::<AES>::SCALE;
-
-/// The Rijndael16 relation's constant byte, `t^2 + t + 0x20`.
-pub(crate) const RIJNDAEL16_B: u8 = 0x20;
-
+/// Builds the full 256-entry nibble bank for a `Polynomial` field of degree `2..=8`.
+#[must_use]
 #[allow(clippy::cast_possible_truncation)]
-const fn build_bank<const POLY: u128>() -> [ScaleTable; 256] {
-    let mut bank =
-        [ScaleTable::new::<POLY>(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::ZERO); 256];
+const fn build_poly_scale_bank(degree: u32, poly: u128) -> [ScaleTable; 256] {
+    let mut bank = [ScaleTable {
+        coeff: 0,
+        lo: [0; 16],
+        hi: [0; 16],
+    }; 256];
+    let count = 1usize << degree;
     let mut i = 0;
+    while i < count {
+        let c = i as u8;
+        bank[i] = scale_table_from_cols(c, poly_cols(degree, poly, c));
+        i += 1;
+    }
+    // Mirror masked canonical indices across the 256-entry table so any masked lookup stays safe.
+    let mask = count - 1;
     while i < 256 {
-        bank[i] = ScaleTable::new::<POLY>(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(
-            i as u8,
-        ));
+        bank[i] = bank[i & mask];
         i += 1;
     }
     bank
 }
 
+/// Builds the full 256-entry affine map bank for a `Polynomial` field of degree `2..=8`.
+#[must_use]
 #[allow(clippy::cast_possible_truncation)]
-const fn build_affine_bank<const POLY: u128>() -> [u64; 256] {
+const fn build_poly_affine_bank(degree: u32, poly: u128) -> [u64; 256] {
     let mut bank = [0u64; 256];
+    let count = 1usize << degree;
     let mut i = 0;
+    while i < count {
+        bank[i] = linear_map(poly_cols(degree, poly, i as u8));
+        i += 1;
+    }
+    let mask = count - 1;
     while i < 256 {
-        bank[i] = build_affine_map::<POLY>(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(
-            i as u8,
-        ));
+        bank[i] = bank[i & mask];
         i += 1;
     }
     bank
 }
 
-/// The zero coefficient's nibble tables: an all-zero bank entry.
-///
-/// The zero prepared form's placeholder table; zero coefficients are skipped
-/// before any table is read, so its contents matter only in that multiplying
-/// by it yields zero.
+/// Builds the full 256-entry nibble bank for a `Normal` / `Cantor` basis field of degree `2, 4, 8`.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+const fn build_basis_scale_bank(
+    degree: u32,
+    poly: u128,
+    to_base: [u8; 8],
+    from_base: [u8; 8],
+) -> [ScaleTable; 256] {
+    let mut bank = [ScaleTable {
+        coeff: 0,
+        lo: [0; 16],
+        hi: [0; 16],
+    }; 256];
+    let count = 1usize << degree;
+    let mut i = 0;
+    while i < count {
+        let c = i as u8;
+        bank[i] = scale_table_from_cols(c, basis_cols(degree, poly, to_base, from_base, c));
+        i += 1;
+    }
+    let mask = count - 1;
+    while i < 256 {
+        bank[i] = bank[i & mask];
+        i += 1;
+    }
+    bank
+}
+
+/// Builds the full 256-entry affine map bank for a `Normal` / `Cantor` basis field.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+const fn build_basis_affine_bank(
+    degree: u32,
+    poly: u128,
+    to_base: [u8; 8],
+    from_base: [u8; 8],
+) -> [u64; 256] {
+    let mut bank = [0u64; 256];
+    let count = 1usize << degree;
+    let mut i = 0;
+    while i < count {
+        bank[i] = linear_map(basis_cols(degree, poly, to_base, from_base, i as u8));
+        i += 1;
+    }
+    let mask = count - 1;
+    while i < 256 {
+        bank[i] = bank[i & mask];
+        i += 1;
+    }
+    bank
+}
+
+/// Compile-time nibble and affine banks associated with `Polynomial<S, u8>`.
+pub(crate) struct Poly8Bank<S>(PhantomData<fn() -> S>);
+
+impl<S: BinaryPolySpec<u8>> Poly8Bank<S> {
+    /// Split-nibble multiplication bank promoted to `.rodata`.
+    pub(crate) const SCALE: &'static [ScaleTable; 256] = &build_poly_scale_bank(S::DEGREE, S::POLY);
+
+    /// `VGF2P8AFFINEQB` matrix qword bank promoted to `.rodata`.
+    #[allow(dead_code)]
+    pub(crate) const AFFINE: &'static [u64; 256] = &build_poly_affine_bank(S::DEGREE, S::POLY);
+}
+
+/// Compile-time nibble and affine banks associated with `Normal<S, u8>`.
+pub(crate) struct Normal8Bank<S>(PhantomData<fn() -> S>);
+
+impl<S: BinaryNormalSpec<u8>> Normal8Bank<S> {
+    /// Split-nibble multiplication bank promoted to `.rodata`.
+    pub(crate) const SCALE: &'static [ScaleTable; 256] =
+        &build_basis_scale_bank(S::DEGREE, S::POLY, S::TO_BASE, S::FROM_BASE);
+
+    /// `VGF2P8AFFINEQB` matrix qword bank promoted to `.rodata`.
+    #[allow(dead_code)]
+    pub(crate) const AFFINE: &'static [u64; 256] =
+        &build_basis_affine_bank(S::DEGREE, S::POLY, S::TO_BASE, S::FROM_BASE);
+}
+
+/// Compile-time nibble and affine banks associated with `Cantor<S, u8>`.
+pub(crate) struct Cantor8Bank<S>(PhantomData<fn() -> S>);
+
+impl<S: BinaryCantorSpec<u8>> Cantor8Bank<S> {
+    /// Split-nibble multiplication bank promoted to `.rodata`.
+    pub(crate) const SCALE: &'static [ScaleTable; 256] =
+        &build_basis_scale_bank(S::DEGREE, S::POLY, S::TO_BASE, S::FROM_BASE);
+
+    /// `VGF2P8AFFINEQB` matrix qword bank promoted to `.rodata`.
+    #[allow(dead_code)]
+    pub(crate) const AFFINE: &'static [u64; 256] =
+        &build_basis_affine_bank(S::DEGREE, S::POLY, S::TO_BASE, S::FROM_BASE);
+}
+
+/// Shared AES nibble bank (`0x11B`), promoted once to `.rodata`.
+#[allow(dead_code)]
+pub(crate) const AES_BANK: &[ScaleTable; 256] = &build_poly_scale_bank(8, AES_POLY);
+
+/// Shared all-zero placeholder table.
 #[allow(dead_code)]
 pub(crate) static ZERO_TABLE: ScaleTable = ScaleTable {
     coeff: 0,
@@ -182,104 +345,78 @@ pub(crate) static ZERO_TABLE: ScaleTable = ScaleTable {
     hi: [0; 16],
 };
 
-/// Return the shared nibble tables for a GF(2^8) coefficient, from its
-/// polynomial's bank.
+/// Returns the `VGF2P8AFFINEQB` matrix qword multiplying by `coeff` under `POLY`.
 #[allow(dead_code)]
-#[inline]
 #[must_use]
-pub fn scale_table<const POLY: u128>(
-    coeff: Elem<FiniteField<2, 8, Polynomial<POLY>>>,
-) -> &'static ScaleTable {
-    &Bank::<POLY>::SCALE[coeff.to_raw() as usize]
+pub(crate) const fn build_affine_map(poly: u128, coeff: u8) -> u64 {
+    linear_map(poly_cols(8, poly, coeff))
 }
 
-/// Return the `VGF2P8AFFINEQB` matrix qword that multiplies by `coeff`, from
-/// its polynomial's bank.
-#[allow(dead_code)]
-#[inline]
-#[must_use]
-pub fn affine_map<const POLY: u128>(coeff: Elem<FiniteField<2, 8, Polynomial<POLY>>>) -> u64 {
-    Bank::<POLY>::AFFINE[coeff.to_raw() as usize]
-}
-
-const DUMMY_AFFINE: [u64; 256] = [0u64; 256];
-
-/// Placeholder nibble banks for basis presentations: each entry carries its
-/// own coefficient byte with zero maps, so preparation stays reversible and
-/// the scalar fallback recovers the element without touching a table.
-pub(crate) static DUMMY_SCALE: [ScaleTable; 256] = {
-    let mut bank = [ScaleTable {
-        coeff: 0,
-        lo: [0; 16],
-        hi: [0; 16],
-    }; 256];
-    let mut i = 0;
-    while i < 256 {
-        // The counter never exceeds one byte here.
-        #[allow(clippy::cast_possible_truncation)]
-        let byte = i as u8;
-        bank[i].coeff = byte;
-        i += 1;
-    }
-    bank
-};
-
-/// The identity map's `VGF2P8AFFINEQB` matrix, both directions: the AES
-/// isomorphism placeholder of the basis presentations.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-const IDENTITY_MAP: u64 = 0x0102_0408_1020_4080;
-
-/// The byte-representation data of the polynomial presentations: the real
-/// banks, AES nativity, the computed AES isomorphism, and the reduction
-/// byte. Dispatch branches on the descriptor first, so no kernel applies
-/// polynomial tables to basis coordinates.
-impl<const POLY: u128> ByteReprData for Polynomial<POLY> {
-    const AES_NATIVE: bool = POLY == AES;
-    const SCALE: &'static [ScaleTable; 256] = Bank::<POLY>::SCALE;
-    const AFFINE: &'static [u64; 256] = Bank::<POLY>::AFFINE;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const AES_MAP_FORWARD: u64 = isomorphism_to_aes::<POLY>().forward;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const AES_MAP_INVERSE: u64 = isomorphism_to_aes::<POLY>().inverse;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const REDUCTION_LOW: u8 = Polynomial::<POLY>::REDUCTION_LOW;
-}
-
-/// The byte-representation data of the ordered-basis presentations:
-/// placeholder banks the scalar fallback never reads, no AES nativity, the
-/// identity isomorphism, and no reduction byte.
-impl<const P: u128, const E: u8> ByteReprData for Normal<P, E> {
-    const AES_NATIVE: bool = false;
-    const SCALE: &'static [ScaleTable; 256] = &DUMMY_SCALE;
-    const AFFINE: &'static [u64; 256] = &DUMMY_AFFINE;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const AES_MAP_FORWARD: u64 = IDENTITY_MAP;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const AES_MAP_INVERSE: u64 = IDENTITY_MAP;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const REDUCTION_LOW: u8 = 0;
-}
-
-/// The byte-representation data of the Cantor-basis presentations, as the
-/// ordered-basis form above.
-impl<const P: u128, const SEED: u8> ByteReprData for Cantor<P, SEED> {
-    const AES_NATIVE: bool = false;
-    const SCALE: &'static [ScaleTable; 256] = &DUMMY_SCALE;
-    const AFFINE: &'static [u64; 256] = &DUMMY_AFFINE;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const AES_MAP_FORWARD: u64 = IDENTITY_MAP;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const AES_MAP_INVERSE: u64 = IDENTITY_MAP;
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const REDUCTION_LOW: u8 = 0;
-}
-
-/// A field isomorphism `φ: FiniteField<2, 8, Polynomial<POLY>> → FiniteField<2, 8, Polynomial<AES>>` and its inverse,
-/// as `VGF2P8AFFINEQB` matrix qwords.
+/// Lazy 4×16 nibble lookup tables for a degree `9..=16` binary polynomial coefficient.
 ///
-/// Conjugating `GF2P8MULB` by it multiplies two varying vectors under any
-/// polynomial: `a · b = φ⁻¹(GF2P8MULB(φa, φb))`. Under [`AES`] both maps are
-/// the identity.
+/// Built once inline on first use under `cfg(feature = "std")`, allocating zero
+/// heap memory.
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Poly16Tables {
+    /// `nibbles[k][v] = coeff * ((v << (4 * k)) & mask) mod poly`.
+    pub(crate) nibbles: [[u16; 16]; 4],
+}
+
+#[cfg(feature = "std")]
+impl Poly16Tables {
+    /// Builds the four 16-entry nibble lookup tables for canonical `coeff`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn build(coeff: u16, degree: u32, poly: u128) -> Self {
+        let mask = low_mask(degree) as u16;
+        let mut cols = [0u16; 16];
+        let mut cur = coeff & mask;
+        for slot in cols.iter_mut().take(degree as usize) {
+            *slot = cur;
+            let shifted = u32::from(cur) << 1;
+            cur = if ((shifted >> degree) & 1) != 0 {
+                (shifted ^ (poly as u32)) as u16
+            } else {
+                shifted as u16
+            };
+        }
+        let mut nibbles = [[0u16; 16]; 4];
+        for (n, table) in nibbles.iter_mut().enumerate() {
+            let base = n * 4;
+            for (i, entry) in table.iter_mut().enumerate() {
+                let mut v = 0u16;
+                if (i & 1) != 0 {
+                    v ^= cols[base];
+                }
+                if (i & 2) != 0 {
+                    v ^= cols[base + 1];
+                }
+                if (i & 4) != 0 {
+                    v ^= cols[base + 2];
+                }
+                if (i & 8) != 0 {
+                    v ^= cols[base + 3];
+                }
+                *entry = v;
+            }
+        }
+        Self { nibbles }
+    }
+
+    /// Multiplies arbitrary raw `x` (masking bits `>= degree`) by the prepared coefficient.
+    #[inline]
+    #[must_use]
+    pub(crate) fn mul(&self, x: u16) -> u16 {
+        self.nibbles[0][(x & 0xF) as usize]
+            ^ self.nibbles[1][((x >> 4) & 0xF) as usize]
+            ^ self.nibbles[2][((x >> 8) & 0xF) as usize]
+            ^ self.nibbles[3][(x >> 12) as usize]
+    }
+}
+
+/// Field isomorphism `φ: GF(2^8)/POLY → GF(2^8)/0x11B` and its inverse as
+/// `VGF2P8AFFINEQB` matrix qwords.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Isomorphism {
@@ -289,17 +426,33 @@ pub struct Isomorphism {
     pub inverse: u64,
 }
 
-/// Return the isomorphism between `FiniteField<2, 8, Polynomial<POLY>>` and `FiniteField<2, 8, Polynomial<AES>>`.
-///
-/// `φ(x) = r` for the smallest `r` in GF(2^8)/`0x11B` that is a root of
-/// `POLY`; the images of the powers of `x` are the powers of `r`.
-/// The inverse columns are the preimages of the AES polynomial basis under
-/// that selected map; a separately chosen root need not give its inverse.
+/// Computes `a * b mod poly` over `GF(2^8)` in `const`.
+#[allow(dead_code)]
+#[allow(clippy::cast_possible_truncation)]
+const fn xtime_mul8(poly: u128, mut a: u8, b: u8) -> u8 {
+    let reduction = (poly & 0xFF) as u8;
+    let mut acc: u8 = 0;
+    let mut i = 0;
+    while i < 8 {
+        if ((b >> i) & 1) == 1 {
+            acc ^= a;
+        }
+        let overflow = a & 0x80 != 0;
+        a <<= 1;
+        if overflow {
+            a ^= reduction;
+        }
+        i += 1;
+    }
+    acc
+}
+
+/// Returns the isomorphism between `GF(2^8)/poly` and `GF(2^8)/0x11B`.
 #[allow(dead_code)]
 #[inline]
 #[must_use]
-pub const fn isomorphism_to_aes<const POLY: u128>() -> Isomorphism {
-    let to_aes = root_powers::<AES>(POLY);
+pub const fn isomorphism_to_aes_poly(poly: u128) -> Isomorphism {
+    let to_aes = root_powers::<AES_POLY>(poly);
     let from_aes = inverse_columns(to_aes);
     Isomorphism {
         forward: linear_map(to_aes),
@@ -307,7 +460,14 @@ pub const fn isomorphism_to_aes<const POLY: u128>() -> Isomorphism {
     }
 }
 
-/// Invert a bijective byte-linear map by finding each basis vector's preimage.
+/// Returns the isomorphism between `GF(2^8)/POLY` and `GF(2^8)/0x11B`.
+#[allow(dead_code)]
+#[inline]
+#[must_use]
+pub(crate) const fn isomorphism_to_aes<const POLY: u128>() -> Isomorphism {
+    isomorphism_to_aes_poly(POLY)
+}
+
 #[allow(dead_code)]
 const fn inverse_columns(columns: [u8; 8]) -> [u8; 8] {
     let mut inverse = [0u8; 8];
@@ -336,19 +496,16 @@ const fn inverse_columns(columns: [u8; 8]) -> [u8; 8] {
     inverse
 }
 
-/// The powers `r^0..r^7` of the smallest root `r` of `poly` in
-/// `FiniteField<2, 8, Polynomial<FIELD>>`.
 #[allow(dead_code)]
 #[allow(clippy::cast_possible_truncation)]
 const fn root_powers<const FIELD: u128>(poly: u128) -> [u8; 8] {
     let mut candidate = 2u32;
     while candidate < 256 {
         let r = candidate.to_le_bytes()[0];
-        // Horner evaluation of `poly` at `r`.
         let mut value = 0u8;
         let mut bit = 8;
         loop {
-            value = xtime_mul(FIELD, value, r);
+            value = xtime_mul8(FIELD, value, r);
             if (poly >> bit) & 1 == 1 {
                 value ^= 1;
             }
@@ -363,7 +520,7 @@ const fn root_powers<const FIELD: u128>(poly: u128) -> [u8; 8] {
             let mut k = 0;
             while k < 8 {
                 powers[k] = power;
-                power = xtime_mul(FIELD, power, r);
+                power = xtime_mul8(FIELD, power, r);
                 k += 1;
             }
             return powers;
@@ -373,41 +530,36 @@ const fn root_powers<const FIELD: u128>(poly: u128) -> [u8; 8] {
     panic!("an irreducible degree-8 polynomial splits in every GF(2^8)")
 }
 
-/// Broadcast factors that express one GF(2^16) tower multiply as two
-/// byte-wide GF(2^8) multiplies.
-///
-/// Interleaved source bytes are `[a, b]` meaning `a + b*t`. Multiplying by
-/// `c0 + c1*t` under the relation `t^2 + A*t + B = 0` gives
-///
-/// ```text
-/// (c0*a + B*c1*b) + (c1*a + (c0 + A*c1)*b) * t.
-/// ```
-///
-/// The first term of each component multiplies the source in place; the
-/// second multiplies the source with adjacent bytes swapped. So a single
-/// alternating-coefficient byte multiply of `src` by [`TowerCoeff::same`],
-/// `XORed` with the same of `swap16(src)` by [`TowerCoeff::cross`], produces
-/// both components with no planar de-interleave.
-///
-/// The broadcasts are raw data: no representation or spec type reaches the
-/// kernels that consume them.
+// ---------------------------------------------------------------------------
+// Shipped tower coefficient tables preserved for UOW-07 x86_64 SIMD kernels
+// ---------------------------------------------------------------------------
+
+/// Broadcast factors expressing one [`Rijndael16`] multiply as two byte-wide [`Aes8`] multiplies.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TowerCoeff {
-    /// The raw coefficient word.
+    /// Raw coefficient word.
     pub coeff: u16,
-    /// Little-endian `[c0, c0 + A*c1]`, applied to the source directly.
+    /// Little-endian `[c0, c0 + c1]`, applied directly.
     pub same: u16,
-    /// Little-endian `[B*c1, c1]`, applied to the byte-swapped source.
+    /// Little-endian `[0x20 * c1, c1]`, applied to byte-swapped source.
     pub cross: u16,
 }
 
+#[allow(dead_code)]
 impl TowerCoeff {
-    /// Derive the broadcast factors for a Rijndael16 coefficient. Two base
-    /// multiplies; the unit linear coefficient folds into the XOR.
+    /// Derives the broadcast factors from a raw [`Rijndael16`] word.
     #[inline]
     #[must_use]
-    pub const fn new(coeff: Elem<Rijndael16Field>) -> Self {
-        let con = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(RIJNDAEL16_B);
+    pub const fn from_raw(coeff: u16) -> Self {
+        Self::new(Elem::<Rijndael16>::from_raw(coeff))
+    }
+
+    /// Derives the broadcast factors for a [`Rijndael16`] coefficient.
+    #[inline]
+    #[must_use]
+    pub const fn new(coeff: Elem<Rijndael16>) -> Self {
+        let con = Elem::<Aes8>::from_raw(RIJNDAEL16_B);
         let [c0, c1] = coeff.to_components();
         let same_high = c0.add(c1);
         let same = u16::from_le_bytes([c0.to_raw(), same_high.to_raw()]);
@@ -418,100 +570,8 @@ impl TowerCoeff {
             cross,
         }
     }
-}
 
-/// Nibble tables for the four base-field factors of a GF(2^16) coefficient.
-///
-/// Used by the shuffle backends (AVX2, SSSE3), which have no byte-wide
-/// field multiply instruction and must emulate one per factor, and by every
-/// scalar tail. The tables come from the base representation's
-/// bank, so the payload is raw data: no representation or spec type reaches
-/// the kernels that consume it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TowerTables {
-    /// The raw coefficient word.
-    pub coeff: u16,
-    /// Tables for `[c0, c0 + A*c1, B*c1, c1]`. Entries 0 and 1 apply to the
-    /// source's even and odd byte lanes; entries 2 and 3 apply to the
-    /// adjacent-swapped source's even and odd lanes.
-    pub factors: [ScaleTable; 4],
-}
-
-impl TowerTables {
-    /// Build the four nibble tables for a Rijndael16 coefficient from the
-    /// AES bank.
-    #[inline]
-    #[must_use]
-    pub fn new(coeff: Elem<Rijndael16Field>) -> Self {
-        let compact = TowerCoeff::new(coeff);
-        let [f0, f1, f2, f3] = compact.factor_bytes();
-        let bank = <Polynomial<AES> as ByteReprData>::SCALE;
-        Self {
-            coeff: compact.coeff,
-            factors: [
-                bank[f0 as usize],
-                bank[f1 as usize],
-                bank[f2 as usize],
-                bank[f3 as usize],
-            ],
-        }
-    }
-
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    /// The broadcast-pair form of this coefficient, recovered from the four
-    /// factor tables: the materialized-table provider's compact accessor.
-    #[inline]
-    #[must_use]
-    pub const fn compact(&self) -> TowerCoeff {
-        let [s0, s1] = self.same_bytes();
-        let [x0, x1] = self.cross_bytes();
-        TowerCoeff {
-            coeff: self.coeff,
-            same: u16::from_le_bytes([s0, s1]),
-            cross: u16::from_le_bytes([x0, x1]),
-        }
-    }
-
-    /// Whether the coefficient is zero: both components' raw bytes are zero.
-    #[inline]
-    #[must_use]
-    pub const fn is_zero(&self) -> bool {
-        self.coeff == 0
-    }
-
-    /// Whether the coefficient is the multiplicative identity: the extension
-    /// component is zero and the constant component's table is the identity
-    /// map.
-    #[inline]
-    #[must_use]
-    pub fn is_one(&self) -> bool {
-        self.factors[3].coeff == 0
-            && self.factors[0].lo == IDENTITY_LO
-            && self.factors[0].hi == IDENTITY_HI
-    }
-
-    /// The `same` broadcast's two factor bytes.
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const fn same_bytes(&self) -> [u8; 2] {
-        [self.factors[0].coeff, self.factors[1].coeff]
-    }
-
-    /// The `cross` broadcast's two factor bytes.
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    const fn cross_bytes(&self) -> [u8; 2] {
-        [self.factors[2].coeff, self.factors[3].coeff]
-    }
-}
-
-/// The identity nibble table: `lo[i] = i`, `hi[i] = i << 4`.
-const IDENTITY_LO: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-const IDENTITY_HI: [u8; 16] = [
-    0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240,
-];
-
-impl TowerCoeff {
-    /// The four base-field coefficients' raw bytes in `[same.0, same.1,
-    /// cross.0, cross.1]` order, i.e. `[c0, c0 + A*c1, B*c1, c1]`.
+    /// Returns `[same.0, same.1, cross.0, cross.1]`.
     #[inline]
     #[must_use]
     pub const fn factor_bytes(self) -> [u8; 4] {
@@ -521,24 +581,81 @@ impl TowerCoeff {
     }
 }
 
-/// The table halves consumed by the fixed-coefficient byte kernels.
-pub trait NibbleTable {
-    /// Borrows the low- and high-nibble product tables.
-    fn halves(&self) -> (&[u8; 16], &[u8; 16]);
+/// Nibble tables for the four base-field factors of a [`Rijndael16`] coefficient.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TowerTables {
+    /// Raw coefficient word.
+    pub coeff: u16,
+    /// Tables for `[c0, c0 + c1, 0x20 * c1, c1]`.
+    pub factors: [ScaleTable; 4],
 }
 
-impl NibbleTable for ScaleTable {
+#[allow(dead_code)]
+impl TowerTables {
+    /// Builds the four nibble tables from a raw [`Rijndael16`] word.
     #[inline]
-    fn halves(&self) -> (&[u8; 16], &[u8; 16]) {
-        (&self.lo, &self.hi)
+    #[must_use]
+    pub const fn from_raw(coeff: u16) -> Self {
+        Self::new(Elem::<Rijndael16>::from_raw(coeff))
+    }
+
+    /// Borrows the four static factor nibble tables without copying.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn factor_refs(coeff: u16) -> [&'static ScaleTable; 4] {
+        let [f0, f1, f2, f3] = Self::from_raw(coeff).compact().factor_bytes();
+        [
+            &AES_BANK[f0 as usize],
+            &AES_BANK[f1 as usize],
+            &AES_BANK[f2 as usize],
+            &AES_BANK[f3 as usize],
+        ]
+    }
+
+    /// Builds the four nibble tables for a [`Rijndael16`] coefficient from `AES_BANK`.
+    #[inline]
+    #[must_use]
+    pub const fn new(coeff: Elem<Rijndael16>) -> Self {
+        let compact = TowerCoeff::new(coeff);
+        let [f0, f1, f2, f3] = compact.factor_bytes();
+        Self {
+            coeff: compact.coeff,
+            factors: [
+                AES_BANK[f0 as usize],
+                AES_BANK[f1 as usize],
+                AES_BANK[f2 as usize],
+                AES_BANK[f3 as usize],
+            ],
+        }
+    }
+
+    /// Recovers the compact [`TowerCoeff`].
+    #[inline]
+    #[must_use]
+    pub(crate) const fn compact(&self) -> TowerCoeff {
+        TowerCoeff {
+            coeff: self.coeff,
+            same: u16::from_le_bytes([self.factors[0].coeff, self.factors[1].coeff]),
+            cross: u16::from_le_bytes([self.factors[2].coeff, self.factors[3].coeff]),
+        }
     }
 }
 
-/// Split-nibble multiplication tables for one Fan–Paar byte coefficient.
-///
-/// The Fan–Paar byte field is distinct from the AES field, so `GF2P8MULB`
-/// cannot multiply its bytes. Every backend, including the GFNI tier,
-/// combines the low- and high-nibble products by table shuffle.
+impl NibbleFactors for TowerTables {
+    #[inline]
+    fn lo(&self, index: usize) -> &[u8; 16] {
+        &self.factors[index].lo
+    }
+
+    #[inline]
+    fn hi(&self, index: usize) -> &[u8; 16] {
+        &self.factors[index].hi
+    }
+}
+
+/// Split-nibble multiplication tables for one [`FanPaar8`] coefficient.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FpScaleTable {
     /// `lo[i] = coeff * i` for the low nibble.
@@ -554,49 +671,41 @@ impl NibbleTable for FpScaleTable {
     }
 }
 
+#[allow(dead_code)]
 impl FpScaleTable {
-    /// Builds the nibble tables for `coeff` in the Fan–Paar byte field.
+    /// Builds the nibble tables for `coeff` in [`FanPaar8`].
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
-    pub const fn new(coeff: Elem<FanPaar8Field>) -> Self {
-        use crate::field::binary::tower::fp_multiply;
-        let mut lo = [0; 16];
-        let mut hi = [0; 16];
+    pub(crate) const fn new(coeff: Elem<FanPaar8>) -> Self {
+        let mut lo = [0u8; 16];
+        let mut hi = [0u8; 16];
         let mut i = 0;
         while i < 16 {
-            lo[i] = fp_multiply(i as u64, coeff.to_raw() as u64, 8) as u8;
-            hi[i] = fp_multiply((i as u64) << 4, coeff.to_raw() as u64, 8) as u8;
+            lo[i] = Elem::<FanPaar8>::from_raw(i as u8).mul(coeff).to_raw();
+            hi[i] = Elem::<FanPaar8>::from_raw((i as u8) << 4)
+                .mul(coeff)
+                .to_raw();
             i += 1;
         }
         Self { lo, hi }
     }
 }
 
-/// The shared split-nibble bank in Fan–Paar coordinates.
+#[allow(dead_code)]
 static FAN_PAAR_SCALE_BANK: [FpScaleTable; 256] = {
-    let mut bank = [FpScaleTable::new(Elem::<FanPaar8Field>::ZERO); 256];
+    let mut bank = [FpScaleTable::new(Elem::<FanPaar8>::ZERO); 256];
     let mut i = 0;
     while i < 256 {
         #[allow(clippy::cast_possible_truncation)]
-        let coeff = i as u8;
-        bank[i] = FpScaleTable::new(Elem::<FanPaar8Field>::from_raw(coeff));
+        {
+            bank[i] = FpScaleTable::new(Elem::<FanPaar8>::from_raw(i as u8));
+        }
         i += 1;
     }
     bank
 };
 
-/// Returns the shared nibble tables for a Fan–Paar byte coefficient.
-#[inline]
-#[must_use]
-pub fn fp_scale_table(coeff: Elem<FanPaar8Field>) -> &'static FpScaleTable {
-    &FAN_PAAR_SCALE_BANK[usize::from(coeff.to_raw())]
-}
-
-/// The Fan–Paar byte scale bank in the plain [`ScaleTable`] shape the
-/// prepared coefficients and `Coeffs` providers carry: the same products as
-/// [`FAN_PAAR_SCALE_BANK`], plus the raw coefficient byte. Derived from that
-/// bank, so the nibble products are computed in one place only.
-#[allow(clippy::cast_possible_truncation)]
+#[allow(dead_code)]
 static FAN_PAAR_SCALE_TABLES: [ScaleTable; 256] = {
     let mut bank = [ScaleTable {
         coeff: 0,
@@ -607,151 +716,112 @@ static FAN_PAAR_SCALE_TABLES: [ScaleTable; 256] = {
     while i < 256 {
         #[allow(clippy::cast_possible_truncation)]
         let coeff = i as u8;
-        let tables = FAN_PAAR_SCALE_BANK[i];
+        let t = FAN_PAAR_SCALE_BANK[i];
         bank[i] = ScaleTable {
             coeff,
-            lo: tables.lo,
-            hi: tables.hi,
+            lo: t.lo,
+            hi: t.hi,
         };
         i += 1;
     }
     bank
 };
 
-/// Returns the shared Fan–Paar byte scale tables for a raw coefficient.
+/// Returns the shared nibble tables for a [`FanPaar8`] coefficient.
+#[allow(dead_code)]
 #[inline]
 #[must_use]
-pub(crate) fn fp_scale_table_entry(coeff: u8) -> &'static ScaleTable {
+pub(crate) fn fp_scale_table(coeff: Elem<FanPaar8>) -> &'static FpScaleTable {
+    &FAN_PAAR_SCALE_BANK[usize::from(coeff.to_raw())]
+}
+
+/// Returns the shared [`ScaleTable`] entry for a raw [`FanPaar8`] byte.
+#[allow(dead_code)]
+#[inline]
+#[must_use]
+pub fn fp_scale_table_entry(coeff: u8) -> &'static ScaleTable {
     &FAN_PAAR_SCALE_TABLES[usize::from(coeff)]
 }
 
-/// Four nibble-table factors a shuffle kernel consumes lane-by-lane.
-///
-/// Both GF(2^16) over GF(2^8) and Fan–Paar GF(2^16) over `fp8` reduce a
-/// 16-bit fixed-coefficient scale to four byte-wide multiplies — factors 0/1
-/// on the source's even/odd bytes, factors 2/3 on the adjacent-swapped
-/// source's. The multiply core in `kernel::x86::gf16` reads only the nibble
-/// tables, not the field they encode, so this trait lets the two fields share
-/// that core. Entries 0 and 1 apply to the source's even and odd byte lanes;
-/// 2 and 3 to the swapped source's.
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-pub(crate) trait NibbleFactors {
-    /// The low-nibble table of factor `i` (`0 <= i < 4`).
-    fn lo(&self, i: usize) -> &[u8; 16];
-    /// The high-nibble table of factor `i` (`0 <= i < 4`).
-    fn hi(&self, i: usize) -> &[u8; 16];
-}
-
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-impl NibbleFactors for TowerTables {
-    #[inline]
-    fn lo(&self, i: usize) -> &[u8; 16] {
-        &self.factors[i].lo
-    }
-    #[inline]
-    fn hi(&self, i: usize) -> &[u8; 16] {
-        &self.factors[i].hi
-    }
-}
-
-/// Nibble tables for the four byte factors of a Fan–Paar GF(2^16)
-/// coefficient.
-///
-/// The Fan–Paar tower relation is `X² + alpha·X + 1 = 0` with `alpha` the
-/// byte tower indeterminate, so for `c = c0 + c1·X` and `x = x0 + x1·X`:
-///
-/// ```text
-/// r0 = c0·x0 ^ c1·x1
-/// r1 = (c0 ^ alpha·c1)·x1 ^ c1·x0
-/// ```
-///
-/// `alpha·(c1·x1) = (alpha·c1)·x1` because `alpha`, `c1`, `x1` all lie in the
-/// byte subfield and the subfield commutes — so the `mul_alpha` fold lands in
-/// coefficient preparation, not in the kernel. The four factors are therefore
-/// `[c0, c0 ^ alpha·c1, c1, c1]`: 0/1 scale the source, 2/3 (both `c1`) the
-/// swapped source. This is the same four-table shape as [`TowerTables`], which
-/// is why the shuffle multiply core is shared.
+/// Nibble tables for the four byte factors of a [`FanPaar16`] coefficient.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FpTowerTables {
-    /// The Fan–Paar GF(2^16) coefficient, recovered for the portable scalar
-    /// tail of a vector kernel.
-    pub coeff: Elem<FanPaar16Field>,
-    /// Tables for `[c0, c0 ^ alpha·c1, c1, c1]`.
+    /// Coefficient word.
+    pub coeff: Elem<FanPaar16>,
+    /// Tables for `[c0, c0 ^ alpha * c1, c1, c1]`.
     pub factors: [FpScaleTable; 4],
 }
 
+#[allow(dead_code)]
 impl FpTowerTables {
-    /// Build the four byte nibble tables for `coeff`.
-    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    /// Builds the four byte nibble tables from a raw [`FanPaar16`] word.
     #[inline]
     #[must_use]
-    pub fn new(coeff: Elem<FanPaar16Field>) -> Self {
-        let [c0, c1] = coeff.to_components();
-        // `c1.mul_alpha()` is `alpha·c1` in the byte subfield.
+    pub fn from_raw(coeff: u16) -> Self {
+        Self::new(Elem::<FanPaar16>::from_raw(coeff))
+    }
+
+    /// Borrows the four static factor nibble tables without copying.
+    #[inline]
+    #[must_use]
+    pub(crate) fn factor_refs(coeff: u16) -> [&'static FpScaleTable; 4] {
+        let [c0, c1] = Elem::<FanPaar16>::from_raw(coeff).to_components();
         let b = c0.add(c1.mul_alpha());
-        let [f0, f1, f2, f3] = [c0, b, c1, c1];
+        [
+            fp_scale_table(c0),
+            fp_scale_table(b),
+            fp_scale_table(c1),
+            fp_scale_table(c1),
+        ]
+    }
+
+    /// Builds the four byte nibble tables for `coeff` in [`FanPaar16`].
+    #[inline]
+    #[must_use]
+    pub fn new(coeff: Elem<FanPaar16>) -> Self {
+        let [c0, c1] = coeff.to_components();
+        let b = c0.add(c1.mul_alpha());
         Self {
             coeff,
             factors: [
-                *fp_scale_table(f0),
-                *fp_scale_table(f1),
-                *fp_scale_table(f2),
-                *fp_scale_table(f3),
+                *fp_scale_table(c0),
+                *fp_scale_table(b),
+                *fp_scale_table(c1),
+                *fp_scale_table(c1),
             ],
         }
     }
 }
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+
 impl NibbleFactors for FpTowerTables {
     #[inline]
-    fn lo(&self, i: usize) -> &[u8; 16] {
-        &self.factors[i].lo
+    fn lo(&self, index: usize) -> &[u8; 16] {
+        &self.factors[index].lo
     }
+
     #[inline]
-    fn hi(&self, i: usize) -> &[u8; 16] {
-        &self.factors[i].hi
+    fn hi(&self, index: usize) -> &[u8; 16] {
+        &self.factors[index].hi
     }
 }
 
 /// Period-2 alternating subfield coefficients for a two-level tower multiply.
-///
-/// Generalizes [`TowerCoeff`] one field level up. For a level-2 element
-/// `c = c0 + c1·u` over `u² + u + DELTA`, the level-2 multiply is
-///
-/// ```text
-/// c·x = lane_mul(x,      same)  ^  lane_mul(swap(x), cross)
-/// ```
-///
-/// where `lane_mul` multiplies subfield elements under alternating `same`/
-/// `cross` coefficients and `swap` exchanges the two subfield halves of each
-/// element. `same = [c0, c0 + c1]` applies to the source's even and odd
-/// subfield lanes; `cross = [DELTA·c1, c1]` to the half-swapped source. This
-/// is exactly the identity the GF(2^16) kernel builds at byte granularity
-/// via [`TowerCoeff`], one level up.
-///
-/// The form carries subfield elements, not byte broadcasts, so it is
-/// representation-agnostic: GF(2^32) builds it over `gf16::Elem` and GF(2^64)
-/// over `gf32::Elem`, each with its own `DELTA`.
-/// Every level-2 SIMD tower kernel derives it from the subfield element;
-/// targets without such a kernel never construct it.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tower2Coeff<E> {
-    /// `[c0, c0 + c1]`, applied to the even and odd subfield lanes of the
-    /// source.
-    pub same: [E; 2],
-    /// `[DELTA·c1, c1]`, applied to the even and odd lanes of the half-swapped
-    /// source.
-    pub cross: [E; 2],
+pub(crate) struct Tower2Coeff<E> {
+    /// `[c0, c0 + c1]`.
+    pub(crate) same: [E; 2],
+    /// `[DELTA * c1, c1]`.
+    pub(crate) cross: [E; 2],
 }
 
-impl<E: crate::field::FieldElem> Tower2Coeff<E> {
-    /// Derive the alternating subfield coefficient pair for `c0 + c1·u` over
-    /// `u² + u + delta`.
+impl<E: FieldElem> Tower2Coeff<E> {
+    /// Derives the alternating subfield coefficient pair for `c0 + c1*u` over `u^2 + u + delta`.
+    #[allow(dead_code)]
     #[inline]
     #[must_use]
-    #[allow(dead_code)]
-    pub fn derive(c0: E, c1: E, delta: E) -> Self {
+    pub(crate) fn derive(c0: E, c1: E, delta: E) -> Self {
         Self {
             same: [c0, c0.add(c1)],
             cross: [delta.mul(c1), c1],
@@ -759,68 +829,59 @@ impl<E: crate::field::FieldElem> Tower2Coeff<E> {
     }
 }
 
-/// Pack two GF(2^16) [`TowerCoeff`] broadcast words into one 4-byte tile.
-///
-/// The low word applies to the even GF(2^16) lane, the high word to the odd
-/// lane, so a `_mm256_set1_epi32` of the result repeats the pair at the
-/// 4-byte period the GF(2^32) lane multiply needs.
-#[inline]
 #[allow(dead_code)]
+#[inline]
 const fn pack32(lo: u16, hi: u16) -> u32 {
     (lo as u32) | ((hi as u32) << 16)
 }
 
-/// The four 4-byte GFNI broadcast tiles for one GF(2^32) coefficient.
-///
-/// `same_a`/`cross_a` scale the source's two GF(2^16) lanes; `same_b`/
-/// `cross_b` scale the half-swapped source's. Each tile packs the two-byte
-/// [`TowerCoeff`] broadcast of its GF(2^16) lane coefficient. Built once in
-/// `prepare` and reused across the whole buffer; GF(2^64) reuses this to
-/// build its own 8-byte tiles.
-#[inline]
-#[must_use]
 #[allow(dead_code)]
-pub fn gf32_tiles(coeff: Elem<crate::field::binary::tower::Rijndael32Field>) -> [u32; 4] {
-    let [c0, c1] = coeff.to_components();
-    // `same = [c0, c0 + c1]` multiplies the source; `cross = [DELTA*c1, c1]`
-    // the half-swapped source, with `DELTA` the Rijndael32 relation's
-    // constant coefficient.
-    let delta = Elem::<crate::field::binary::tower::Rijndael16Field>::from_raw(0x2000);
-    let t = Tower2Coeff::derive(c0, c1, delta);
-    let [s0, s1] = t.same;
-    let [x0, x1] = t.cross;
-    let same_a = pack32(TowerCoeff::new(s0).same, TowerCoeff::new(s1).same);
-    let cross_a = pack32(TowerCoeff::new(s0).cross, TowerCoeff::new(s1).cross);
-    let same_b = pack32(TowerCoeff::new(x0).same, TowerCoeff::new(x1).same);
-    let cross_b = pack32(TowerCoeff::new(x0).cross, TowerCoeff::new(x1).cross);
-    [same_a, cross_a, same_b, cross_b]
-}
-
-/// Pack two 4-byte GF(2^32) tiles into one 8-byte tile.
-///
-/// The low tile applies to the even GF(2^32) lane, the high tile to the odd
-/// lane, so a `_mm256_set1_epi64x` of the result repeats the pair at the
-/// 8-byte period the GF(2^64) lane multiply needs.
 #[inline]
-#[allow(dead_code)]
 const fn pack64(lo: u32, hi: u32) -> u64 {
     (lo as u64) | ((hi as u64) << 32)
 }
 
-/// The eight 8-byte GFNI broadcast tiles for one GF(2^64) coefficient.
-///
-/// Tiles 0–3 are the four GF(2^32) tiles of the `same` pair `[c0, c0 + c1]`
-/// (applied to the source and its inner shuffles); tiles 4–7 are those of
-/// the `cross` pair `[DELTA·c1, c1]` (applied to the half-swapped source).
-/// Each 8-byte tile packs two 4-byte [`gf32_tiles`] entries, so
-/// GF(2^64) reuses the GF(2^32) tile derivation unchanged.
+/// Four 4-byte GFNI broadcast tiles for a raw [`Rijndael32`] word.
+#[allow(dead_code)]
 #[inline]
 #[must_use]
+pub fn gf32_tiles_raw(coeff: u32) -> [u32; 4] {
+    gf32_tiles(Elem::<Rijndael32>::from_raw(coeff))
+}
+
+/// Four 4-byte GFNI broadcast tiles for one [`Rijndael32`] coefficient.
 #[allow(dead_code)]
-pub fn gf64_tiles(coeff: Elem<crate::field::binary::tower::Rijndael64Field>) -> [u64; 8] {
+#[inline]
+#[must_use]
+pub fn gf32_tiles(coeff: Elem<Rijndael32>) -> [u32; 4] {
     let [c0, c1] = coeff.to_components();
-    // `DELTA` is the Rijndael64 relation's constant coefficient.
-    let delta = Elem::<crate::field::binary::tower::Rijndael32Field>::from_raw(0x2000_0000);
+    let delta = Elem::<Rijndael16>::from_raw(0x2000);
+    let t = Tower2Coeff::derive(c0, c1, delta);
+    let [s0, s1] = t.same;
+    let [x0, x1] = t.cross;
+    [
+        pack32(TowerCoeff::new(s0).same, TowerCoeff::new(s1).same),
+        pack32(TowerCoeff::new(s0).cross, TowerCoeff::new(s1).cross),
+        pack32(TowerCoeff::new(x0).same, TowerCoeff::new(x1).same),
+        pack32(TowerCoeff::new(x0).cross, TowerCoeff::new(x1).cross),
+    ]
+}
+
+/// Eight 8-byte GFNI broadcast tiles for a raw [`Rijndael64`] word.
+#[allow(dead_code)]
+#[inline]
+#[must_use]
+pub fn gf64_tiles_raw(coeff: u64) -> [u64; 8] {
+    gf64_tiles(Elem::<Rijndael64>::from_raw(coeff))
+}
+
+/// Eight 8-byte GFNI broadcast tiles for one [`Rijndael64`] coefficient.
+#[allow(dead_code)]
+#[inline]
+#[must_use]
+pub fn gf64_tiles(coeff: Elem<Rijndael64>) -> [u64; 8] {
+    let [c0, c1] = coeff.to_components();
+    let delta = Elem::<Rijndael32>::from_raw(0x2000_0000);
     let tower = Tower2Coeff::derive(c0, c1, delta);
     let [s0, s1] = tower.same;
     let [x0, x1] = tower.cross;
@@ -843,55 +904,9 @@ pub fn gf64_tiles(coeff: Elem<crate::field::binary::tower::Rijndael64Field>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::binary::RS;
+    use crate::binary::Rs8;
+    use crate::field::binary_family::gf2_poly_mul_mod;
 
-    type E8 = Elem<FiniteField<2, 8, Polynomial<AES>>>;
-
-    fn check_bank<const P: u128>() {
-        let runtime_scale = build_bank::<P>();
-        let runtime_affine = build_affine_bank::<P>();
-        for raw in 0..=u8::MAX {
-            let coeff = Elem::<FiniteField<2, 8, Polynomial<P>>>::from_raw(raw);
-            for x in 0..=u8::MAX {
-                let product = Elem::<FiniteField<2, 8, Polynomial<P>>>::from_raw(x)
-                    .mul(coeff)
-                    .to_raw();
-                for table in [
-                    &Bank::<P>::SCALE[usize::from(raw)],
-                    &runtime_scale[usize::from(raw)],
-                ] {
-                    let split = table.lo[(x & 0x0f) as usize] ^ table.hi[(x >> 4) as usize];
-                    assert_eq!(split, product, "{coeff:?} nibbles at {x:#04x}");
-                }
-                for map in [affine_map::<P>(coeff), runtime_affine[usize::from(raw)]] {
-                    assert_eq!(apply(map, x), product, "{coeff:?} affine at {x:#04x}");
-                }
-            }
-        }
-        let iso = isomorphism_to_aes::<P>();
-        for a in 0..=u8::MAX {
-            assert_eq!(
-                apply(iso.inverse, apply(iso.forward, a)),
-                a,
-                "φ⁻¹φ at {a:#04x}"
-            );
-            for b in 0..=u8::MAX {
-                let product = Elem::<FiniteField<2, 8, Polynomial<P>>>::from_raw(a)
-                    .mul(Elem::<FiniteField<2, 8, Polynomial<P>>>::from_raw(b))
-                    .to_raw();
-                let conjugated = apply(
-                    iso.inverse,
-                    E8::from_raw(apply(iso.forward, a))
-                        .mul(E8::from_raw(apply(iso.forward, b)))
-                        .to_raw(),
-                );
-                assert_eq!(conjugated, product, "φ-conjugated {a:#04x} * {b:#04x}");
-            }
-        }
-    }
-
-    /// The semantics `VGF2P8AFFINEQB` documents, modeled in scalar code:
-    /// `dst.bit[b] = parity(map.byte[7 - b] & x)`.
     #[allow(clippy::cast_possible_truncation)]
     fn apply(map: u64, x: u8) -> u8 {
         let mut out = 0u8;
@@ -904,78 +919,257 @@ mod tests {
     }
 
     #[test]
-    fn banks_reproduce_every_product_under_the_instruction_model() {
-        check_bank::<AES>();
-        check_bank::<RS>();
-        check_bank::<0x12D>();
-        check_bank::<0x187>();
-    }
-
-    #[test]
-    fn fan_paar_nibble_tables_match_the_tower_recurrence() {
-        use crate::field::binary::tower::FANPAAR8_DESC;
+    fn banks_and_isomorphisms_match_field_multiplication() {
+        const RS_POLY: u128 = 0x11D;
+        const P5: u128 = 0x25;
+        let rs_scale = build_poly_scale_bank(8, RS_POLY);
+        let rs_affine = build_poly_affine_bank(8, RS_POLY);
         for c in 0..=u8::MAX {
-            let table = fp_scale_table(Elem::<FanPaar8Field>::from_raw(c));
+            let ce = Elem::<Rs8>::from_raw(c);
             for x in 0..=u8::MAX {
-                let product = FANPAAR8_DESC.mul(u64::from(c), u64::from(x));
-                let split = table.lo[usize::from(x & 0x0f)] ^ table.hi[usize::from(x >> 4)];
-                assert_eq!(u64::from(split), product, "{c:#04x} * {x:#04x}");
+                let want = Elem::<Rs8>::from_raw(x).mul(ce).to_raw();
+                let t = &rs_scale[usize::from(c)];
+                assert_eq!(
+                    t.lo[usize::from(x & 0x0F)] ^ t.hi[usize::from(x >> 4)],
+                    want
+                );
+                assert_eq!(apply(rs_affine[usize::from(c)], x), want);
+            }
+        }
+
+        // Masked degree-5 polynomial bank masks dirty input bits automatically.
+        let p5_scale = build_poly_scale_bank(5, P5);
+        for c in 0..32u8 {
+            for x in 0..=u8::MAX {
+                let want = u8::try_from(gf2_poly_mul_mod(u64::from(x & 0x1F), u64::from(c), P5))
+                    .expect("degree-5 product fits in u8");
+                let t = &p5_scale[usize::from(c)];
+                assert_eq!(
+                    t.lo[usize::from(x & 0x0F)] ^ t.hi[usize::from(x >> 4)],
+                    want
+                );
+            }
+        }
+
+        // AES / RS isomorphisms.
+        let aes_iso = isomorphism_to_aes::<AES_POLY>();
+        for x in 0..=u8::MAX {
+            assert_eq!(apply(aes_iso.forward, x), x);
+            assert_eq!(apply(aes_iso.inverse, x), x);
+        }
+        let rs_iso = isomorphism_to_aes::<RS_POLY>();
+        assert_eq!(rs_iso.forward, 0xffaa_cc88_f0a0_c080);
+        assert_eq!(rs_iso.inverse, rs_iso.forward);
+        for a in 0..=u8::MAX {
+            for b in 0..=u8::MAX {
+                let want = Elem::<Rs8>::from_raw(a)
+                    .mul(Elem::<Rs8>::from_raw(b))
+                    .to_raw();
+                let conjugated = apply(
+                    rs_iso.inverse,
+                    Elem::<Aes8>::from_raw(apply(rs_iso.forward, a))
+                        .mul(Elem::<Aes8>::from_raw(apply(rs_iso.forward, b)))
+                        .to_raw(),
+                );
+                assert_eq!(conjugated, want);
             }
         }
     }
 
     #[test]
-    fn the_aes_isomorphism_is_the_identity() {
-        let iso = isomorphism_to_aes::<AES>();
-        for x in 0..=u8::MAX {
-            assert_eq!(apply(iso.forward, x), x);
-            assert_eq!(apply(iso.inverse, x), x);
+    fn fan_paar_and_rijndael_tower_tables_reconstruct_products() {
+        for c in 0..=u8::MAX {
+            let table = fp_scale_table(Elem::<FanPaar8>::from_raw(c));
+            for x in 0..=u8::MAX {
+                let want = Elem::<FanPaar8>::from_raw(x)
+                    .mul(Elem::<FanPaar8>::from_raw(c))
+                    .to_raw();
+                let split = table.lo[usize::from(x & 0x0F)] ^ table.hi[usize::from(x >> 4)];
+                assert_eq!(split, want);
+            }
         }
-    }
-
-    #[test]
-    fn the_reed_solomon_isomorphism_is_the_frozen_involution() {
-        // The kernels' historical `0x11D` conjugation constant: the map
-        // derived from the smallest root is this involution.
-        let iso = isomorphism_to_aes::<RS>();
-        assert_eq!(iso.forward, 0xffaa_cc88_f0a0_c080);
-        assert_eq!(iso.inverse, iso.forward);
-    }
-
-    #[test]
-    #[should_panic(expected = "splits in every GF(2^8)")]
-    fn root_search_rejects_a_polynomial_without_a_root() {
-        // (x^3 + x + 1)(x^5 + x^2 + 1): its roots live in GF(2^3) and
-        // GF(2^5), neither of which lies inside GF(2^8).
-        let rootless = core::hint::black_box(0x147u128);
-        let _ = root_powers::<AES>(rootless);
-    }
-
-    #[test]
-    fn tower_factors_reconstruct_the_product() {
-        type TowerGf16 = Rijndael16Field;
-        // Exercise the identity the SIMD kernels rely on, scalar-side.
         for coeff in [0u16, 1, 0x0108, 0x2000, 0xffff, 0x1234] {
-            let coeff = Elem::<TowerGf16>::from_raw(coeff);
+            let coeff = Elem::<Rijndael16>::from_raw(coeff);
             let tc = TowerCoeff::new(coeff);
             let [f0, f1, f2, f3] = tc.factor_bytes();
             let (f0, f1, f2, f3) = (
-                E8::from_raw(f0),
-                E8::from_raw(f1),
-                E8::from_raw(f2),
-                E8::from_raw(f3),
+                Elem::<Aes8>::from_raw(f0),
+                Elem::<Aes8>::from_raw(f1),
+                Elem::<Aes8>::from_raw(f2),
+                Elem::<Aes8>::from_raw(f3),
             );
             for value in [0u16, 1, 0x00ff, 0xff00, 0xbeef] {
-                let value = Elem::<TowerGf16>::from_raw(value);
+                let value = Elem::<Rijndael16>::from_raw(value);
                 let [a, b] = value.to_bytes();
-                let (a, b) = (E8::from_raw(a), E8::from_raw(b));
-                // even lane: same.0 * a  ^  cross.0 * b   (b is a's swap partner)
-                // odd  lane: same.1 * b  ^  cross.1 * a
+                let (a, b) = (Elem::<Aes8>::from_raw(a), Elem::<Aes8>::from_raw(b));
                 let even = f0.mul(a).add(f2.mul(b));
                 let odd = f1.mul(b).add(f3.mul(a));
-                let got = Elem::<TowerGf16>::from_bytes([even.to_raw(), odd.to_raw()]);
-                assert_eq!(got, value.mul(coeff), "{value:?} * {coeff:?}");
+                let got = Elem::<Rijndael16>::from_bytes([even.to_raw(), odd.to_raw()]);
+                assert_eq!(got, value.mul(coeff));
             }
         }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn poly16_lazy_tables_match_poly_mul() {
+        // Degree 12 masked polynomial x^12 + x^3 + 1 = 0x1009.
+        const P12: u128 = 0x1009;
+        for c in [0u16, 1, 0x0123, 0x0FFF] {
+            let t = Poly16Tables::build(c, 12, P12);
+            for x in [0u16, 1, 0x0555, 0x0FFF, 0xF000, 0xFFFF] {
+                let want =
+                    u16::try_from(gf2_poly_mul_mod(u64::from(x & 0x0FFF), u64::from(c), P12))
+                        .expect("degree-12 product fits in u16");
+                assert_eq!(t.mul(x), want);
+            }
+        }
+    }
+
+    crate::field! {
+        Norm4 = binary(0x13, basis = normal(0x8));
+        Cant4 = binary(0x13, basis = cantor(0xE));
+        Norm8 = binary(0x11B, basis = normal(0x20));
+        Cant8 = binary(0x11B, basis = cantor(0x20));
+    }
+
+    fn extract_basis_params<F: crate::__private::FieldDesc>() -> (u32, u128, [u8; 8], [u8; 8]) {
+        use crate::__private::DescNode;
+        let d = &F::DESC;
+        match (d.nodes[0], d.nodes[1]) {
+            (
+                DescNode::Polynomial { degree, poly },
+                DescNode::Basis {
+                    to_base, from_base, ..
+                },
+            ) => (u32::from(degree), poly, to_base, from_base),
+            _ => unreachable!(),
+        }
+    }
+
+    fn verify_basis_banks<F: crate::field::FieldBuffer<Raw = u8>>() {
+        use core::hint::black_box;
+        let (deg, poly, to_base, from_base) = extract_basis_params::<F>();
+        let scale_bank = build_basis_scale_bank(
+            black_box(deg),
+            black_box(poly),
+            black_box(to_base),
+            black_box(from_base),
+        );
+        let affine_bank = build_basis_affine_bank(
+            black_box(deg),
+            black_box(poly),
+            black_box(to_base),
+            black_box(from_base),
+        );
+        let mask_count = 1usize << deg;
+        for c in [0u8, 1, 5, 0x0F, 0x53, 0xFF] {
+            let cols = basis_cols(
+                black_box(deg),
+                black_box(poly),
+                black_box(to_base),
+                black_box(from_base),
+                black_box(c),
+            );
+            assert_eq!(linear_map(cols), affine_bank[usize::from(c)]);
+            let ce = Elem::<F>::from_raw(c);
+            let st = &scale_bank[usize::from(c)];
+            let (lo, hi) = st.halves();
+            let st_ref: &&ScaleTable = &st;
+            assert_eq!(NibbleTable::halves(st_ref), (lo, hi));
+            for x in [0u8, 1, 7, 0x0F, 0x5A, 0xFF] {
+                let want = (Elem::<F>::from_raw(x) * ce).to_raw();
+                assert_eq!(lo[usize::from(x & 0x0F)] ^ hi[usize::from(x >> 4)], want);
+                assert_eq!(apply(affine_bank[usize::from(c)], x), want);
+            }
+            if deg < 8 {
+                assert_eq!(
+                    scale_bank[usize::from(c)].lo,
+                    scale_bank[usize::from(c) & (mask_count - 1)].lo
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_basis_poly4_affine_and_tower_table_paths() {
+        use core::hint::black_box;
+
+        verify_basis_banks::<Norm4>();
+        verify_basis_banks::<Cant4>();
+        verify_basis_banks::<Norm8>();
+        verify_basis_banks::<Cant8>();
+
+        // Degree-4 polynomial scale + affine banks hit the mirror loop `while i < 256`.
+        let p4_scale = build_poly_scale_bank(black_box(4), black_box(0x13));
+        let p4_affine = build_poly_affine_bank(black_box(4), black_box(0x13));
+        for c in [0u8, 1, 9, 0x1A, 0xFF] {
+            let want = u8::try_from(gf2_poly_mul_mod(u64::from(c & 0x0F), 5, 0x13)).unwrap();
+            let t = &p4_scale[usize::from(c)];
+            assert_eq!(t.lo[5] ^ t.hi[0], want);
+            assert_eq!(apply(p4_affine[usize::from(c)], 5), want);
+        }
+
+        // `build_affine_map` and `isomorphism_to_aes_poly` at runtime
+        for c in [0u8, 1, 0x53, 0xFF] {
+            let map = build_affine_map(black_box(AES_POLY), black_box(c));
+            assert_eq!(
+                apply(map, 0x57),
+                Elem::<Aes8>::from_raw(0x57)
+                    .mul(Elem::<Aes8>::from_raw(c))
+                    .to_raw()
+            );
+        }
+        let iso = isomorphism_to_aes_poly(black_box(0x11D));
+        assert_eq!(iso.forward, 0xffaa_cc88_f0a0_c080);
+
+        // `FpScaleTable::new`, `halves`, `fp_scale_table_entry`, and `NibbleFactors`
+        for c in [0u8, 1, 0x57, 0xFF] {
+            let fp_tab = FpScaleTable::new(black_box(Elem::<FanPaar8>::from_raw(c)));
+            let entry = fp_scale_table_entry(black_box(c));
+            let (lo, hi) = fp_tab.halves();
+            let fp_ref: &FpScaleTable = &fp_tab;
+            assert_eq!(fp_ref.halves(), (lo, hi));
+            assert_eq!((lo, hi), entry.halves());
+        }
+
+        // `TowerTables` and `FpTowerTables` + `NibbleFactors`
+        for w in [0u16, 1, 0x0108, 0x2000, 0xBEEF] {
+            let tt_raw = TowerTables::from_raw(black_box(w));
+            let tt_new = TowerTables::new(black_box(Elem::<Rijndael16>::from_raw(w)));
+            assert_eq!(tt_raw, tt_new);
+            assert_eq!(tt_raw.compact(), TowerCoeff::from_raw(black_box(w)));
+            let refs = TowerTables::factor_refs(black_box(w));
+            for i in 0..4 {
+                assert_eq!(NibbleFactors::lo(&tt_raw, i), NibbleFactors::lo(&refs, i));
+                assert_eq!(NibbleFactors::hi(&tt_raw, i), NibbleFactors::hi(&refs, i));
+            }
+
+            let fp_raw = FpTowerTables::from_raw(black_box(w));
+            let fp_new = FpTowerTables::new(black_box(Elem::<FanPaar16>::from_raw(w)));
+            assert_eq!(fp_raw, fp_new);
+            let fp_refs = FpTowerTables::factor_refs(black_box(w));
+            for i in 0..4 {
+                assert_eq!(
+                    NibbleFactors::lo(&fp_raw, i),
+                    NibbleFactors::lo(&fp_refs, i)
+                );
+                assert_eq!(
+                    NibbleFactors::hi(&fp_raw, i),
+                    NibbleFactors::hi(&fp_refs, i)
+                );
+            }
+        }
+
+        // `gf32_tiles_raw`, `gf32_tiles`, `gf64_tiles_raw`, `gf64_tiles`
+        let t32_a = gf32_tiles_raw(black_box(0x1234_5678));
+        let t32_b = gf32_tiles(black_box(Elem::<Rijndael32>::from_raw(0x1234_5678)));
+        assert_eq!(t32_a, t32_b);
+
+        let t64_a = gf64_tiles_raw(black_box(0x0123_4567_89ab_cdef));
+        let t64_b = gf64_tiles(black_box(Elem::<Rijndael64>::from_raw(
+            0x0123_4567_89ab_cdef,
+        )));
+        assert_eq!(t64_a, t64_b);
     }
 }

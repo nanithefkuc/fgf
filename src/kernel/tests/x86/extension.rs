@@ -2,25 +2,7 @@
 //! pinned strategy route through the typed scalar fallback on every tier.
 
 use super::*;
-use crate::{field::Normal, kernel::tests::tier_gate};
-
-/// Transport a polynomial-coordinate word of the test normal base
-/// `Normal<0x11B, 0x20>` into its normal-basis coordinates: the `B`
-/// constant of the custom normal-base tower spec.
-#[allow(clippy::cast_possible_truncation)]
-const fn normal_transport(word: u64) -> u64 {
-    let to_base = crate::field::binary::normal::to_base::<0x11B, 0x20, 8>();
-    let from = crate::field::binary::normal::inverse_columns(to_base, 8);
-    let mut image = 0u64;
-    let mut i = 0;
-    while i < 8 {
-        if (word >> i) & 1 == 1 {
-            image ^= from[i] as u64;
-        }
-        i += 1;
-    }
-    image
-}
+use crate::kernel::tests::tier_gate;
 
 /// Differential coverage for the Reed-Solomon-rooted custom extension: a
 /// description without a pinned strategy routes every dispatched
@@ -41,7 +23,7 @@ fn rs_extension_kernels_match_scalar() {
         scalar::mul_add::<RsExtField>,
         |dst, c, src| {
             let prepared = <RsExtField as KernelDispatch>::prepare(RawDispatch, c);
-            <RsExtField as KernelDispatch>::mul_add(RawDispatch, dst, &prepared, src);
+            <RsExtField as KernelDispatch>::mul_row::<true>(RawDispatch, dst, &prepared, src);
         },
     );
     check_tower_mul_assign(
@@ -61,7 +43,7 @@ fn rs_extension_kernels_match_scalar() {
         scalar::mul_add::<RsExtField>,
         |dst, c, src| {
             let prepared = <RsExtField as KernelDispatch>::prepare(RawDispatch, c);
-            <RsExtField as KernelDispatch>::mul_into(RawDispatch, dst, &prepared, src);
+            <RsExtField as KernelDispatch>::mul_row::<false>(RawDispatch, dst, &prepared, src);
         },
     );
 
@@ -89,7 +71,7 @@ fn rs_extension_dispatch_matches_scalar() {
 
             let mut got = noise(len, 0x249);
             let mut want = got.clone();
-            <RsExtField as KernelDispatch>::mul_add(RawDispatch, &mut got, &prepared, &src);
+            <RsExtField as KernelDispatch>::mul_row::<true>(RawDispatch, &mut got, &prepared, &src);
             scalar::mul_add::<RsExtField>(&mut want, coeff, &src);
             assert_eq!(
                 got, want,
@@ -107,7 +89,12 @@ fn rs_extension_dispatch_matches_scalar() {
 
             let mut got = vec![0xaa; len];
             let mut want = vec![0u8; len];
-            <RsExtField as KernelDispatch>::mul_into(RawDispatch, &mut got, &prepared, &src);
+            <RsExtField as KernelDispatch>::mul_row::<false>(
+                RawDispatch,
+                &mut got,
+                &prepared,
+                &src,
+            );
             scalar::mul_add::<RsExtField>(&mut want, coeff, &src);
             assert_eq!(
                 got, want,
@@ -121,7 +108,7 @@ fn rs_extension_dispatch_matches_scalar() {
         let b = noise(len, 0x27c);
         let mut got = vec![0; len];
         let mut want = vec![0; len];
-        <RsExtField as KernelDispatch>::mul_elementwise(RawDispatch, &mut got, &a, &b);
+        <RsExtField as KernelDispatch>::mul_elementwise_into(RawDispatch, &mut got, &a, &b);
         scalar::mul_elementwise::<RsExtField>(&mut want, &a, &b);
         assert_eq!(got, want, "rs16 dispatch elementwise: len {len}");
     }
@@ -135,7 +122,13 @@ fn rs_extension_dispatch_matches_scalar() {
         .collect();
     let mut got = noise(row_len * nrows, 0x29e);
     let mut want = got.clone();
-    <RsExtField as KernelDispatch>::mul_add_scatter(RawDispatch, &mut got, row_len, &coeffs, &src);
+    <RsExtField as KernelDispatch>::scatter::<true, _>(
+        RawDispatch,
+        &mut got,
+        row_len,
+        &coeffs.as_slice(),
+        &src,
+    );
     for (row, &coeff) in want.chunks_exact_mut(row_len).zip(&coeffs) {
         scalar::mul_add::<RsExtField>(row, coeff, &src);
     }
@@ -150,10 +143,10 @@ fn rs_extension_dispatch_matches_scalar() {
         .collect();
     let mut got = noise(row_len, 0x2c0);
     let mut want = got.clone();
-    <RsExtField as KernelDispatch>::mul_add_gather(
+    <RsExtField as KernelDispatch>::gather::<true, _>(
         RawDispatch,
         &mut got,
-        &gather_coeffs,
+        &gather_coeffs.as_slice(),
         &src_refs,
     );
     for (&coeff, &s) in gather_coeffs.iter().zip(&src_refs) {
@@ -178,7 +171,16 @@ fn rs_extension_dispatch_matches_scalar() {
         .collect();
     let mut got = noise(row_len * nrows, 0x2d1);
     let mut want = got.clone();
-    <RsExtField as KernelDispatch>::mul_add_matrix(RawDispatch, &mut got, row_len, nrows, &terms);
+    <RsExtField as KernelDispatch>::matrix::<true, _, _>(
+        RawDispatch,
+        &mut got,
+        row_len,
+        &ContiguousRows {
+            count: nrows,
+            row_len,
+        },
+        &UnpreparedTerms { terms: &terms },
+    );
     for &(coeffs, s) in &terms {
         for (row, &coeff) in want.chunks_exact_mut(row_len).zip(coeffs) {
             scalar::mul_add::<RsExtField>(row, coeff, s);
@@ -186,14 +188,20 @@ fn rs_extension_dispatch_matches_scalar() {
     }
     assert_eq!(got, want, "rs16 dispatch matrix");
 
-    // The overwrite-scatter default routes per-row `mul_into` through
+    // The overwrite-scatter default routes per-row `mul_row::<false>` through
     // dispatch: prior contents are ignored, zero fills, one copies.
     let mut got = noise(row_len * nrows, 0x2e2);
     let mut want = vec![0u8; row_len * nrows];
-    <RsExtField as KernelDispatch>::mul_into_scatter(RawDispatch, &mut got, row_len, &coeffs, &src);
+    <RsExtField as KernelDispatch>::scatter::<false, _>(
+        RawDispatch,
+        &mut got,
+        row_len,
+        &coeffs.as_slice(),
+        &src,
+    );
     for (row, &coeff) in want.chunks_exact_mut(row_len).zip(&coeffs) {
         let prepared = <RsExtField as KernelDispatch>::prepare(RawDispatch, coeff);
-        <RsExtField as KernelDispatch>::mul_into(RawDispatch, row, &prepared, &src);
+        <RsExtField as KernelDispatch>::mul_row::<false>(RawDispatch, row, &prepared, &src);
     }
     assert_eq!(got, want, "rs16 dispatch overwrite scatter");
 }
@@ -203,17 +211,17 @@ fn rs_extension_dispatch_matches_scalar() {
 /// Every dispatched entry runs, against the portable scalar reference.
 #[test]
 fn aes_tower_dispatch_matches_scalar() {
-    use crate::kernel::tower::gf16::Prepared;
+    use crate::kernel::extension::ExtPrepared;
 
     // A custom extension takes the scalar fallback on every tier: the
-    // backend reports `Scalar` and the prepared form is the raw word.
+    // backend reports `Scalar` and the prepared form is the raw element.
     assert_eq!(
         <AesExtField as KernelDispatch>::backend(crate::field::dispatch::RawDispatch),
         crate::kernel::Backend::Scalar
     );
     assert!(matches!(
         <AesExtField as KernelDispatch>::prepare(RawDispatch, AesExtElem::from_raw(0x0104)),
-        Prepared::Plain(_)
+        ExtPrepared::Scalar(_)
     ));
 
     let Some(_) = tier_gate::summon::<X64V2Token>() else {
@@ -228,7 +236,12 @@ fn aes_tower_dispatch_matches_scalar() {
 
             let mut got = noise(len, 0x249);
             let mut want = got.clone();
-            <AesExtField as KernelDispatch>::mul_add(RawDispatch, &mut got, &prepared, &src);
+            <AesExtField as KernelDispatch>::mul_row::<true>(
+                RawDispatch,
+                &mut got,
+                &prepared,
+                &src,
+            );
             scalar::mul_add::<AesExtField>(&mut want, coeff, &src);
             assert_eq!(
                 got, want,
@@ -246,7 +259,12 @@ fn aes_tower_dispatch_matches_scalar() {
 
             let mut got = vec![0xaa; len];
             let mut want = vec![0u8; len];
-            <AesExtField as KernelDispatch>::mul_into(RawDispatch, &mut got, &prepared, &src);
+            <AesExtField as KernelDispatch>::mul_row::<false>(
+                RawDispatch,
+                &mut got,
+                &prepared,
+                &src,
+            );
             scalar::mul_add::<AesExtField>(&mut want, coeff, &src);
             assert_eq!(
                 got, want,
@@ -259,7 +277,7 @@ fn aes_tower_dispatch_matches_scalar() {
         let b = noise(len, 0x27c);
         let mut got = vec![0; len];
         let mut want = vec![0; len];
-        <AesExtField as KernelDispatch>::mul_elementwise(RawDispatch, &mut got, &a, &b);
+        <AesExtField as KernelDispatch>::mul_elementwise_into(RawDispatch, &mut got, &a, &b);
         scalar::mul_elementwise::<AesExtField>(&mut want, &a, &b);
         assert_eq!(got, want, "aes16 dispatch elementwise: len {len}");
         let mut got = a.clone();
@@ -277,23 +295,8 @@ fn aes_tower_dispatch_matches_scalar() {
 /// `backend_for` reports `Scalar`.
 #[test]
 fn custom_normal_base_tower_bulk_matches_scalar() {
-    type NormalBase = FiniteField<2, 8, Normal<0x11B, 0x20>>;
-
-    #[derive(Clone, Copy)]
-    struct OverNormal;
-
-    impl crate::field::ExtensionSpec<2> for OverNormal {
-        type Base = NormalBase;
-        type Storage = Packed<u16>;
-        const NAME: &'static str = "custom normal-base tower";
-        // The constant term is the AES `0x20` transported into normal
-        // coordinates; the linear coefficient is the normal base's one
-        // (all bits set).
-        const RELATION: Relation =
-            Relation::from_binary_words::<NormalBase>(&[normal_transport(0x20), 0xFF]);
-    }
-
-    type Field = FiniteField<2, 16, crate::field::extension::Extension<OverNormal, 2>>;
+    type NormalBase = Norm8;
+    type Field = OverNormalExt;
     assert_eq!(Elem::<NormalBase>::ONE.to_raw(), 0xFF);
 
     assert_eq!(
@@ -308,7 +311,13 @@ fn custom_normal_base_tower_bulk_matches_scalar() {
         .collect();
     let mut got = noise(row_len * 5, 0x3b2);
     let mut want = got.clone();
-    <Field as KernelDispatch>::mul_add_scatter(RawDispatch, &mut got, row_len, &coeffs, &src);
+    <Field as KernelDispatch>::scatter::<true, _>(
+        RawDispatch,
+        &mut got,
+        row_len,
+        &coeffs.as_slice(),
+        &src,
+    );
     for (row, &coeff) in want.chunks_exact_mut(row_len).zip(&coeffs) {
         scalar::mul_add::<Field>(row, coeff, &src);
     }
@@ -317,7 +326,7 @@ fn custom_normal_base_tower_bulk_matches_scalar() {
     let prepared = <Field as KernelDispatch>::prepare(RawDispatch, coeffs[0]);
     let mut got = noise(row_len, 0x3c3);
     let mut want = got.clone();
-    <Field as KernelDispatch>::mul_add(RawDispatch, &mut got, &prepared, &src);
+    <Field as KernelDispatch>::mul_row::<true>(RawDispatch, &mut got, &prepared, &src);
     scalar::mul_add::<Field>(&mut want, coeffs[0], &src);
     assert_eq!(got, want, "custom normal-base tower mul_add");
 }
@@ -342,7 +351,13 @@ fn aes_tower_multi_row_matches_scalar() {
         .collect();
     let mut got = noise(row_len * nrows, 0x29e);
     let mut want = got.clone();
-    <AesExtField as KernelDispatch>::mul_add_scatter(RawDispatch, &mut got, row_len, &coeffs, &src);
+    <AesExtField as KernelDispatch>::scatter::<true, _>(
+        RawDispatch,
+        &mut got,
+        row_len,
+        &coeffs.as_slice(),
+        &src,
+    );
     for (row, &coeff) in want.chunks_exact_mut(row_len).zip(&coeffs) {
         scalar::mul_add::<AesExtField>(row, coeff, &src);
     }
@@ -357,10 +372,10 @@ fn aes_tower_multi_row_matches_scalar() {
         .collect();
     let mut got = noise(row_len, 0x2c0);
     let mut want = got.clone();
-    <AesExtField as KernelDispatch>::mul_add_gather(
+    <AesExtField as KernelDispatch>::gather::<true, _>(
         RawDispatch,
         &mut got,
-        &gather_coeffs,
+        &gather_coeffs.as_slice(),
         &src_refs,
     );
     for (&coeff, &s) in gather_coeffs.iter().zip(&src_refs) {
@@ -385,16 +400,24 @@ fn aes_tower_multi_row_matches_scalar() {
         .collect();
     let mut got = noise(row_len * nrows, 0x2d1);
     let mut want = got.clone();
-    <AesExtField as KernelDispatch>::mul_add_matrix(RawDispatch, &mut got, row_len, nrows, &terms);
+    <AesExtField as KernelDispatch>::matrix::<true, _, _>(
+        RawDispatch,
+        &mut got,
+        row_len,
+        &ContiguousRows {
+            count: nrows,
+            row_len,
+        },
+        &UnpreparedTerms { terms: &terms },
+    );
     for &(coeffs, s) in &terms {
         for (row, &coeff) in want.chunks_exact_mut(row_len).zip(coeffs) {
             scalar::mul_add::<AesExtField>(row, coeff, s);
         }
     }
     assert_eq!(got, want, "aes16 dispatch matrix");
-    // The `_with` and `_plan` forms cover the same routes through
-    // prepared state; the multi-row defaults apply prepared AXPY per
-    // row and term.
+    // The prepared `Coeffs` / `Matrix` providers cover the same routes;
+    // the multi-row defaults apply prepared AXPY per row and term.
     #[cfg(feature = "alloc")]
     {
         let values: Vec<AesExtElem> = (0..nrows as u16)
@@ -404,27 +427,17 @@ fn aes_tower_multi_row_matches_scalar() {
             .iter()
             .map(|&c| <AesExtField as KernelDispatch>::prepare(RawDispatch, c))
             .collect();
+        let prepared_coeffs = TestPreparedCoeffs::<AesExtField> {
+            values: &values,
+            prepared: &prepared,
+        };
         let mut got = noise(row_len * nrows, 0x2e2);
         let mut want = got.clone();
-        <AesExtField as KernelDispatch>::mul_add_scatter_with(
+        <AesExtField as KernelDispatch>::scatter::<true, _>(
             RawDispatch,
             &mut got,
             row_len,
-            &prepared,
-            &src,
-        );
-        for (row, &coeff) in want.chunks_exact_mut(row_len).zip(&values) {
-            scalar::mul_add::<AesExtField>(row, coeff, &src);
-        }
-        assert_eq!(got, want, "aes16 dispatch scatter with");
-        let mut got = noise(row_len * nrows, 0x2e3);
-        let mut want = got.clone();
-        <AesExtField as KernelDispatch>::mul_add_scatter_plan(
-            RawDispatch,
-            &mut got,
-            row_len,
-            &values,
-            &prepared,
+            &prepared_coeffs,
             &src,
         );
         for (row, &coeff) in want.chunks_exact_mut(row_len).zip(&values) {
@@ -434,23 +447,14 @@ fn aes_tower_multi_row_matches_scalar() {
 
         let mut got = noise(row_len, 0x2e4);
         let mut want = got.clone();
-        <AesExtField as KernelDispatch>::mul_add_gather_with(
+        let gather_plan = TestPreparedCoeffs::<AesExtField> {
+            values: &values[..src_refs.len()],
+            prepared: &prepared[..src_refs.len()],
+        };
+        <AesExtField as KernelDispatch>::gather::<true, _>(
             RawDispatch,
             &mut got,
-            &prepared[..src_refs.len()],
-            &src_refs,
-        );
-        for (&coeff, &s) in values.iter().zip(&src_refs) {
-            scalar::mul_add::<AesExtField>(&mut want, coeff, s);
-        }
-        assert_eq!(got, want, "aes16 dispatch gather with");
-        let mut got = noise(row_len, 0x2e5);
-        let mut want = got.clone();
-        <AesExtField as KernelDispatch>::mul_add_gather_plan(
-            RawDispatch,
-            &mut got,
-            &values[..src_refs.len()],
-            &prepared[..src_refs.len()],
+            &gather_plan,
             &src_refs,
         );
         for (&coeff, &s) in values.iter().zip(&src_refs) {
@@ -466,16 +470,23 @@ fn aes_tower_multi_row_matches_scalar() {
             .iter()
             .map(|&c| <AesExtField as KernelDispatch>::prepare(RawDispatch, c))
             .collect();
+        let matrix_plan = TestMatrixPlan::<AesExtField> {
+            values: &flat,
+            prepared: &flat_prepared,
+            nrows,
+            srcs: &src_refs,
+        };
         let mut got = noise(row_len * nrows, 0x2e6);
         let mut want = got.clone();
-        <AesExtField as KernelDispatch>::mul_add_matrix_plan(
+        <AesExtField as KernelDispatch>::matrix::<true, _, _>(
             RawDispatch,
             &mut got,
             row_len,
-            nrows,
-            &flat,
-            &flat_prepared,
-            &src_refs,
+            &ContiguousRows {
+                count: nrows,
+                row_len,
+            },
+            &matrix_plan,
         );
         for (term, &s) in src_refs.iter().enumerate() {
             for (row, &coeff) in want

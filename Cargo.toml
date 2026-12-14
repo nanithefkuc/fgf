@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "crates/fgf-core", "crates/fgf-macros"]
+exclude = ["benches/compare/gf8", "benches/compare/gf16", "benches/compare/prime"]
+resolver = "3"
+
 [package]
 name = "fgf"
 version = "5.0.0-alpha.0"
@@ -46,17 +51,25 @@ simd512 = ["simd", "archmage/avx512", "simdispatch/avx512"]
 # Visibility-only access to implementation details for benchmarks and
 # experiments; no compatibility guarantees and no dependency activation.
 internals = []
+# Optional, off-default nightly-only AArch64 SVE2 / SVE2-AES kernels
+# (explicitly outside the stable 5.0 API surface and SemVer guarantees).
+sve2 = ["simd", "simdispatch/sve"]
 
 [dependencies]
 simdispatch = { version = "=0.3.0", default-features = false }
 archmage = { version = "=0.9.33", optional = true }
+zlimb = { git = "https://github.com/nanithefkuc/zlimb", branch = "main" }
+fgf-macros = { version = "=5.0.0-alpha.0", path = "crates/fgf-macros" }
+
+[dev-dependencies]
+fgf-core = { version = "=5.0.0-alpha.0", path = "crates/fgf-core" }
 
 # Benchmarks only; scoping them off wasm keeps `cargo test --target wasm32-*`
 # buildable.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # The QuadMersenne31 harness (`benches/prime_ntt.rs`) is the one statistical
 # measurement in the crate; x86_64-only, gated on `internals`.
-criterion = "0.8"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [profile.bench]
 lto = "thin"
@@ -66,6 +79,14 @@ codegen-units = 1
 # Coverage recipes select unoptimized code generation separately.
 [profile.test]
 opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
+[profile.test.package.fgf-core]
+opt-level = 2
+
+[profile.test.package.zlimb]
+opt-level = 2
 
 [[bench]]
 name = "kernels"
@@ -130,14 +151,6 @@ required-features = ["std", "alloc"]
 
 [[test]]
 name = "internals"
-required-features = ["std", "simd", "internals"]
-
-[[test]]
-name = "goldilocks_wrap_internals"
-required-features = ["std", "simd", "internals"]
-
-[[test]]
-name = "zero_alloc_internals"
 required-features = ["std", "simd", "internals"]
 
 # Release codegen a profiler can attribute: opt-level 3 with full debug info

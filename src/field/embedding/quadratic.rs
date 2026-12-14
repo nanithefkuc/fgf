@@ -1,290 +1,431 @@
-//! The closed-form quadratic maps of a relative-degree-2 target row: the
-//! shape of the row's own relation over its immediate base, and the Vieta
-//! conjugate, trace, and norm of one element through it.
+//! Closed-form Vieta conjugation, relative trace, norm, and restriction for
+//! structural quadratic extensions (`relative_degree == 2`).
 //!
-//! The shape detector reads the target descriptor only: relative degree
-//! exactly two at the root, with the base sub-descriptor structurally the
-//! source descriptor, and the coefficient class computed with
-//! [`word_one`](super::super::extension::arithmetic::word_one), never a
-//! raw-word comparison against one. The applicators run the embedding
-//! interpreter arithmetic over the target row's coordinate hooks, so the
-//! compact [`Embedding`](super::Embedding) methods run them with no
-//! per-call allocation.
-//!
-//! Ungated: no `alloc` is needed anywhere on this path.
+//! When `T` is a quadratic extension `t^2 + c1*t + c0 = 0` whose immediate base
+//! shares the algebraic presentation of `S`, `self.structural` authorizes
+//! closed-form Vieta conjugate arithmetic directly in `Elem<S>` across all prime
+//! widths and binary towers without Frobenius exponentiation.
 
-use super::super::extension::arithmetic;
-use super::super::extension::descriptor::{COORDINATES, Node};
-use super::super::{Elem, Field, FieldElem, PrimeIdentity};
+use crate::__private::{DescNode, MAX_EXT_COEFF_WORDS};
+use crate::field::binary_family::low_mask;
+use crate::field::{Elem, Field, FieldElem};
 
-/// The closed-form conjugation coefficient of a quadratic relation root.
-///
-/// The Vieta step sees only whether the linear coefficient vanishes, is
-/// one in characteristic two, or needs its stored value. The general case
-/// carries no payload: application re-reads the coefficient from the
-/// field descriptor, which already stores it.
+/// Classification of the linear coefficient `c1` in `t^2 + c1*t + c0 = 0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ConjugationCoefficient {
-    /// Odd characteristic with a vanishing linear coefficient.
+    /// Odd characteristic with `c1 == 0`.
     Zero,
-    /// Characteristic two with unit linear coefficient.
+    /// Characteristic two with `c1 == ONE`.
     One,
-    /// A general stored linear coefficient, read from the descriptor.
+    /// General nonzero linear coefficient read from the descriptor.
     General,
 }
 
-/// The closed-form shape of the target row's own quadratic relation over
-/// its immediate base: the absolute base degree with the
-/// linear-coefficient case.
-///
-/// `None` where the pair does not route: a non-extension target, a wider
-/// relative degree, a towered degree-2 pair whose root relation sits above
-/// another extension level, or a source that is not the relation's base.
-/// A `const` context cannot compare descriptors for structural equality,
-/// so callers confirm `S::DESCRIPTOR` against the base sub-descriptor at
-/// the call site; the shape alone never authorizes the arm.
-pub(super) const fn conjugation_shape<T: Field>() -> Option<(u8, ConjugationCoefficient)> {
-    let descriptor = T::DESCRIPTOR;
-    let root = descriptor.root_index();
-    let node = descriptor.node(root);
-    let (base, base_degree, base_words, coefficients, characteristic) = match node {
-        Node::Extension {
-            base,
-            relative_degree: 2,
-            base_degree,
-            base_words,
-            coefficients,
-            characteristic,
-            ..
-        } => (
-            *base,
-            *base_degree,
-            *base_words,
-            *coefficients,
-            *characteristic,
-        ),
-        _ => return None,
-    };
-    // The base degree fits the tag width on every row the crate builds.
-    #[allow(clippy::cast_possible_truncation)]
-    let base_degree = base_degree as u8;
-    if characteristic == 2 {
-        if coefficients[1] == arithmetic::word_one(descriptor, base) {
-            return Some((base_degree, ConjugationCoefficient::One));
-        }
-        return Some((base_degree, ConjugationCoefficient::General));
-    }
-    let mut linear = arithmetic::zero_element();
-    let mut k = 0;
-    while k < base_words {
-        linear[k] = coefficients[base_words + k];
-        k += 1;
-    }
-    if arithmetic::element_is_zero(descriptor, base, &linear) {
-        return Some((base_degree, ConjugationCoefficient::Zero));
-    }
-    Some((base_degree, ConjugationCoefficient::General))
-}
-
-/// Whether `S` is the immediate base of `T`'s own quadratic relation: the
-/// relative degree is two, the target root carries the relation, and the
-/// base sub-descriptor is structurally the source descriptor.
+/// Whether `S` has the same algebraic presentation as `T`'s immediate base
+/// and `T` is a quadratic extension (`relative_degree == 2`).
 pub(super) const fn routes<S: Field, T: Field>() -> bool {
     if T::DEGREE != 2 * S::DEGREE {
         return false;
     }
-    let target = T::DESCRIPTOR;
-    let root = target.root_index();
-    let (base_degree,) = match target.node(root) {
-        Node::Extension {
-            relative_degree: 2,
-            base_degree,
-            ..
-        } => (*base_degree,),
-        _ => return false,
-    };
-    if base_degree != S::DEGREE {
+    let target = &T::DESC;
+    let DescNode::Extension {
+        base,
+        relative_degree: 2,
+        ..
+    } = target.nodes[target.root as usize]
+    else {
         return false;
-    }
-    target.base_descriptor().same_structure(S::DESCRIPTOR)
+    };
+    super::same_structure_at(target, base, &S::DESC, S::DESC.root)
 }
 
-/// Whether the pair is the tiny GF(4)-shaped row: absolute degrees
-/// one into two at characteristic two. The relative Frobenius there is
-/// a single square, so the Vieta coordinate round-trip costs more than
-/// the power on the `frobenius`, `contains`, and `restrict` arms, while
-/// `trace` and `norm` still route. A `const` degree/characteristic
-/// check, resolved per monomorphization with the shape.
-pub(super) const fn is_tiny_gf4<S: Field, T: Field>() -> bool {
-    S::DEGREE == 1
-        && T::DEGREE == 2
-        && <S::Characteristic as PrimeIdentity>::CHARACTERISTIC == 2
-        && <T::Characteristic as PrimeIdentity>::CHARACTERISTIC == 2
-}
-
-/// The stored linear coefficient of a quadratic relation root, as a base
-/// element in interpreter form.
-fn linear_coefficient<T: Field>() -> arithmetic::Element {
-    let descriptor = T::DESCRIPTOR;
-    let root = descriptor.root_index();
-    let Node::Extension {
+/// Inspects `T`'s root quadratic relation to classify its linear coefficient.
+pub(super) const fn conjugation_shape<T: Field>() -> Option<ConjugationCoefficient> {
+    let target = &T::DESC;
+    let DescNode::Extension {
+        base,
+        relative_degree: 2,
+        characteristic_is_two,
         base_words,
         coefficients,
         ..
-    } = descriptor.node(root)
+    } = target.nodes[target.root as usize]
     else {
-        debug_assert!(false, "stored coefficient on a non-relation root");
-        return arithmetic::zero_element();
+        return None;
     };
-    let characteristic = arithmetic::characteristic_of(descriptor, root);
-    let mut coefficient = arithmetic::zero_element();
-    if characteristic == 2 {
-        coefficient[0] = coefficients[1];
-        return coefficient;
+    if characteristic_is_two {
+        if coefficients[1] == super::word_one(target, base) {
+            return Some(ConjugationCoefficient::One);
+        }
+        return Some(ConjugationCoefficient::General);
     }
-    let mut k = 0;
-    while k < *base_words {
-        coefficient[k] = coefficients[*base_words + k];
+    let bw = base_words as usize;
+    let mut k = 0usize;
+    while k < bw {
+        if coefficients[bw + k] != 0 {
+            return Some(ConjugationCoefficient::General);
+        }
         k += 1;
     }
-    coefficient
+    Some(ConjugationCoefficient::Zero)
 }
 
-fn mask_of(bits: u32) -> u64 {
-    if bits >= 64 {
-        u64::MAX
+/// Whether `S -> T` is the `GF(2) -> GF(4)` tiny quadratic pair where squaring
+/// is already a single operation.
+pub(super) const fn is_tiny_gf4<S: Field, T: Field>() -> bool {
+    S::DEGREE == 1 && T::DEGREE == 2 && T::DESC.is_binary()
+}
+
+#[inline]
+fn split_components<S: Field, T: Field>(value: Elem<T>) -> (Elem<S>, Elem<S>) {
+    if T::DESC.is_binary() {
+        let mut word = [0u64; 1];
+        T::elem_to_u64_words(value, &mut word);
+        let mask = low_mask(S::DEGREE);
+        let lo = S::elem_from_u64_words(&[word[0] & mask]);
+        let hi = S::elem_from_u64_words(&[(word[0] >> S::DEGREE) & mask]);
+        (lo, hi)
     } else {
-        (1u64 << bits) - 1
+        let sw = S::DESC.element_words();
+        let mut words = [0u64; MAX_EXT_COEFF_WORDS];
+        T::elem_to_u64_words(value, &mut words[..2 * sw]);
+        let lo = S::elem_from_u64_words(&words[..sw]);
+        let hi = S::elem_from_u64_words(&words[sw..2 * sw]);
+        (lo, hi)
     }
 }
 
-/// The closed-form Vieta conjugate `x^|base|` of one element: `(a0 -
-/// c1*a1) - a1*t` for `x = a0 + a1*t` under `t^2 + c1*t + c0`.
-pub(super) fn apply_conjugation<T: Field>(
+#[inline]
+fn join_components<S: Field, T: Field>(lo: Elem<S>, hi: Elem<S>) -> Elem<T> {
+    if T::DESC.is_binary() {
+        let mask = low_mask(S::DEGREE);
+        let mut w0 = [0u64; 1];
+        let mut w1 = [0u64; 1];
+        S::elem_to_u64_words(lo, &mut w0);
+        S::elem_to_u64_words(hi, &mut w1);
+        T::elem_from_u64_words(&[(w0[0] & mask) | ((w1[0] & mask) << S::DEGREE)])
+    } else {
+        let sw = S::DESC.element_words();
+        let mut words = [0u64; MAX_EXT_COEFF_WORDS];
+        S::elem_to_u64_words(lo, &mut words[..sw]);
+        S::elem_to_u64_words(hi, &mut words[sw..2 * sw]);
+        T::elem_from_u64_words(&words[..2 * sw])
+    }
+}
+
+#[inline]
+fn relation_c0<S: Field, T: Field>() -> Elem<S> {
+    let DescNode::Extension {
+        characteristic_is_two,
+        base_words,
+        coefficients,
+        ..
+    } = T::DESC.nodes[T::DESC.root as usize]
+    else {
+        unreachable!("quadratic::relation_c0 called on non-extension");
+    };
+    if characteristic_is_two {
+        S::elem_from_u64_words(&[coefficients[0]])
+    } else {
+        S::elem_from_u64_words(&coefficients[..base_words as usize])
+    }
+}
+
+#[inline]
+fn relation_c1<S: Field, T: Field>() -> Elem<S> {
+    let DescNode::Extension {
+        characteristic_is_two,
+        base_words,
+        coefficients,
+        ..
+    } = T::DESC.nodes[T::DESC.root as usize]
+    else {
+        unreachable!("quadratic::relation_c1 called on non-extension");
+    };
+    if characteristic_is_two {
+        S::elem_from_u64_words(&[coefficients[1]])
+    } else {
+        let bw = base_words as usize;
+        S::elem_from_u64_words(&coefficients[bw..2 * bw])
+    }
+}
+
+/// Closed-form relative Frobenius conjugate `x^|S| = (a0 - c1*a1) - a1*t`.
+pub(super) fn apply_conjugation<S: Field, T: Field>(
     value: Elem<T>,
-    base_degree: u8,
-    coefficient: ConjugationCoefficient,
+    coeff: ConjugationCoefficient,
 ) -> Elem<T> {
-    let descriptor = T::DESCRIPTOR;
-    let root = descriptor.root_index();
-    let Node::Extension { base, .. } = descriptor.node(root) else {
-        debug_assert!(false, "conjugation on a non-relation root");
-        return value;
+    let (a0, a1) = split_components::<S, T>(value);
+    let out_lo = match coeff {
+        ConjugationCoefficient::Zero => a0,
+        ConjugationCoefficient::One => a0 - a1,
+        ConjugationCoefficient::General => a0 - relation_c1::<S, T>() * a1,
     };
-    let base = *base;
-    let characteristic = arithmetic::characteristic_of(descriptor, root);
-    if characteristic == 2 {
-        let word = T::coordinate_word(value.raw);
-        let half = u32::from(base_degree);
-        let mask = mask_of(half);
-        let (lo, hi) = (word & mask, (word >> half) & mask);
-        let c1 = linear_coefficient::<T>();
-        let sheared = match coefficient {
-            ConjugationCoefficient::One => lo ^ hi,
-            ConjugationCoefficient::General => {
-                lo ^ arithmetic::word_mul(descriptor, base, c1[0], hi)
-            }
-            ConjugationCoefficient::Zero => {
-                debug_assert!(false, "vanishing coefficient is inseparable here");
-                lo
-            }
-        };
-        return Elem {
-            raw: T::from_coordinate_word(sheared | (hi << half)),
-        };
-    }
-    let degree = T::DEGREE as usize;
-    let half = usize::from(base_degree);
-    debug_assert!(degree == 2 * half, "conjugation spans the whole root");
-    let mut coordinates = [0u64; COORDINATES];
-    T::prime_coordinates_into(&mut coordinates[..degree], value.raw);
-    let mut lower = arithmetic::zero_element();
-    let mut upper = arithmetic::zero_element();
-    let mut k = 0;
-    while k < half {
-        lower[k] = coordinates[k];
-        upper[k] = coordinates[half + k];
-        k += 1;
-    }
-    let image_upper = arithmetic::element_neg(descriptor, base, &upper);
-    let image_lower = match coefficient {
-        ConjugationCoefficient::Zero => lower,
-        ConjugationCoefficient::General => {
-            let product =
-                arithmetic::element_mul(descriptor, base, &linear_coefficient::<T>(), &upper);
-            arithmetic::element_sub(descriptor, base, &lower, &product)
-        }
-        ConjugationCoefficient::One => {
-            debug_assert!(false, "unit coefficient is inseparable here");
-            lower
-        }
-    };
-    let mut image = [0u64; COORDINATES];
-    let mut k = 0;
-    while k < half {
-        image[k] = image_lower[k];
-        image[half + k] = image_upper[k];
-        k += 1;
-    }
-    Elem {
-        raw: T::from_prime_coordinates(&image[..degree]),
-    }
+    let out_hi = -a1;
+    join_components::<S, T>(out_lo, out_hi)
 }
 
-/// The closed-form trace `x + x^|base| = 2*a - c1*b` of one element,
-/// through the target row's own shape. In characteristic two the doubled
-/// term vanishes and the trace is `c1*b`.
-///
-/// Callers pass the shape from [`conjugation_shape`]; the arm is
-/// authorized only where [`routes`] also holds.
+/// Closed-form quadratic restriction: returns `Some(a0)` iff the upper
+/// component `a1` vanishes.
+pub(super) fn restrict_quad<S: Field, T: Field>(value: Elem<T>) -> Option<Elem<S>> {
+    let (a0, a1) = split_components::<S, T>(value);
+    if a1.is_zero() { Some(a0) } else { None }
+}
+
+/// Closed-form relative trace `x + x^|S| = 2*a0 - c1*a1`.
 pub(super) fn apply_trace<S: Field, T: Field>(
     value: Elem<T>,
-    base_degree: u8,
-    coefficient: ConjugationCoefficient,
+    coeff: ConjugationCoefficient,
 ) -> Elem<S> {
-    let _ = coefficient;
-    let _ = base_degree;
-    let conjugate = apply_conjugation::<T>(value, base_degree, coefficient);
-    let sum = Elem::<T> {
-        raw: add_raw::<T>(value.raw, conjugate.raw),
-    };
-    restrict_quad::<S, T>(sum)
+    let (a0, a1) = split_components::<S, T>(value);
+    if T::DESC.is_binary() {
+        match coeff {
+            ConjugationCoefficient::One => a1,
+            ConjugationCoefficient::General => relation_c1::<S, T>() * a1,
+            ConjugationCoefficient::Zero => Elem::<S>::ZERO,
+        }
+    } else {
+        let two_a0 = a0 + a0;
+        match coeff {
+            ConjugationCoefficient::Zero => two_a0,
+            ConjugationCoefficient::One => two_a0 - a1,
+            ConjugationCoefficient::General => two_a0 - relation_c1::<S, T>() * a1,
+        }
+    }
 }
 
-/// The closed-form norm `x * x^|base| = a^2 - c1*a*b + c0*b^2` of one
-/// element, through the target row's own shape.
-///
-/// Callers pass the shape from [`conjugation_shape`]; the arm is
-/// authorized only where [`routes`] also holds.
+/// Closed-form relative norm `x * x^|S| = a0*(a0 - c1*a1) + c0*a1^2`.
 pub(super) fn apply_norm<S: Field, T: Field>(
     value: Elem<T>,
-    base_degree: u8,
-    coefficient: ConjugationCoefficient,
+    coeff: ConjugationCoefficient,
 ) -> Elem<S> {
-    let conjugate = apply_conjugation::<T>(value, base_degree, coefficient);
-    let product = Elem::<T> {
-        raw: mul_raw::<T>(value.raw, conjugate.raw),
+    let (a0, a1) = split_components::<S, T>(value);
+    let conj_lo = match coeff {
+        ConjugationCoefficient::Zero => a0,
+        ConjugationCoefficient::One => a0 - a1,
+        ConjugationCoefficient::General => a0 - relation_c1::<S, T>() * a1,
     };
-    restrict_quad::<S, T>(product)
+    let c0 = relation_c0::<S, T>();
+    a0 * conj_lo + c0 * a1.square()
 }
 
-fn add_raw<T: Field>(left: T::Raw, right: T::Raw) -> T::Raw {
-    T::add_raw(left, right)
-}
+#[cfg(test)]
+mod tests {
+    use core::hint::black_box;
 
-fn mul_raw<T: Field>(left: T::Raw, right: T::Raw) -> T::Raw {
-    T::mul_raw(left, right)
-}
+    use super::*;
+    use crate::binary::{Aes8, FanPaar2, Gf1, Rijndael16, Rs8};
+    use crate::extension::{ExtensionField, QuadMersenne31};
+    use crate::prime::Mersenne31;
 
-/// Read the base component of a target element known to lie over the
-/// source: the conjugate sum and product do by the Vieta identities, so
-/// the upper coordinates vanish and the lower names the trace and norm.
-/// Uses the source row's coordinate hooks, never the embedding images.
-pub(super) fn restrict_quad<S: Field, T: Field>(value: Elem<T>) -> Elem<S> {
-    let degree = T::DEGREE as usize;
-    let span = S::DEGREE as usize;
-    debug_assert!(degree == 2 * span, "quadratic restriction spans the row");
-    let mut coordinates = [0u64; COORDINATES];
-    T::prime_coordinates_into(&mut coordinates[..degree], value.raw);
-    Elem::<S>::from_raw(S::from_prime_coordinates(&coordinates[..span]))
+    crate::field! {
+        Poly2 = binary(0x7);
+        Poly4 = binary(0x13);
+        OtherPrime = prime(17);
+        M31Gen2 = extension(Mersenne31, [2, 2]);
+        RsCustom16 = extension(Rs8, [0x80, 0x02], storage = packed);
+        Gf8Cube = extension(Gf1, [1, 1, 0], storage = packed);
+    }
+
+    #[test]
+    fn routes_and_tiny_gf4_classification_cover_all_branches() {
+        assert!(black_box(routes::<Aes8, Rijndael16>()));
+        assert!(black_box(routes::<Mersenne31, QuadMersenne31>()));
+        assert!(black_box(routes::<Mersenne31, M31Gen2>()));
+        assert!(black_box(routes::<Rs8, RsCustom16>()));
+        assert!(black_box(routes::<Gf1, FanPaar2>()));
+
+        assert!(!black_box(routes::<Gf1, Aes8>()));
+        assert!(!black_box(routes::<Poly4, Aes8>()));
+        assert!(!black_box(routes::<Gf1, Poly2>()));
+        assert!(!black_box(routes::<Rs8, Rijndael16>()));
+        assert!(!black_box(routes::<OtherPrime, QuadMersenne31>()));
+        assert!(!black_box(routes::<Gf1, Gf8Cube>()));
+
+        assert!(black_box(is_tiny_gf4::<Gf1, FanPaar2>()));
+        assert!(black_box(is_tiny_gf4::<Gf1, Poly2>()));
+        assert!(!black_box(is_tiny_gf4::<Poly2, Poly4>()));
+        assert!(!black_box(is_tiny_gf4::<Mersenne31, QuadMersenne31>()));
+        assert!(!black_box(is_tiny_gf4::<Gf1, Aes8>()));
+        assert!(!black_box(is_tiny_gf4::<Aes8, Rijndael16>()));
+    }
+
+    #[test]
+    fn conjugation_shape_and_relations_cover_all_variants() {
+        assert_eq!(black_box(conjugation_shape::<Aes8>()), None);
+        assert_eq!(black_box(conjugation_shape::<Mersenne31>()), None);
+        assert_eq!(black_box(conjugation_shape::<Gf8Cube>()), None);
+        assert_eq!(
+            black_box(conjugation_shape::<Rijndael16>()),
+            Some(ConjugationCoefficient::One)
+        );
+        assert_eq!(
+            black_box(conjugation_shape::<RsCustom16>()),
+            Some(ConjugationCoefficient::General)
+        );
+        assert_eq!(
+            black_box(conjugation_shape::<QuadMersenne31>()),
+            Some(ConjugationCoefficient::Zero)
+        );
+        assert_eq!(
+            black_box(conjugation_shape::<M31Gen2>()),
+            Some(ConjugationCoefficient::General)
+        );
+
+        assert_eq!(
+            relation_c0::<Aes8, Rijndael16>(),
+            Elem::<Aes8>::from_raw(0x20)
+        );
+        assert_eq!(relation_c1::<Aes8, Rijndael16>(), Elem::<Aes8>::ONE);
+        assert_eq!(
+            relation_c0::<Mersenne31, QuadMersenne31>(),
+            Elem::<Mersenne31>::ONE
+        );
+        assert_eq!(
+            relation_c1::<Mersenne31, QuadMersenne31>(),
+            Elem::<Mersenne31>::ZERO
+        );
+        assert_eq!(
+            relation_c0::<Mersenne31, M31Gen2>(),
+            Elem::<Mersenne31>::from_raw(2)
+        );
+        assert_eq!(
+            relation_c1::<Mersenne31, M31Gen2>(),
+            Elem::<Mersenne31>::from_raw(2)
+        );
+    }
+
+    #[test]
+    fn binary_quadratic_runtime_paths() {
+        // Binary `One` (`Rijndael16`)
+        let bin_in_base = Elem::<Rijndael16>::from_raw(0x0053);
+        let bin_out_base = Elem::<Rijndael16>::from_raw(0x1234);
+        assert_eq!(
+            restrict_quad::<Aes8, Rijndael16>(black_box(bin_in_base)),
+            Some(Elem::<Aes8>::from_raw(0x53))
+        );
+        assert_eq!(
+            restrict_quad::<Aes8, Rijndael16>(black_box(bin_out_base)),
+            None
+        );
+        let conj_bin = apply_conjugation::<Aes8, Rijndael16>(
+            black_box(bin_out_base),
+            black_box(ConjugationCoefficient::One),
+        );
+        assert_eq!(conj_bin, bin_out_base.frobenius(8));
+        assert_eq!(
+            apply_trace::<Aes8, Rijndael16>(
+                black_box(bin_out_base),
+                black_box(ConjugationCoefficient::One)
+            ),
+            Elem::<Aes8>::from_raw(0x12)
+        );
+        assert_eq!(
+            apply_trace::<Aes8, Rijndael16>(
+                black_box(bin_out_base),
+                black_box(ConjugationCoefficient::Zero)
+            ),
+            Elem::<Aes8>::ZERO
+        );
+        let norm_bin = apply_norm::<Aes8, Rijndael16>(
+            black_box(bin_out_base),
+            black_box(ConjugationCoefficient::One),
+        );
+        assert_eq!(
+            Rijndael16::from_components([norm_bin, Elem::<Aes8>::ZERO]),
+            bin_out_base * conj_bin
+        );
+
+        // Binary `General` (`RsCustom16`)
+        let rs_elem = Elem::<RsCustom16>::from_raw(0x3456);
+        let conj_rs = apply_conjugation::<Rs8, RsCustom16>(
+            black_box(rs_elem),
+            black_box(ConjugationCoefficient::General),
+        );
+        assert_eq!(conj_rs, rs_elem.frobenius(8));
+        let tr_rs = apply_trace::<Rs8, RsCustom16>(
+            black_box(rs_elem),
+            black_box(ConjugationCoefficient::General),
+        );
+        assert_eq!(
+            RsCustom16::from_components([tr_rs, Elem::<Rs8>::ZERO]),
+            rs_elem + conj_rs
+        );
+        let nm_rs = apply_norm::<Rs8, RsCustom16>(
+            black_box(rs_elem),
+            black_box(ConjugationCoefficient::General),
+        );
+        assert_eq!(
+            RsCustom16::from_components([nm_rs, Elem::<Rs8>::ZERO]),
+            rs_elem * conj_rs
+        );
+    }
+
+    #[test]
+    fn odd_quadratic_runtime_paths() {
+        // Odd `Zero` (`QuadMersenne31`)
+        let qm_in = Elem::<QuadMersenne31>::from_raw([7, 0]);
+        let qm_out = Elem::<QuadMersenne31>::from_raw([7, 9]);
+        assert_eq!(
+            restrict_quad::<Mersenne31, QuadMersenne31>(black_box(qm_in)),
+            Some(Elem::<Mersenne31>::from_raw(7))
+        );
+        assert_eq!(
+            restrict_quad::<Mersenne31, QuadMersenne31>(black_box(qm_out)),
+            None
+        );
+        let conj_qm = apply_conjugation::<Mersenne31, QuadMersenne31>(
+            black_box(qm_out),
+            black_box(ConjugationCoefficient::Zero),
+        );
+        assert_eq!(conj_qm, qm_out.conjugate());
+        assert_eq!(
+            apply_trace::<Mersenne31, QuadMersenne31>(
+                black_box(qm_out),
+                black_box(ConjugationCoefficient::Zero)
+            ),
+            Elem::<Mersenne31>::from_raw(14)
+        );
+        assert_eq!(
+            apply_trace::<Mersenne31, QuadMersenne31>(
+                black_box(qm_out),
+                black_box(ConjugationCoefficient::One)
+            ),
+            Elem::<Mersenne31>::from_raw(5)
+        );
+        assert_eq!(
+            apply_norm::<Mersenne31, QuadMersenne31>(
+                black_box(qm_out),
+                black_box(ConjugationCoefficient::Zero)
+            ),
+            qm_out.norm()
+        );
+
+        // Odd `General` (`M31Gen2`)
+        let g2_elem = <M31Gen2 as ExtensionField<2>>::from_components([
+            Elem::<Mersenne31>::from_raw(5),
+            Elem::<Mersenne31>::from_raw(3),
+        ]);
+        let conj_g2 = apply_conjugation::<Mersenne31, M31Gen2>(
+            black_box(g2_elem),
+            black_box(ConjugationCoefficient::General),
+        );
+        assert_eq!(conj_g2, g2_elem.pow(Mersenne31::ORDER));
+        let tr_g2 = apply_trace::<Mersenne31, M31Gen2>(
+            black_box(g2_elem),
+            black_box(ConjugationCoefficient::General),
+        );
+        assert_eq!(
+            M31Gen2::from_components([tr_g2, Elem::<Mersenne31>::ZERO]),
+            g2_elem + conj_g2
+        );
+        let nm_g2 = apply_norm::<Mersenne31, M31Gen2>(
+            black_box(g2_elem),
+            black_box(ConjugationCoefficient::General),
+        );
+        assert_eq!(
+            M31Gen2::from_components([nm_g2, Elem::<Mersenne31>::ZERO]),
+            g2_elem * conj_g2
+        );
+    }
 }

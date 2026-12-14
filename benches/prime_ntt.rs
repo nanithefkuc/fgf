@@ -24,7 +24,7 @@ mod imp {
 
     use criterion::{BenchmarkId, Criterion, Throughput, criterion_group};
     use fgf::extension::QuadMersenne31;
-    use fgf::internals::kernel::{SimdToken, X64V3Token, x86};
+    use fgf::internals::kernel::{SimdToken, X64V3Token, x86_64};
     use fgf::{Elem, backend, backend_for, ops};
 
     /// Row lengths in bytes: sub-vector elements, exact and partial vectors,
@@ -138,7 +138,7 @@ mod imp {
                 "add_assign",
                 &base,
                 |dst| ops::add_assign::<QuadMersenne31>(dst, &src),
-                |dst| x86::quad_mersenne31::add_assign_avx2(token, dst, &src),
+                |dst| x86_64::quad_mersenne31::add_assign_avx2(token, dst, &src),
             );
         }
         g.finish();
@@ -159,7 +159,7 @@ mod imp {
                 "sub_assign",
                 &base,
                 |dst| ops::sub_assign::<QuadMersenne31>(dst, &src),
-                |dst| x86::quad_mersenne31::sub_assign_avx2(token, dst, &src),
+                |dst| x86_64::quad_mersenne31::sub_assign_avx2(token, dst, &src),
             );
         }
         g.finish();
@@ -180,7 +180,7 @@ mod imp {
                 "mul_add",
                 &base,
                 |dst| ops::mul_add::<QuadMersenne31>(dst, COEFF, &src),
-                |dst| x86::quad_mersenne31::mul_add_avx2(token, dst, COEFF, &src),
+                |dst| x86_64::quad_mersenne31::mul_add_avx2(token, dst, COEFF.to_raw(), &src),
             );
         }
         g.finish();
@@ -200,7 +200,7 @@ mod imp {
                 "mul_assign",
                 &base,
                 |dst| ops::mul_assign::<QuadMersenne31>(dst, COEFF),
-                |dst| x86::quad_mersenne31::mul_assign_avx2(token, dst, COEFF),
+                |dst| x86_64::quad_mersenne31::mul_assign_avx2(token, dst, COEFF.to_raw()),
             );
         }
         g.finish();
@@ -223,7 +223,7 @@ mod imp {
                 "mul_into",
                 &base,
                 |dst| ops::mul_into::<QuadMersenne31>(dst, COEFF, &src),
-                |dst| x86::quad_mersenne31::mul_into_avx2(token, dst, COEFF, &src),
+                |dst| x86_64::quad_mersenne31::mul_into_avx2(token, dst, COEFF.to_raw(), &src),
             );
         }
         g.finish();
@@ -245,7 +245,7 @@ mod imp {
                 "mul_elementwise_into",
                 &base,
                 |dst| ops::mul_elementwise_into::<QuadMersenne31>(dst, &a, &b),
-                |dst| x86::quad_mersenne31::mul_elementwise_avx2(token, dst, &a, &b),
+                |dst| x86_64::quad_mersenne31::mul_elementwise_avx2(token, dst, &a, &b),
             );
         }
         g.finish();

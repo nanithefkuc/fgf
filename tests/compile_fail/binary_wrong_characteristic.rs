@@ -1,8 +1,9 @@
 // expect-rejection
-use fgf::{Elem, FiniteField};
-use fgf::binary::{Polynomial, AES};
+use fgf::binary::BinaryField;
+use fgf::prime::Mersenne31;
 
-// Binary presentations exist only at characteristic two.
-pub fn call() -> Elem<FiniteField<3, 8, Polynomial<AES>>> {
-    Elem::<FiniteField<3, 8, Polynomial<AES>>>::ZERO
+fn requires_binary<F: BinaryField>() {}
+
+pub fn call() {
+    requires_binary::<Mersenne31>();
 }

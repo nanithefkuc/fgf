@@ -5,36 +5,28 @@
 
 #![forbid(unsafe_code)]
 
-use fgf::binary::{AES, Polynomial, RS};
+use fgf::binary::{
+    Aes8, FanPaar8, FanPaar16, FanPaar32, FanPaar64, Gf1, Rijndael16, Rijndael32, Rijndael64, Rs8,
+};
 use fgf::extension::QuadMersenne31;
-use fgf::prime::{Goldilocks, Mersenne31, PrimeIdentity};
-use fgf::{Elem, Field, FieldBuffer, FieldElem, FiniteField, HasGenerator};
-
-// Callers name their own fields; the canonical `FiniteField<2, N, R>` type is the API.
-type Gf1 = fgf::FiniteField<2, 1, fgf::binary::Polynomial<3>>;
-type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
-type Gf32 = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::Rijndael32, 2>>;
-type Gf64 = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::Rijndael64, 2>>;
-type FanPaar8Field = fgf::FiniteField<2, 8, fgf::extension::Extension<fgf::binary::FanPaar8, 2>>;
-type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
-type FanPaar32Field = fgf::FiniteField<2, 32, fgf::extension::Extension<fgf::binary::FanPaar32, 2>>;
-type FanPaar64Field = fgf::FiniteField<2, 64, fgf::extension::Extension<fgf::binary::FanPaar64, 2>>;
+use fgf::prime::{Goldilocks, Mersenne31};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, HasGenerator, Nat, elem};
 
 // Concrete arithmetic can also prepare constants at compile time.
-const SCALE: Elem<Gf16> = Elem::<Gf16>::from_raw(0x0108);
-const PRODUCT: Elem<Gf16> = Elem::<Gf16>::from_raw(0x1234).mul(SCALE);
+const SCALE: Elem<Rijndael16> = elem!(Rijndael16, [0x08, 0x01]);
+const PRODUCT: Elem<Rijndael16> = elem!(Rijndael16, [0x34, 0x12]).mul(SCALE);
+const POWERED: Elem<Rijndael16> = SCALE.const_pow(Nat::from_u64(65_535));
 
 fn main() {
-    assert_eq!(PRODUCT.div(SCALE), Elem::<Gf16>::from_raw(0x1234));
+    assert_eq!(PRODUCT.div(SCALE), Elem::<Rijndael16>::from_raw(0x1234));
+    assert_eq!(POWERED, Elem::<Rijndael16>::ONE);
 
     // Identical raw bytes are not a conversion between different field bases.
-    let aes = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x80)
-        * Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(2);
-    let rs = Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0x80)
-        * Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(2);
+    let aes = Elem::<Aes8>::from_raw(0x80) * Elem::<Aes8>::from_raw(2);
+    let rs = Elem::<Rs8>::from_raw(0x80) * Elem::<Rs8>::from_raw(2);
     assert_eq!(aes.to_raw(), 0x1b);
     assert_eq!(rs.to_raw(), 0x1d);
-    println!("0x80 * 2: AES basis = {aes}, Reed–Solomon basis = {rs}");
+    println!("0x80 * 2: AES basis = {aes}, Reed-Solomon basis = {rs}");
 
     // Gf1 has no byte-per-element encoding: its vector surface packs bits
     // rather than bytes.
@@ -44,15 +36,16 @@ fn main() {
         "{}: 1 + 1 = 0, 1 * 1 = 1; vectors use fgf::ops::bits",
         Gf1::NAME
     );
-    describe::<FiniteField<2, 8, Polynomial<AES>>>();
-    describe::<FiniteField<2, 8, Polynomial<RS>>>();
-    describe::<Gf16>();
-    describe::<Gf32>();
-    describe::<Gf64>();
-    describe::<FanPaar8Field>();
-    describe::<FanPaar16Field>();
-    describe::<FanPaar32Field>();
-    describe::<FanPaar64Field>();
+
+    describe::<Aes8>();
+    describe::<Rs8>();
+    describe::<Rijndael16>();
+    describe::<Rijndael32>();
+    describe::<Rijndael64>();
+    describe::<FanPaar8>();
+    describe::<FanPaar16>();
+    describe::<FanPaar32>();
+    describe::<FanPaar64>();
     describe::<Mersenne31>();
     describe::<Goldilocks>();
     describe::<QuadMersenne31>();
@@ -61,15 +54,15 @@ fn main() {
 fn describe<F: FieldBuffer + HasGenerator>() {
     let a = Elem::<F>::GENERATOR;
     let b = a.square();
-    let product = a.mul(b);
-    assert_eq!(product.div(b), a);
-    assert_eq!(a.add(b).sub(b), a);
+    let product = a * b;
+    assert_eq!(product / b, a);
+    assert_eq!((a + b) - b, a);
 
     // Division is total in fgf, not evidence that zero has an inverse.
     // An algorithm requiring inversion must reject zero itself.
     assert!(!b.is_zero());
     assert_eq!(Elem::<F>::ZERO.inv(), Elem::<F>::ZERO);
-    assert_eq!(a.div(Elem::<F>::ZERO), Elem::<F>::ZERO);
+    assert_eq!(a / Elem::<F>::ZERO, Elem::<F>::ZERO);
 
     // FieldBuffer::encode/decode work with slices; concrete elements also
     // have fixed-size to_bytes/from_bytes methods.
@@ -80,7 +73,7 @@ fn describe<F: FieldBuffer + HasGenerator>() {
     println!(
         "{}: characteristic={}, order={}, width={} bytes, product={product:?}, encoding={bytes:02x?}",
         F::NAME,
-        <<F as Field>::Characteristic as PrimeIdentity>::CHARACTERISTIC,
+        F::CHARACTERISTIC,
         F::ORDER,
         F::BYTES,
     );

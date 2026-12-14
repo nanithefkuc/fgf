@@ -216,10 +216,10 @@ class CrateTests(unittest.TestCase):
             scan.ROUTING,
         )
         self.assertEqual(
-            items["src/kernel/x86.rs::PREFETCH_MIN"]["class"],
+            items["src/kernel/x86_64.rs::PREFETCH_MIN"]["class"],
             scan.TUNING,
         )
-        modulus = items["src/kernel/x86/mersenne31.rs::P"]
+        modulus = items["src/kernel/x86_64/mersenne31.rs::P"]
         self.assertEqual(modulus["class"], scan.STRUCTURAL)
         self.assertEqual(modulus["axis"], "modulus")
         self.assertEqual(scan.citation_status(modulus), "structural-exempt")

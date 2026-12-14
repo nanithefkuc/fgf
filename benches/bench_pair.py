@@ -1642,28 +1642,31 @@ def _snapshot_meta(directory: Path) -> dict:
 
 def _snapshot_symlinks(directory: Path) -> list[str]:
     found = []
-    benches = directory / "benches"
-    if benches.is_symlink():
-        found.append("benches")
-    elif benches.is_dir():
-        for root, dirs, filenames in os.walk(benches, followlinks=False):
-            root_path = Path(root)
-            kept_dirs = []
-            for name in sorted(dirs):
-                if name == "__pycache__":
-                    continue
-                entry = root_path / name
-                if entry.is_symlink():
-                    found.append(str(entry.relative_to(directory)))
-                else:
-                    kept_dirs.append(name)
-            dirs[:] = kept_dirs
-            for name in sorted(filenames):
-                if name.endswith(".pyc"):
-                    continue
-                entry = root_path / name
-                if entry.is_symlink():
-                    found.append(str(entry.relative_to(directory)))
+def _snapshot_symlinks(directory: Path) -> list[str]:
+    found = []
+    for subtree in ("benches", "crates"):
+        root_entry = directory / subtree
+        if root_entry.is_symlink():
+            found.append(subtree)
+        elif root_entry.is_dir():
+            for root, dirs, filenames in os.walk(root_entry, followlinks=False):
+                root_path = Path(root)
+                kept_dirs = []
+                for name in sorted(dirs):
+                    if name in ("__pycache__", "target"):
+                        continue
+                    entry = root_path / name
+                    if entry.is_symlink():
+                        found.append(str(entry.relative_to(directory)))
+                    else:
+                        kept_dirs.append(name)
+                dirs[:] = kept_dirs
+                for name in sorted(filenames):
+                    if name.endswith(".pyc"):
+                        continue
+                    entry = root_path / name
+                    if entry.is_symlink():
+                        found.append(str(entry.relative_to(directory)))
     for name in ("Cargo.toml", "Cargo.lock"):
         entry = directory / name
         if entry.is_symlink():
@@ -1681,17 +1684,18 @@ def _snapshot_files(directory: Path) -> list[Path]:
             "snapshot must not contain symlinks: " + ", ".join(symlinks)
         )
     files = []
-    benches = directory / "benches"
-    if benches.is_dir():
-        for root, dirs, filenames in os.walk(benches, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
-            root_path = Path(root)
-            for name in sorted(filenames):
-                if name.endswith(".pyc"):
-                    continue
-                path = root_path / name
-                if path.is_file():
-                    files.append(path)
+    for subtree in ("benches", "crates"):
+        subtree_dir = directory / subtree
+        if subtree_dir.is_dir():
+            for root, dirs, filenames in os.walk(subtree_dir, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "target"))
+                root_path = Path(root)
+                for name in sorted(filenames):
+                    if name.endswith(".pyc"):
+                        continue
+                    path = root_path / name
+                    if path.is_file():
+                        files.append(path)
     for name in ("Cargo.toml", "Cargo.lock"):
         path = directory / name
         if path.is_file():
@@ -1724,7 +1728,7 @@ def _copy_file_nofollow(src_dir_fd: int, name: str, dst_path: Path) -> None:
 def _copy_tree_nofollow(src_dir_fd: int, dst_dir: Path, rel_prefix: str) -> None:
     dst_dir.mkdir(parents=True, exist_ok=True)
     for entry_name in sorted(os.listdir(src_dir_fd)):
-        if entry_name == "__pycache__" or entry_name.endswith(".pyc"):
+        if entry_name in ("__pycache__", "target") or entry_name.endswith(".pyc"):
             continue
         rel = f"{rel_prefix}/{entry_name}" if rel_prefix else entry_name
         st = os.lstat(entry_name, dir_fd=src_dir_fd)
@@ -1763,17 +1767,18 @@ def stage_snapshot_directory(source: Path, destination: Path) -> Rejection | Non
             str(source), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
         )
         destination.mkdir(parents=True, exist_ok=True)
-        try:
-            benches_fd = _open_nofollow(
-                "benches", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), dir_fd=root_fd
-            )
-        except FileNotFoundError:
-            benches_fd = None
-        if benches_fd is not None:
+        for subtree in ("benches", "crates"):
             try:
-                _copy_tree_nofollow(benches_fd, destination / "benches", "benches")
-            finally:
-                os.close(benches_fd)
+                sub_fd = _open_nofollow(
+                    subtree, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0), dir_fd=root_fd
+                )
+            except FileNotFoundError:
+                sub_fd = None
+            if sub_fd is not None:
+                try:
+                    _copy_tree_nofollow(sub_fd, destination / subtree, subtree)
+                finally:
+                    os.close(sub_fd)
         for name in ("Cargo.toml", "Cargo.lock"):
             try:
                 _copy_file_nofollow(root_fd, name, destination / name)
@@ -1960,6 +1965,16 @@ def overlay_snapshot(checkout: Path, snapshot: Snapshot) -> None:
         destination,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
+    snapshot_crates = snapshot.directory / "crates"
+    if snapshot_crates.is_dir():
+        dst_crates = checkout / "crates"
+        if dst_crates.exists():
+            shutil.rmtree(dst_crates)
+        shutil.copytree(
+            snapshot_crates,
+            dst_crates,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "target"),
+        )
     for name in ("Cargo.toml", "Cargo.lock"):
         shutil.copy2(snapshot.directory / name, checkout / name)
     for stale in checkout.glob("rust-toolchain*"):
@@ -2047,13 +2062,13 @@ def compare_outputs(
 
 
 def normal_dependency_set(metadata: dict) -> set[str]:
-    """Identity of every direct normal dependency of the fgf package.
+    """Identity of every direct normal dependency of the workspace crates.
 
     The identity covers package name, version requirement, source (registry
     URL or git URL with its revision), features (order-insensitive),
-    default-feature flag, optionality, target, rename, and local path, so a
-    candidate manifest change in any dimension survives the snapshot overlay
-    comparison.  Dev and build dependencies are excluded.
+    default-feature flag, optionality, target, rename, and workspace-relative
+    local path, so a candidate manifest change in any dimension survives the
+    snapshot overlay comparison.  Dev and build dependencies are excluded.
     """
     packages = metadata.get("packages") or []
     package = next(
@@ -2070,27 +2085,55 @@ def normal_dependency_set(metadata: dict) -> set[str]:
         )
     if package is None:
         raise ValueError("cargo metadata has no fgf package")
+    workspace_root = metadata.get("workspace_root")
+    root_path = Path(workspace_root) if workspace_root else None
+    workspace_member_ids = set(metadata.get("workspace_members") or ())
+    selected = [package]
+    if workspace_member_ids:
+        seen_ids = {package.get("id")}
+        for entry in packages:
+            pkg_id = entry.get("id")
+            if pkg_id in workspace_member_ids and pkg_id not in seen_ids:
+                seen_ids.add(pkg_id)
+                selected.append(entry)
+
+    def _normalize_dep_path(raw_path: str) -> str:
+        if not raw_path or root_path is None:
+            return raw_path
+        path_obj = Path(raw_path)
+        if not path_obj.is_absolute():
+            return raw_path
+        try:
+            return os.path.relpath(path_obj, root_path)
+        except ValueError:
+            return raw_path
+
     dependencies = set()
-    for dependency in package.get("dependencies") or []:
-        kind = dependency.get("kind")
-        if kind not in (None, "normal"):
-            continue
-        features = sorted(str(feature) for feature in dependency.get("features") or [])
-        dependencies.add(
-            "|".join(
-                (
-                    str(dependency.get("name")),
-                    str(dependency.get("req")),
-                    str(dependency.get("source") or ""),
-                    ",".join(features),
-                    str(bool(dependency.get("uses_default_features", True))),
-                    str(bool(dependency.get("optional", False))),
-                    str(dependency.get("target") or ""),
-                    str(dependency.get("rename") or ""),
-                    str(dependency.get("path") or ""),
+    for pkg in selected:
+        pkg_name = pkg.get("name")
+        prefix = "" if pkg_name == "fgf" else f"{pkg_name}:"
+        for dependency in pkg.get("dependencies") or []:
+            kind = dependency.get("kind")
+            if kind not in (None, "normal"):
+                continue
+            features = sorted(str(feature) for feature in dependency.get("features") or [])
+            dep_path = _normalize_dep_path(str(dependency.get("path") or ""))
+            dependencies.add(
+                prefix
+                + "|".join(
+                    (
+                        str(dependency.get("name")),
+                        str(dependency.get("req")),
+                        str(dependency.get("source") or ""),
+                        ",".join(features),
+                        str(bool(dependency.get("uses_default_features", True))),
+                        str(bool(dependency.get("optional", False))),
+                        str(dependency.get("target") or ""),
+                        str(dependency.get("rename") or ""),
+                        dep_path,
+                    )
                 )
             )
-        )
     return dependencies
 
 

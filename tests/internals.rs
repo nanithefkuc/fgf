@@ -22,27 +22,332 @@
 #![allow(clippy::cast_possible_truncation)]
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
-use fgf::binary::{AES, Polynomial, RS};
+use fgf::binary::{
+    Aes8, BinaryField, FanPaar16, FanPaar32, FanPaar64, Rijndael16, Rijndael32, Rijndael64, Rs8,
+};
+use fgf::extension::QuadMersenne31;
 #[cfg(feature = "simd512")]
 use fgf::internals::kernel::X64V4xToken;
-use fgf::internals::kernel::gf8::Prepared;
-use fgf::internals::kernel::scalar;
-use fgf::internals::kernel::tables::{TowerCoeff, TowerTables, isomorphism_to_aes, scale_table};
-use fgf::internals::kernel::{FlatMatrix, X64V3Token, x86};
-use fgf::{Elem, FiniteField};
+use fgf::internals::kernel::matrix_provider::{FlatMatrix, Matrix};
+use fgf::internals::kernel::tables::{
+    FpTowerTables, ScaleTable, TowerCoeff, TowerTables, gf32_tiles_raw, gf64_tiles_raw,
+    isomorphism_to_aes_poly,
+};
+use fgf::internals::kernel::x86_64::{self as x86, gf8::Prepared};
+use fgf::internals::kernel::{
+    ButterflyDir, Radix2Dir, X64V2Token, X64V3GfniCryptoToken, X64V3Token, butterfly,
+};
+use fgf::prime::{Goldilocks, Mersenne31};
+use fgf::{Elem, FieldBuffer, FieldElem};
 
 #[path = "../src/kernel/tests/fixtures.rs"]
 mod fixtures;
 
 use fixtures::noise_odd_seed as noise;
 
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use fgf::internals::kernel::FGF_TIERS;
-#[path = "../src/kernel/tests/tier_gate.rs"]
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-mod tier_gate;
+#[path = "internals/goldilocks_wrap.rs"]
+mod goldilocks_wrap;
 
-type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod tier_gate {
+    use archmage::SimdToken;
+    use core::any::type_name;
+    use fgf::Backend;
+    use fgf::internals::kernel::{
+        X64V1Token, X64V2Token, X64V3GfniCryptoToken, X64V3Token, proof, x86_64::Proof,
+    };
+    #[cfg(feature = "simd512")]
+    use fgf::internals::kernel::{X64V4Token, X64V4xToken};
+    use std::collections::HashSet;
+    use std::io::Write;
+    use std::sync::{LazyLock, Mutex};
+
+    pub trait TokenTier: SimdToken {
+        const TIER: Backend;
+        fn extract(p: Proof) -> Option<Self>;
+    }
+
+    impl TokenTier for X64V1Token {
+        const TIER: Backend = Backend::V2;
+        fn extract(p: Proof) -> Option<Self> {
+            match p {
+                #[cfg(feature = "simd512")]
+                Proof::V4x(t) => Some(t.v4().v3().v2().v1()),
+                Proof::V3GfniCrypto(t) => Some(t.v3().v2().v1()),
+                Proof::V3(t) => Some(t.v2().v1()),
+                Proof::V2(t) => Some(t.v1()),
+                Proof::Scalar => None,
+            }
+        }
+    }
+
+    impl TokenTier for X64V2Token {
+        const TIER: Backend = Backend::V2;
+        fn extract(p: Proof) -> Option<Self> {
+            match p {
+                #[cfg(feature = "simd512")]
+                Proof::V4x(t) => Some(t.v4().v3().v2()),
+                Proof::V3GfniCrypto(t) => Some(t.v3().v2()),
+                Proof::V3(t) => Some(t.v2()),
+                Proof::V2(t) => Some(t),
+                Proof::Scalar => None,
+            }
+        }
+    }
+
+    impl TokenTier for X64V3Token {
+        const TIER: Backend = Backend::V3;
+        fn extract(p: Proof) -> Option<Self> {
+            match p {
+                #[cfg(feature = "simd512")]
+                Proof::V4x(t) => Some(t.v4().v3()),
+                Proof::V3GfniCrypto(t) => Some(t.v3()),
+                Proof::V3(t) => Some(t),
+                Proof::V2(_) | Proof::Scalar => None,
+            }
+        }
+    }
+
+    impl TokenTier for X64V3GfniCryptoToken {
+        const TIER: Backend = Backend::V3GfniCrypto;
+        fn extract(p: Proof) -> Option<Self> {
+            match p {
+                #[cfg(feature = "simd512")]
+                Proof::V4x(t) => Some(t.v3_gfni_crypto()),
+                Proof::V3GfniCrypto(t) => Some(t),
+                Proof::V3(_) | Proof::V2(_) | Proof::Scalar => None,
+            }
+        }
+    }
+
+    #[cfg(feature = "simd512")]
+    impl TokenTier for X64V4Token {
+        const TIER: Backend = Backend::V4x;
+        fn extract(p: Proof) -> Option<Self> {
+            match p {
+                Proof::V4x(t) => Some(t.v4()),
+                Proof::V3GfniCrypto(_) | Proof::V3(_) | Proof::V2(_) | Proof::Scalar => None,
+            }
+        }
+    }
+
+    #[cfg(feature = "simd512")]
+    impl TokenTier for X64V4xToken {
+        const TIER: Backend = Backend::V4x;
+        fn extract(p: Proof) -> Option<Self> {
+            match p {
+                Proof::V4x(t) => Some(t),
+                Proof::V3GfniCrypto(_) | Proof::V3(_) | Proof::V2(_) | Proof::Scalar => None,
+            }
+        }
+    }
+
+    static CHECK_REQUIREMENT: LazyLock<()> = LazyLock::new(|| {
+        if let Ok(name) = std::env::var("FGF_REQUIRE_TIER") {
+            let ok = match name.as_str() {
+                "v4x" => {
+                    #[cfg(feature = "simd512")]
+                    {
+                        X64V4xToken::summon().is_some()
+                    }
+                    #[cfg(not(feature = "simd512"))]
+                    {
+                        false
+                    }
+                }
+                "v3_gfni_crypto" => X64V3GfniCryptoToken::summon().is_some(),
+                "v3" => X64V3Token::summon().is_some(),
+                "v2" => X64V2Token::summon().is_some(),
+                "scalar" => true,
+                _ => panic!("unsupported required tier: {name}"),
+            };
+            assert!(ok, "kernel capability missing: required={name}");
+        }
+    });
+
+    pub fn summon<T: TokenTier>() -> Option<T> {
+        *CHECK_REQUIREMENT;
+        T::extract(proof())
+    }
+
+    static EXECUTED: LazyLock<Mutex<HashSet<&'static str>>> =
+        LazyLock::new(|| Mutex::new(HashSet::new()));
+
+    pub fn run_entry<T: TokenTier, E>(entry: E, body: impl FnOnce(T, E)) {
+        let Some(token) = summon::<T>() else {
+            return;
+        };
+        let identity = type_name::<E>();
+        body(token, entry);
+        let mut executed = EXECUTED.lock().expect("entry receipt lock poisoned");
+        if executed.insert(identity) {
+            let path = definition_path(identity);
+            let receipt = format!(
+                "\nkernel_differential executed tier={} entry={path}\n",
+                T::TIER.name()
+            );
+            std::io::stderr()
+                .lock()
+                .write_all(receipt.as_bytes())
+                .expect("writing kernel execution receipt");
+        }
+    }
+
+    fn definition_path(name: &str) -> String {
+        let mut path = String::new();
+        let mut depth = 0usize;
+        for ch in name.chars() {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth = depth.checked_sub(1).expect("unbalanced entry identity"),
+                _ if depth == 0 => path.push(ch),
+                _ => {}
+            }
+        }
+        assert_eq!(depth, 0, "unbalanced entry identity");
+        assert!(
+            path.starts_with("fgf::kernel::x86_64::")
+                && path.split("::").all(|part| {
+                    !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                }),
+            "entry identity is not a kernel definition path: {name}"
+        );
+        path
+    }
+}
+
+type Gf16 = Rijndael16;
+
+const AES_POLY: u128 = 0x11B;
+const RS_POLY: u128 = 0x11D;
+
+const fn gf8_mul_const(poly: u128, mut a: u8, mut b: u8) -> u8 {
+    let red = poly as u8;
+    let mut acc = 0u8;
+    let mut i = 0;
+    while i < 8 {
+        if (b & 1) != 0 {
+            acc ^= a;
+        }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 {
+            a ^= red;
+        }
+        b >>= 1;
+        i += 1;
+    }
+    acc
+}
+
+const fn build_gf8_scale_bank(poly: u128) -> [ScaleTable; 256] {
+    let mut bank = [ScaleTable {
+        coeff: 0,
+        lo: [0; 16],
+        hi: [0; 16],
+    }; 256];
+    let mut c = 0usize;
+    while c < 256 {
+        let cb = c as u8;
+        let mut lo = [0u8; 16];
+        let mut hi = [0u8; 16];
+        let mut i = 0usize;
+        while i < 16 {
+            lo[i] = gf8_mul_const(poly, cb, i as u8);
+            hi[i] = gf8_mul_const(poly, cb, (i as u8) << 4);
+            i += 1;
+        }
+        bank[c] = ScaleTable { coeff: cb, lo, hi };
+        c += 1;
+    }
+    bank
+}
+
+const fn build_gf8_affine_bank(poly: u128) -> [u64; 256] {
+    let mut bank = [0u64; 256];
+    let mut c = 0usize;
+    while c < 256 {
+        let cb = c as u8;
+        let mut cols = [0u8; 8];
+        let mut k = 0;
+        while k < 8 {
+            cols[k] = gf8_mul_const(poly, cb, 1u8 << k);
+            k += 1;
+        }
+        let mut map = 0u64;
+        let mut r = 0;
+        while r < 8 {
+            let mut row = 0u8;
+            let mut k = 0;
+            while k < 8 {
+                row |= ((cols[k] >> (7 - r)) & 1) << k;
+                k += 1;
+            }
+            map |= (row as u64) << (8 * r);
+            r += 1;
+        }
+        bank[c] = map;
+        c += 1;
+    }
+    bank
+}
+
+static AES_SCALE: [ScaleTable; 256] = build_gf8_scale_bank(AES_POLY);
+static AES_AFFINE: [u64; 256] = build_gf8_affine_bank(AES_POLY);
+static RS_SCALE: [ScaleTable; 256] = build_gf8_scale_bank(RS_POLY);
+static RS_AFFINE: [u64; 256] = build_gf8_affine_bank(RS_POLY);
+
+trait Gf8Poly: BinaryField<Raw = u8> + FieldBuffer {
+    const POLY: u128;
+    const SCALE: &'static [ScaleTable; 256];
+    const AFFINE: &'static [u64; 256];
+}
+
+impl Gf8Poly for Aes8 {
+    const POLY: u128 = AES_POLY;
+    const SCALE: &'static [ScaleTable; 256] = &AES_SCALE;
+    const AFFINE: &'static [u64; 256] = &AES_AFFINE;
+}
+
+impl Gf8Poly for Rs8 {
+    const POLY: u128 = RS_POLY;
+    const SCALE: &'static [ScaleTable; 256] = &RS_SCALE;
+    const AFFINE: &'static [u64; 256] = &RS_AFFINE;
+}
+
+fn prepare_gf8<F: Gf8Poly>(coeff: Elem<F>) -> Prepared {
+    let idx = coeff.to_raw() as usize;
+    Prepared::from_raw(&F::SCALE[idx], F::AFFINE[idx])
+}
+
+fn scale_table<F: Gf8Poly>(coeff: Elem<F>) -> &'static ScaleTable {
+    &F::SCALE[coeff.to_raw() as usize]
+}
+
+fn scalar_mul_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+    for (d, s) in dst
+        .chunks_exact_mut(F::BYTES)
+        .zip(src.chunks_exact(F::BYTES))
+    {
+        F::encode(d, F::decode(d) + coeff * F::decode(s));
+    }
+}
+
+fn scalar_mul_assign<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>) {
+    for d in dst.chunks_exact_mut(F::BYTES) {
+        F::encode(d, coeff * F::decode(d));
+    }
+}
+
+fn scalar_mul_elementwise<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    for ((d, x), y) in dst
+        .chunks_exact_mut(F::BYTES)
+        .zip(a.chunks_exact(F::BYTES))
+        .zip(b.chunks_exact(F::BYTES))
+    {
+        F::encode(d, F::decode(x) * F::decode(y));
+    }
+}
 
 /// Byte lengths straddling the 16/32-byte lane boundaries and tails.
 #[cfg(not(miri))]
@@ -86,27 +391,23 @@ const NTERMS: &[usize] = fixtures::TERM_COUNTS;
 const NTERMS: &[usize] = &[1, 2, 9];
 
 /// GF(2^8) coefficients: both short-circuits, the extremes, a spread.
-fn gf8_coeffs() -> Vec<Elem<FiniteField<2, 8, Polynomial<AES>>>> {
+fn gf8_coeffs() -> Vec<Elem<Aes8>> {
     #[cfg(not(miri))]
     let raw = fixtures::GF8_COEFFICIENTS;
     // Short-circuits, one ordinary value, and the extreme under Miri.
     #[cfg(miri)]
     let raw = [0u8, 1, 0x53, 0xff];
-    raw.iter()
-        .map(|&c| Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(c))
-        .collect()
+    raw.iter().map(|&c| Elem::<Aes8>::from_raw(c)).collect()
 }
 
 /// The Reed–Solomon field's coefficients, same byte spread under `0x11D`.
-fn gf8_rs_coeffs() -> Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>> {
+fn gf8_rs_coeffs() -> Vec<Elem<Rs8>> {
     #[cfg(not(miri))]
     let raw = fixtures::GF8_COEFFICIENTS;
     // Short-circuits, one ordinary value, and the extreme under Miri.
     #[cfg(miri)]
     let raw = [0u8, 1, 0x53, 0xff];
-    raw.iter()
-        .map(|&c| Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(c))
-        .collect()
+    raw.iter().map(|&c| Elem::<Rs8>::from_raw(c)).collect()
 }
 
 /// GF(2^16) coefficients: short-circuits, pure components, mixed, extremes.
@@ -123,15 +424,11 @@ fn gf16_coeffs() -> Vec<Elem<Gf16>> {
 // Scalar oracles.
 // ---------------------------------------------------------------------------
 
-fn gf8_ref<const POLY: u128>(
-    dst: &mut [u8],
-    coeff: Elem<FiniteField<2, 8, Polynomial<POLY>>>,
-    src: &[u8],
-) {
-    scalar::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(dst, coeff, src);
+fn gf8_ref<F: Gf8Poly>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+    scalar_mul_add::<F>(dst, coeff, src);
 }
 fn gf16_ref(dst: &mut [u8], coeff: Elem<Gf16>, src: &[u8]) {
-    scalar::mul_add::<Gf16>(dst, coeff, src);
+    scalar_mul_add::<Gf16>(dst, coeff, src);
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +505,7 @@ fn check_elementwise<F: fgf::FieldBuffer>(
         let mut got = noise(len, 0x43);
         let mut want = got.clone();
         kernel(&mut got, &a, &b);
-        scalar::mul_elementwise::<F>(&mut want, &a, &b);
+        scalar_mul_elementwise::<F>(&mut want, &a, &b);
         assert_eq!(got, want, "{name}: len {len}");
     }
 }
@@ -371,24 +668,19 @@ fn check_matrix_overwrite<E: Copy>(
     }
 }
 
-fn gf8_coeff_at2<const POLY: u128>(
-    t: usize,
-    j: usize,
-) -> Elem<FiniteField<2, 8, Polynomial<POLY>>> {
-    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(((t * 31 + j * 29) % 256) as u8)
+fn gf8_coeff_at2<F: Gf8Poly>(t: usize, j: usize) -> Elem<F> {
+    Elem::<F>::from_raw(((t * 31 + j * 29) % 256) as u8)
 }
 
 /// The low byte of a polynomial, the reduction the shift/reduce elementwise
-/// entries thread, through the public polynomial constant.
-fn reduction_low<const POLY: u128>() -> u8 {
-    Polynomial::<POLY>::POLY.to_le_bytes()[0]
+/// entries thread.
+fn reduction_low<F: Gf8Poly>() -> u8 {
+    F::POLY.to_le_bytes()[0]
 }
 
 /// Resolve element coefficients to the prepared form the blocked entries take.
-fn prepared<const POLY: u128>(
-    coeffs: &[Elem<FiniteField<2, 8, Polynomial<POLY>>>],
-) -> Vec<Prepared> {
-    coeffs.iter().map(|&c| Prepared::new(c)).collect()
+fn prepared<F: Gf8Poly>(coeffs: &[Elem<F>]) -> Vec<Prepared> {
+    coeffs.iter().map(|&c| prepare_gf8(c)).collect()
 }
 
 /// Resolve raw GF(2^8) terms into the prepared coefficient pairs the blocked
@@ -421,8 +713,8 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_add_gfni",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            gf8_ref::<Aes8>,
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<true>, |token, entry| {
@@ -430,8 +722,8 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_assign_gfni",
             LENGTHS8,
             &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
+            scalar_mul_assign::<Aes8>,
+            |dst, c| entry(token, dst, prepare_gf8(c)),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<true>, |token, entry| {
@@ -439,8 +731,8 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_into_gfni",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            gf8_ref::<Aes8>,
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_add_avx2, |token, entry| {
@@ -448,7 +740,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_add_avx2",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<AES>,
+            gf8_ref::<Aes8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
@@ -457,7 +749,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_assign_avx2",
             LENGTHS8,
             &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
+            scalar_mul_assign::<Aes8>,
             |dst, c| entry(token, dst, scale_table(c)),
         )
     });
@@ -466,7 +758,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_into_avx2",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<AES>,
+            gf8_ref::<Aes8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
@@ -475,7 +767,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_add_ssse3",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<AES>,
+            gf8_ref::<Aes8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
@@ -484,7 +776,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_assign_ssse3",
             LENGTHS8,
             &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
+            scalar_mul_assign::<Aes8>,
             |dst, c| entry(token, dst, scale_table(c)),
         )
     });
@@ -493,40 +785,32 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11b>::mul_into_ssse3",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<AES>,
+            gf8_ref::<Aes8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
 
     tier_gate::run_entry(x86::gf8::mul_elementwise_gfni::<true>, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8::mul_elementwise_gfni",
-            LENGTHS8,
-            |dst, a, b| {
-                entry(
-                    token,
-                    isomorphism_to_aes::<AES>(),
-                    reduction_low::<AES>(),
-                    dst,
-                    a,
-                    b,
-                )
-            },
-        )
+        check_elementwise::<Aes8>("gf8::mul_elementwise_gfni", LENGTHS8, |dst, a, b| {
+            entry(
+                token,
+                isomorphism_to_aes_poly(Aes8::POLY),
+                reduction_low::<Aes8>(),
+                dst,
+                a,
+                b,
+            )
+        })
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8::mul_elementwise_avx2",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<AES>(), dst, a, b),
-        )
+        check_elementwise::<Aes8>("gf8::mul_elementwise_avx2", LENGTHS8, |dst, a, b| {
+            entry(token, reduction_low::<Aes8>(), dst, a, b)
+        })
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8::mul_elementwise_ssse3",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<AES>(), dst, a, b),
-        )
+        check_elementwise::<Aes8>("gf8::mul_elementwise_ssse3", LENGTHS8, |dst, a, b| {
+            entry(token, reduction_low::<Aes8>(), dst, a, b)
+        })
     });
 
     // The shuffle single-row kernels are polynomial-agnostic: the
@@ -536,7 +820,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11d>::mul_add_avx2",
             LENGTHS8,
             &rs_coeffs,
-            gf8_ref::<RS>,
+            gf8_ref::<Rs8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
@@ -545,7 +829,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11d>::mul_assign_avx2",
             LENGTHS8,
             &rs_coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>,
+            scalar_mul_assign::<Rs8>,
             |dst, c| entry(token, dst, scale_table(c)),
         )
     });
@@ -554,7 +838,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11d>::mul_into_avx2",
             LENGTHS8,
             &rs_coeffs,
-            gf8_ref::<RS>,
+            gf8_ref::<Rs8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
@@ -563,7 +847,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11d>::mul_add_ssse3",
             LENGTHS8,
             &rs_coeffs,
-            gf8_ref::<RS>,
+            gf8_ref::<Rs8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
@@ -572,7 +856,7 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11d>::mul_assign_ssse3",
             LENGTHS8,
             &rs_coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>,
+            scalar_mul_assign::<Rs8>,
             |dst, c| entry(token, dst, scale_table(c)),
         )
     });
@@ -581,23 +865,19 @@ fn proven_gf8_mul_kernels_match_scalar() {
             "gf8<0x11d>::mul_into_ssse3",
             LENGTHS8,
             &rs_coeffs,
-            gf8_ref::<RS>,
+            gf8_ref::<Rs8>,
             |dst, c, src| entry(token, dst, scale_table(c), src),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8::mul_elementwise_avx2 rs",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<RS>(), dst, a, b),
-        )
+        check_elementwise::<Rs8>("gf8::mul_elementwise_avx2 rs", LENGTHS8, |dst, a, b| {
+            entry(token, reduction_low::<Rs8>(), dst, a, b)
+        })
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8::mul_elementwise_ssse3 rs",
-            LENGTHS8,
-            |dst, a, b| entry(token, reduction_low::<RS>(), dst, a, b),
-        )
+        check_elementwise::<Rs8>("gf8::mul_elementwise_ssse3 rs", LENGTHS8, |dst, a, b| {
+            entry(token, reduction_low::<Rs8>(), dst, a, b)
+        })
     });
 }
 
@@ -609,8 +889,8 @@ fn proven_gf8_rs_kernels_gfni_match_scalar() {
             "gf8<0x11d>::mul_add_gfni",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            gf8_ref::<Rs8>,
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
@@ -618,8 +898,8 @@ fn proven_gf8_rs_kernels_gfni_match_scalar() {
             "gf8<0x11d>::mul_assign_gfni",
             LENGTHS8,
             &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
+            scalar_mul_assign::<Rs8>,
+            |dst, c| entry(token, dst, prepare_gf8(c)),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
@@ -627,8 +907,8 @@ fn proven_gf8_rs_kernels_gfni_match_scalar() {
             "gf8<0x11d>::mul_into_gfni",
             LENGTHS8,
             &coeffs,
-            gf8_ref::<RS>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            gf8_ref::<Rs8>,
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         )
     });
 
@@ -639,8 +919,8 @@ fn proven_gf8_rs_kernels_gfni_match_scalar() {
             "gf8<0x11b>::mul_add_gfni affine",
             LENGTHS8,
             &gf8_coeffs(),
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            gf8_ref::<Aes8>,
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
@@ -648,8 +928,8 @@ fn proven_gf8_rs_kernels_gfni_match_scalar() {
             "gf8<0x11b>::mul_assign_gfni affine",
             LENGTHS8,
             &gf8_coeffs(),
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
+            scalar_mul_assign::<Aes8>,
+            |dst, c| entry(token, dst, prepare_gf8(c)),
         )
     });
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
@@ -657,26 +937,22 @@ fn proven_gf8_rs_kernels_gfni_match_scalar() {
             "gf8<0x11b>::mul_into_gfni affine",
             LENGTHS8,
             &gf8_coeffs(),
-            gf8_ref::<AES>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            gf8_ref::<Aes8>,
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         )
     });
 
     tier_gate::run_entry(x86::gf8::mul_elementwise_gfni::<false>, |token, entry| {
-        check_elementwise::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8::mul_elementwise_gfni rs",
-            LENGTHS8,
-            |dst, a, b| {
-                entry(
-                    token,
-                    isomorphism_to_aes::<RS>(),
-                    reduction_low::<RS>(),
-                    dst,
-                    a,
-                    b,
-                )
-            },
-        )
+        check_elementwise::<Rs8>("gf8::mul_elementwise_gfni rs", LENGTHS8, |dst, a, b| {
+            entry(
+                token,
+                isomorphism_to_aes_poly(Rs8::POLY),
+                reduction_low::<Rs8>(),
+                dst,
+                a,
+                b,
+            )
+        })
     });
 }
 
@@ -690,8 +966,8 @@ fn proven_gf8_scatter_gather_match_scalar() {
         check_scatter(
             "gf8::mul_add_scatter_gfni",
             ROW_LENS,
-            gf8_ref::<AES>,
-            |j| Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw((j as u8).wrapping_mul(29)),
+            gf8_ref::<Aes8>,
+            |j| Elem::<Aes8>::from_raw((j as u8).wrapping_mul(29)),
             |rows, row_len, coeffs, src| entry(token, rows, row_len, &prepared(coeffs), src),
         )
     });
@@ -699,8 +975,8 @@ fn proven_gf8_scatter_gather_match_scalar() {
         check_scatter(
             "gf8::mul_add_scatter_gfni rs",
             ROW_LENS,
-            gf8_ref::<RS>,
-            |j| Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw((j as u8).wrapping_mul(29)),
+            gf8_ref::<Rs8>,
+            |j| Elem::<Rs8>::from_raw((j as u8).wrapping_mul(29)),
             |rows, row_len, coeffs, src| entry(token, rows, row_len, &prepared(coeffs), src),
         )
     });
@@ -715,12 +991,8 @@ fn proven_gf8_scatter_gather_match_scalar() {
             check_gather(
                 "gf8::mul_add_gather_gfni",
                 row_len,
-                gf8_ref::<AES>,
-                |i| {
-                    Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(
-                        (i as u8).wrapping_mul(37).wrapping_add(3),
-                    )
-                },
+                gf8_ref::<Aes8>,
+                |i| Elem::<Aes8>::from_raw((i as u8).wrapping_mul(37).wrapping_add(3)),
                 |dst, coeffs, srcs| entry(token, dst, &prepared(coeffs), srcs),
             )
         });
@@ -728,12 +1000,8 @@ fn proven_gf8_scatter_gather_match_scalar() {
             check_gather(
                 "gf8::mul_add_gather_gfni rs",
                 row_len,
-                gf8_ref::<RS>,
-                |i| {
-                    Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(
-                        (i as u8).wrapping_mul(53).wrapping_add(13),
-                    )
-                },
+                gf8_ref::<Rs8>,
+                |i| Elem::<Rs8>::from_raw((i as u8).wrapping_mul(53).wrapping_add(13)),
                 |dst, coeffs, srcs| entry(token, dst, &prepared(coeffs), srcs),
             )
         });
@@ -746,12 +1014,12 @@ fn proven_gf8_matrix_kernels_match_scalar() {
         return;
     }
     macro_rules! checked {
-        ($driver:ident, $poly:ident, $name:expr, $path:path, slice) => {
+        ($driver:ident, $field:ty, $name:expr, $path:path, slice) => {
             $driver(
                 $name,
                 ROW_LENS,
-                gf8_coeff_at2::<$poly>,
-                gf8_ref::<$poly>,
+                gf8_coeff_at2::<$field>,
+                gf8_ref::<$field>,
                 |rows, row_len, nrows, terms, want| {
                     prepared_pairs!(terms, |pairs| {
                         tier_gate::run_entry($path, |token, entry| {
@@ -762,14 +1030,14 @@ fn proven_gf8_matrix_kernels_match_scalar() {
                 },
             );
         };
-        ($driver:ident, $poly:ident, $name:expr, $path:path, flat) => {
+        ($driver:ident, $field:ty, $name:expr, $path:path, flat) => {
             $driver(
                 $name,
                 ROW_LENS,
-                gf8_coeff_at2::<$poly>,
-                gf8_ref::<$poly>,
+                gf8_coeff_at2::<$field>,
+                gf8_ref::<$field>,
                 |rows, row_len, nrows, terms, want| {
-                    flat_gf8::<$poly>(terms, nrows, |matrix| {
+                    flat_gf8::<$field>(terms, nrows, |matrix| {
                         tier_gate::run_entry($path, |token, entry| {
                             entry(token, rows, row_len, nrows, matrix);
                             assert_eq!(rows, want, "{}", $name);
@@ -781,68 +1049,112 @@ fn proven_gf8_matrix_kernels_match_scalar() {
     }
     checked!(
         check_matrix_accumulate,
-        AES,
+        Aes8,
         "gf8::mul_add_matrix_gfni",
         x86::gf8::mul_add_matrix_gfni_with::<true, _>,
         slice
     );
     checked!(
         check_matrix_accumulate,
-        RS,
+        Rs8,
         "gf8::mul_add_matrix_gfni rs",
         x86::gf8::mul_add_matrix_gfni_with::<false, _>,
         slice
     );
     checked!(
         check_matrix_overwrite,
-        AES,
+        Aes8,
         "gf8::mul_into_matrix_gfni",
         x86::gf8::mul_into_matrix_gfni_with::<true, _>,
         slice
     );
     checked!(
         check_matrix_overwrite,
-        RS,
+        Rs8,
         "gf8::mul_into_matrix_gfni rs",
         x86::gf8::mul_into_matrix_gfni_with::<false, _>,
         slice
     );
     checked!(
         check_matrix_accumulate,
-        AES,
+        Aes8,
         "gf8::mul_add_matrix_gfni_with",
         x86::gf8::mul_add_matrix_gfni_with::<true, _>,
         flat
     );
     checked!(
         check_matrix_overwrite,
-        AES,
+        Aes8,
         "gf8::mul_into_matrix_gfni_with",
         x86::gf8::mul_into_matrix_gfni_with::<true, _>,
         flat
     );
     checked!(
         check_matrix_accumulate,
-        RS,
+        Rs8,
         "gf8::mul_add_matrix_gfni_with rs",
         x86::gf8::mul_add_matrix_gfni_with::<false, _>,
         flat
     );
     checked!(
         check_matrix_overwrite,
-        RS,
+        Rs8,
         "gf8::mul_into_matrix_gfni_with rs",
         x86::gf8::mul_into_matrix_gfni_with::<false, _>,
         flat
     );
+    tier_gate::run_entry(x86::gf8::horner_lanes_gfni::<true>, |token, entry| {
+        let points = noise(79, 0x960);
+        let coeffs = noise(9, 0x961);
+        let mut want = vec![0u8; 79];
+        for (d, &x_raw) in want.iter_mut().zip(&points) {
+            let x = Elem::<Aes8>::from_raw(x_raw);
+            let mut acc = Elem::<Aes8>::ZERO;
+            for &c_raw in coeffs.iter().rev() {
+                acc = acc * x + Elem::<Aes8>::from_raw(c_raw);
+            }
+            *d = acc.to_raw();
+        }
+        let mut got = noise(79, 0x962);
+        entry(
+            token,
+            isomorphism_to_aes_poly(Aes8::POLY),
+            &mut got,
+            &points,
+            &coeffs,
+        );
+        assert_eq!(got, want, "gf8::horner_lanes_gfni<true>");
+    });
+    tier_gate::run_entry(x86::gf8::horner_lanes_gfni::<false>, |token, entry| {
+        let points = noise(79, 0x963);
+        let coeffs = noise(9, 0x964);
+        let mut want = vec![0u8; 79];
+        for (d, &x_raw) in want.iter_mut().zip(&points) {
+            let x = Elem::<Rs8>::from_raw(x_raw);
+            let mut acc = Elem::<Rs8>::ZERO;
+            for &c_raw in coeffs.iter().rev() {
+                acc = acc * x + Elem::<Rs8>::from_raw(c_raw);
+            }
+            *d = acc.to_raw();
+        }
+        let mut got = noise(79, 0x965);
+        entry(
+            token,
+            isomorphism_to_aes_poly(Rs8::POLY),
+            &mut got,
+            &points,
+            &coeffs,
+        );
+        assert_eq!(got, want, "gf8::horner_lanes_gfni<false>");
+    });
 }
 
 /// Build a stable FlatMatrix of prepared coefficients over a term list and
 /// hand it to `body`.
 // Term geometry nests the unified element spelling; the slices stay slices.
 #[allow(clippy::type_complexity)]
-fn flat_gf8<const POLY: u128>(
-    terms: &[(&[Elem<FiniteField<2, 8, Polynomial<POLY>>>], &[u8])],
+fn flat_gf8<F: Gf8Poly>(
+    terms: &[(&[Elem<F>], &[u8])],
     nrows: usize,
     body: impl FnOnce(&FlatMatrix<'_, Prepared>),
 ) {
@@ -868,15 +1180,19 @@ fn proven_gf8_matrix_scattered_matches_scalar() {
     }
     for &row_len in &[2usize, 32, 34] {
         for nrows in [0usize, 1, 3, starts.len()] {
-            scattered_case_gf8::<AES, true>("mul_add_matrix_at_gfni", row_len, &starts[..nrows]);
-            scattered_case_gf8::<RS, false>("mul_add_matrix_at_gfni rs", row_len, &starts[..nrows]);
+            scattered_case_gf8::<Aes8, true>("mul_add_matrix_at_gfni", row_len, &starts[..nrows]);
+            scattered_case_gf8::<Rs8, false>(
+                "mul_add_matrix_at_gfni rs",
+                row_len,
+                &starts[..nrows],
+            );
         }
     }
 }
 
 // Term geometry nests the unified element spelling; the slices stay slices.
 #[allow(clippy::type_complexity)]
-fn scattered_case_gf8<const POLY: u128, const NATIVE: bool>(
+fn scattered_case_gf8<F: Gf8Poly, const NATIVE: bool>(
     name: &str,
     row_len: usize,
     starts: &[usize],
@@ -886,14 +1202,14 @@ fn scattered_case_gf8<const POLY: u128, const NATIVE: bool>(
     let sources: Vec<Vec<u8>> = (0..nterms)
         .map(|t| noise(row_len, 0x600 + t as u64))
         .collect();
-    let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<POLY>>>>> = (0..nterms)
+    let coeff_sets: Vec<Vec<Elem<F>>> = (0..nterms)
         .map(|t| {
             (0..starts.len())
-                .map(|j| gf8_coeff_at2::<POLY>(t, j))
+                .map(|j| gf8_coeff_at2::<F>(t, j))
                 .collect()
         })
         .collect();
-    let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<POLY>>>], &[u8])> = coeff_sets
+    let terms: Vec<(&[Elem<F>], &[u8])> = coeff_sets
         .iter()
         .zip(&sources)
         .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -902,12 +1218,12 @@ fn scattered_case_gf8<const POLY: u128, const NATIVE: bool>(
     let mut want = got.clone();
     for &(coeffs, src) in &terms {
         for (&start, &coeff) in starts.iter().zip(coeffs) {
-            gf8_ref::<POLY>(&mut want[start..start + row_len], coeff, src);
+            gf8_ref::<F>(&mut want[start..start + row_len], coeff, src);
         }
     }
     prepared_pairs!(terms, |pairs| {
         tier_gate::run_entry(
-            x86::gf8::mul_add_matrix_at_gfni_with::<NATIVE, _>,
+            x86::gf8::mul_add_matrix_at_gfni_with::<NATIVE, _, _>,
             |token, entry| {
                 entry(token, &mut got, row_len, starts, &pairs[..]);
                 assert_eq!(got, want, "{name}: row_len {row_len}");
@@ -995,9 +1311,7 @@ fn proven_overwrite_wrappers_zero_addressed_rows_on_empty_terms() {
     // an empty gather with no sources must also leave the destination be.
     let mut got = noise(surplus, 0xf8);
     let want = got.clone();
-    let coeffs = [Prepared::new(
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(7),
-    )];
+    let coeffs = [prepare_gf8(Elem::<Aes8>::from_raw(7))];
     let no_coeffs: [Prepared; 0] = [];
     let no_srcs: [&[u8]; 0] = [];
     {
@@ -1022,7 +1336,7 @@ fn proven_gf16_degenerate_boundaries() {
     // Accumulate with no terms: no-op.
     let mut got = noise(nrows * row_len + surplus, 0x171);
     let want = got.clone();
-    let no_terms: [(&[Elem<Gf16>], &[u8]); 0] = [];
+    let no_terms: [(&[TowerCoeff], &[u8]); 0] = [];
     {
         let entry = x86::gf16::mul_add_matrix_gfni;
         entry(token, &mut got, row_len, nrows, &no_terms);
@@ -1039,12 +1353,12 @@ fn proven_gf16_degenerate_boundaries() {
     let no_coeffs: [Elem<Gf16>; 0] = [];
     {
         let entry = x86::gf16::mul_add_gather_gfni;
-        entry(token, &mut got, &no_coeffs, &[]);
+        entry(token, &mut got, &no_coeffs[..], &[]);
         assert_eq!(got, want, "gf16: degenerate geometry is a no-op");
     }
     {
         let entry = x86::gf16::mul_add_scatter_gfni;
-        entry(token, &mut got, 0, &coeffs, &[]);
+        entry(token, &mut got, 0, &coeffs[..], &[]);
         assert_eq!(got, want, "gf16: degenerate geometry is a no-op");
     }
 }
@@ -1080,7 +1394,7 @@ fn proven_gf8_mul_add_rejects_length_mismatch() {
         x86::gf8::mul_add_gfni::<true>(
             token,
             &mut dst,
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(3)),
+            prepare_gf8(Elem::<Aes8>::from_raw(3)),
             &src,
         );
     });
@@ -1105,9 +1419,7 @@ fn proven_matrix_rejects_term_coefficient_mismatch() {
     rejects_geometry("gf8 matrix", |token| {
         let mut rows = vec![0u8; 64];
         let src = vec![0u8; 32];
-        let short = [Prepared::new(
-            Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1),
-        )];
+        let short = [prepare_gf8(Elem::<Aes8>::from_raw(1))];
         let terms: Vec<(&[Prepared], &[u8])> = vec![(short.as_slice(), src.as_slice())];
         x86::gf8::mul_add_matrix_gfni_with::<true, _>(token, &mut rows, 32, 2, &terms[..]);
     });
@@ -1118,10 +1430,16 @@ fn proven_matrix_scattered_rejects_overlapping_rows() {
     rejects_geometry("gf8 matrix_at overlap", |token| {
         let mut dst = vec![0u8; 128];
         let src = vec![0u8; 64];
-        let coeffs = [Prepared::new(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1)); 2];
+        let coeffs = [prepare_gf8(Elem::<Aes8>::from_raw(1)); 2];
         let terms: Vec<(&[Prepared], &[u8])> = vec![(coeffs.as_slice(), src.as_slice())];
         let starts = [0usize, 32];
-        x86::gf8::mul_add_matrix_at_gfni_with::<true, _>(token, &mut dst, 64, &starts, &terms[..]);
+        x86::gf8::mul_add_matrix_at_gfni_with::<true, _, _>(
+            token,
+            &mut dst,
+            64,
+            &starts[..],
+            &terms[..],
+        );
     });
 }
 
@@ -1130,12 +1448,16 @@ fn proven_matrix_scattered_rejects_out_of_bounds_row() {
     rejects_geometry("gf8 matrix_at bounds", |token| {
         let mut dst = vec![0u8; 64];
         let src = vec![0u8; 64];
-        let coeffs = [Prepared::new(
-            Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1),
-        )];
+        let coeffs = [prepare_gf8(Elem::<Aes8>::from_raw(1))];
         let terms: Vec<(&[Prepared], &[u8])> = vec![(coeffs.as_slice(), src.as_slice())];
         let starts = [16usize];
-        x86::gf8::mul_add_matrix_at_gfni_with::<true, _>(token, &mut dst, 64, &starts, &terms[..]);
+        x86::gf8::mul_add_matrix_at_gfni_with::<true, _, _>(
+            token,
+            &mut dst,
+            64,
+            &starts[..],
+            &terms[..],
+        );
     });
 }
 
@@ -1148,7 +1470,7 @@ struct ShrinkingSource<'a, C> {
     calls: std::cell::Cell<usize>,
 }
 
-impl<C: Copy> fgf::internals::kernel::Matrix<C> for ShrinkingSource<'_, C> {
+impl<C: Copy> Matrix<C> for ShrinkingSource<'_, C> {
     fn len(&self) -> usize {
         1
     }
@@ -1165,9 +1487,7 @@ impl<C: Copy> fgf::internals::kernel::Matrix<C> for ShrinkingSource<'_, C> {
 #[test]
 fn proven_matrix_with_rejects_source_that_shrinks_after_validation() {
     rejects_geometry("gf8 matrix_with shrinking source", |token| {
-        let coeffs = [Prepared::new(
-            Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(3),
-        )];
+        let coeffs = [prepare_gf8(Elem::<Aes8>::from_raw(3))];
         let src = vec![1u8; 256];
         let terms = ShrinkingSource {
             coefficients: &coeffs,
@@ -1182,9 +1502,7 @@ fn proven_matrix_with_rejects_source_that_shrinks_after_validation() {
         rejects_geometry(
             "gf8 avx512 matrix_with shrinking source",
             |token: X64V4xToken| {
-                let coeffs = [Prepared::new(
-                    Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(3),
-                )];
+                let coeffs = [prepare_gf8(Elem::<Rs8>::from_raw(3))];
                 let src = vec![1u8; row_len];
                 let terms = ShrinkingSource {
                     coefficients: &coeffs,
@@ -1204,8 +1522,8 @@ fn proven_gather_rejects_count_mismatch() {
         let mut dst = vec![0u8; 32];
         let src = vec![0u8; 32];
         let coeffs = [
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1)),
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(2)),
+            prepare_gf8(Elem::<Aes8>::from_raw(1)),
+            prepare_gf8(Elem::<Aes8>::from_raw(2)),
         ];
         let srcs: Vec<&[u8]> = vec![src.as_slice()];
         x86::gf8::mul_add_gather_gfni::<true>(token, &mut dst, &coeffs, &srcs);
@@ -1218,15 +1536,15 @@ fn proven_gf8_rs512_rejects_bad_geometry() {
     rejects_geometry("gf8<0x11d>512 mul_add", |token: X64V4xToken| {
         let mut dst = vec![0u8; 16];
         let src = vec![0u8; 17];
-        let coeff = Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(3));
+        let coeff = prepare_gf8(Elem::<Rs8>::from_raw(3));
         x86::gf8::mul_add_avx512(token, &mut dst, coeff, &src);
     });
     rejects_geometry("gf8<0x11d>512 scatter", |token: X64V4xToken| {
         let mut rows = vec![0u8; 16];
         let src = vec![0u8; 16];
         let coeffs = [
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(1)),
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(2)),
+            prepare_gf8(Elem::<Rs8>::from_raw(1)),
+            prepare_gf8(Elem::<Rs8>::from_raw(2)),
         ];
         x86::gf8::mul_add_scatter_avx512(token, &mut rows, 16, &coeffs, &src);
     });
@@ -1234,11 +1552,12 @@ fn proven_gf8_rs512_rejects_bad_geometry() {
         let mut dst = vec![0u8; 128];
         let src = vec![0u8; 64];
         let coeffs = [
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(1)),
-            Prepared::new(Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(2)),
+            prepare_gf8(Elem::<Rs8>::from_raw(1)),
+            prepare_gf8(Elem::<Rs8>::from_raw(2)),
         ];
         let terms: Vec<(&[Prepared], &[u8])> = vec![(coeffs.as_slice(), src.as_slice())];
-        x86::gf8::mul_add_matrix_at_avx512_with(token, &mut dst, 64, &[0, 32], &terms[..]);
+        let starts = [0usize, 32];
+        x86::gf8::mul_add_matrix_at_avx512_with(token, &mut dst, 64, &starts[..], &terms[..]);
     });
 }
 
@@ -1282,7 +1601,7 @@ fn proven_gf16_kernels_match_scalar() {
             "gf16::mul_assign_gfni",
             LENGTHS16,
             &coeffs,
-            scalar::mul_assign::<Gf16>,
+            scalar_mul_assign::<Gf16>,
             |dst, c| entry(token, dst, TowerCoeff::new(c)),
         )
     });
@@ -1309,7 +1628,7 @@ fn proven_gf16_kernels_match_scalar() {
             "gf16::mul_assign_avx2",
             LENGTHS16,
             &coeffs,
-            scalar::mul_assign::<Gf16>,
+            scalar_mul_assign::<Gf16>,
             |dst, c| entry(token, dst, &TowerTables::new(c)),
         )
     });
@@ -1336,7 +1655,7 @@ fn proven_gf16_kernels_match_scalar() {
             "gf16::mul_assign_ssse3",
             LENGTHS16,
             &coeffs,
-            scalar::mul_assign::<Gf16>,
+            scalar_mul_assign::<Gf16>,
             |dst, c| entry(token, dst, &TowerTables::new(c)),
         )
     });
@@ -1351,10 +1670,8 @@ fn proven_gf16_kernels_match_scalar() {
     });
 
     let delta_byte: u8 = 0x20;
-    let reduction = fgf::binary::Polynomial::<AES>::POLY.to_le_bytes()[0];
-    let delta_table = scale_table(fgf::Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(
-        0x20,
-    ));
+    let reduction = reduction_low::<Aes8>();
+    let delta_table = scale_table(Elem::<Aes8>::from_raw(0x20));
     tier_gate::run_entry(x86::gf16::mul_elementwise_gfni, |token, entry| {
         check_elementwise::<Gf16>("gf16::mul_elementwise_gfni", LENGTHS16, |dst, a, b| {
             entry(token, dst, a, b, delta_byte, reduction)
@@ -1425,7 +1742,18 @@ fn proven_gf16_kernels_match_scalar() {
             EVEN_ROW_LENS,
             gf16_coeff_at2,
             gf16_ref,
-            |rows, row_len, nrows, terms, _want| entry(token, rows, row_len, nrows, terms),
+            |rows, row_len, nrows, terms, _want| {
+                let sets: Vec<Vec<TowerCoeff>> = terms
+                    .iter()
+                    .map(|(cs, _)| cs.iter().copied().map(TowerCoeff::new).collect())
+                    .collect();
+                let prepared: Vec<(&[TowerCoeff], &[u8])> = sets
+                    .iter()
+                    .zip(terms.iter().map(|&(_, src)| src))
+                    .map(|(c, s)| (c.as_slice(), s))
+                    .collect();
+                entry(token, rows, row_len, nrows, &prepared);
+            },
         )
     });
     tier_gate::run_entry(x86::gf16::mul_add_matrix_ssse3, |token, entry| {
@@ -1434,8 +1762,36 @@ fn proven_gf16_kernels_match_scalar() {
             EVEN_ROW_LENS,
             gf16_coeff_at2,
             gf16_ref,
-            |rows, row_len, nrows, terms, _want| entry(token, rows, row_len, nrows, terms),
+            |rows, row_len, nrows, terms, _want| {
+                let sets: Vec<Vec<TowerTables>> = terms
+                    .iter()
+                    .map(|(cs, _)| cs.iter().copied().map(TowerTables::new).collect())
+                    .collect();
+                let prepared: Vec<(&[TowerTables], &[u8])> = sets
+                    .iter()
+                    .zip(terms.iter().map(|&(_, src)| src))
+                    .map(|(c, s)| (c.as_slice(), s))
+                    .collect();
+                entry(token, rows, row_len, nrows, &prepared);
+            },
         )
+    });
+    tier_gate::run_entry(x86::gf16::horner_lanes_gfni, |token, entry| {
+        let points = noise(94, 0x9d0);
+        let coeffs = noise(14, 0x9d1);
+        let mut want = vec![0u8; 94];
+        for (dst, pt) in want.chunks_exact_mut(2).zip(points.chunks_exact(2)) {
+            let x = Elem::<Gf16>::from_raw(u16::from_le_bytes([pt[0], pt[1]]));
+            let mut acc = Elem::<Gf16>::ZERO;
+            for c_bytes in coeffs.chunks_exact(2).rev() {
+                let c = Elem::<Gf16>::from_raw(u16::from_le_bytes([c_bytes[0], c_bytes[1]]));
+                acc = acc * x + c;
+            }
+            dst.copy_from_slice(&acc.to_raw().to_le_bytes());
+        }
+        let mut got = noise(94, 0x9d2);
+        entry(token, &mut got, &points, &coeffs, 0x20);
+        assert_eq!(got, want, "gf16::horner_lanes_gfni");
     });
 }
 
@@ -2186,7 +2542,14 @@ fn proven_residue_u8_lookup_coeff_is_exhaustive() {
                             &backing_s[soff..soff + len],
                         );
                         vector_entry!(token, x86::residue::avx2::single::u8::mul_add_avx2, x86::residue::avx512::single::u8::mul_add_avx512, dst, s, c8, p8 => {
-                            assert_eq!(dst, &want_add, "lookup add tail p {p} c {c} len {len}");
+                            if c8 != 0 {
+                                assert_eq!(dst, &want_add, "lookup add tail p {p} c {c} len {len}");
+                            } else {
+                                // Scalar tail skips on c == 0 while vector chunks canonicalize.
+                                for ((&g, &w), &orig) in dst.iter().zip(&want_add).zip(&before_a[doff..doff + len]) {
+                                    assert!(g == w || g == orig, "lookup add c=0 tail p {p} len {len}: {g} != {w} or {orig}");
+                                }
+                            }
                         });
                     }
                     assert_eq!(&backing_a[..doff], &before_a[..doff], "head guard");
@@ -2225,8 +2588,6 @@ fn proven_residue_u8_lookup_coeff_is_exhaustive() {
 /// larger buffer, whose guards must survive untouched.
 #[test]
 fn proven_residue_delayed_matrix_matches_oracle() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
-
     const PRIMES: [u64; 8] = [
         65_537,
         1_000_000_007,
@@ -2269,11 +2630,11 @@ fn proven_residue_delayed_matrix_matches_oracle() {
                             // and column covers all three.
                             let raw: Vec<u64> =
                                 (0..nterms * nrows).map(|i| [0, 1, p - 1][i % 3]).collect();
-                            let flat: Vec<PreparedResidue> = raw
+                            let flat: Vec<u64> = raw
                                 .iter()
                                 .map(|&c| {
                                     let q = (c as u128 * (1u128 << 32) / p as u128) as u64;
-                                    PreparedResidue::from_word(c | (q << 32))
+                                    c | (q << 32)
                                 })
                                 .collect();
                             // Two source fixtures: deterministic noise with
@@ -2435,9 +2796,8 @@ fn proven_residue_delayed_matrix_matches_oracle() {
 /// The delayed entries reject an even modulus before the first lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_even_modulus() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
-        let coeff = PreparedResidue::from_word(1 | (1u64 << 32));
+        let coeff = 1u64 | (1u64 << 32);
         let src = vec![0u8; 32];
         let terms = FlatMatrix {
             coefficients: &[coeff],
@@ -2480,9 +2840,8 @@ fn proven_residue_delayed_matrix_rejects_even_modulus() {
 /// The delayed entries reject a non-positive modulus before the first lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_non_positive_modulus() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
-        let coeff = PreparedResidue::from_word(0);
+        let coeff = 0u64;
         let src = vec![0u8; 32];
         let terms = FlatMatrix {
             coefficients: &[coeff],
@@ -2546,10 +2905,9 @@ fn proven_residue_delayed_matrix_rejects_non_positive_modulus() {
 /// (any odd `p` above `2^31`) before the first lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_shallow_depth() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
         let p = 4_294_967_291u32;
-        let coeff = PreparedResidue::from_word(1 | (1u64 << 32));
+        let coeff = 1u64 | (1u64 << 32);
         let src = vec![0u8; 32];
         let terms = FlatMatrix {
             coefficients: &[coeff],
@@ -2595,10 +2953,9 @@ fn proven_residue_delayed_matrix_rejects_shallow_depth() {
 /// lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_noncanonical_coefficient() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
         let p = 1_000_000_007u32;
-        let bad = PreparedResidue::from_word(u64::from(p) | (1u64 << 32));
+        let bad = u64::from(p) | (1u64 << 32);
         let src = vec![0u8; 32];
         let terms = FlatMatrix {
             coefficients: &[bad],
@@ -2641,10 +2998,9 @@ fn proven_residue_delayed_matrix_rejects_noncanonical_coefficient() {
 /// before touching any lane.
 #[test]
 fn proven_residue_delayed_matrix_rejects_overflowing_geometry() {
-    use fgf::internals::kernel::x86::residue::PreparedResidue;
     for_vector_kernels(|token| {
         let p = 1_000_000_007u32;
-        let coeff = PreparedResidue::from_word(1 | (1u64 << 32));
+        let coeff = 1u64 | (1u64 << 32);
         let src = vec![0u8; 32];
         let terms = FlatMatrix {
             coefficients: &[coeff],
@@ -2732,7 +3088,7 @@ fn direct_avx2_wide_row_rejects_invalid_later_offset_before_mutation() {
 #[cfg(feature = "simd512")]
 #[test]
 fn v4x_host_selects_v4x_backends() {
-    use fgf::binary::Polynomial;
+    use fgf::binary::Rs8;
     use fgf::prime::{Goldilocks, Mersenne31};
     use fgf::{Backend, backend, backend_for};
 
@@ -2753,9 +3109,9 @@ fn v4x_host_selects_v4x_backends() {
         "AVX-512+GFNI summons but dispatch did not select V4x"
     );
     assert_eq!(
-        backend_for::<FiniteField<2, 8, Polynomial<RS>>>(),
+        backend_for::<Rs8>(),
         Backend::V4x,
-        "FiniteField<2, 8, Polynomial<RS>> does not report V4x on a V4x host"
+        "Rs8 does not report V4x on a V4x host"
     );
     // Both prime fields carry 64-byte kernels on V4x.
     assert_eq!(
@@ -2801,11 +3157,11 @@ fn proven_residue_u32_butterfly_stage_matches_oracle() {
                             twiddle_values.push((state >> 11) % p);
                         }
                         twiddle_values.truncate(half);
-                        let prepared: Vec<x86::residue::PreparedResidue> = twiddle_values
+                        let prepared: Vec<u64> = twiddle_values
                             .iter()
                             .map(|&c| {
                                 let q = ((c as u128 * (1u128 << 32) / p as u128) as u64) as u32;
-                                x86::residue::PreparedResidue::from_word((c) | ((q as u64) << 32))
+                                c | ((q as u64) << 32)
                             })
                             .collect();
                         for &offset in &[0usize, 4] {
@@ -2879,16 +3235,37 @@ fn proven_residue_u32_butterfly_stage_matches_oracle() {
                             backing[offset..offset + stage_bytes].copy_from_slice(&rows);
                             {
                                 let rows = &mut backing[offset..offset + stage_bytes];
-                                vector_entry!(
-                                    token,
-                                    x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
-                                    x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
-                                    rows,
-                                    row_len,
-                                    &prepared,
-                                    p as u32 => {
-                                        assert_eq!(rows, &want, "residue butterfly p {p} row_len {row_len} half {half} blocks {blocks} off {offset}");
-                                    }
+                                for block in 0..blocks {
+                                    let base = block * block_bytes;
+                                    let (low, high) =
+                                        rows[base..base + block_bytes].split_at_mut(half * row_len);
+                                    let want_block = &want[base..base + block_bytes];
+                                    vector_call!(
+                                        token,
+                                        butterfly::residue_u32_rows_avx2,
+                                        butterfly::residue_u32_rows_avx512,
+                                        low,
+                                        high,
+                                        row_len,
+                                        half,
+                                        Radix2Dir::Dit,
+                                        |j| prepared[j],
+                                        p as u32,
+                                    );
+                                    assert_eq!(
+                                        low,
+                                        &want_block[..half * row_len],
+                                        "residue butterfly lo p {p} row_len {row_len} half {half} blocks {blocks} off {offset}"
+                                    );
+                                    assert_eq!(
+                                        high,
+                                        &want_block[half * row_len..],
+                                        "residue butterfly hi p {p} row_len {row_len} half {half} blocks {blocks} off {offset}"
+                                    );
+                                }
+                                assert_eq!(
+                                    rows, &want,
+                                    "residue butterfly p {p} row_len {row_len} half {half} blocks {blocks} off {offset}"
                                 );
                             }
                             assert_eq!(&backing[..offset], &before[..offset], "head guard");
@@ -2906,55 +3283,59 @@ fn proven_residue_u32_butterfly_stage_matches_oracle() {
 }
 
 /// The direct butterfly-stage entries reject bad geometry before the first
-/// lane: a zero or partial-lane row width, an empty twiddle table, and a
-/// buffer that is not a whole number of row blocks.
+/// lane: a zero or partial-lane row width, mismatched low/high halves, and a
+/// buffer that is not a whole number of rows.
 #[test]
 fn proven_residue_butterfly_stage_rejects_bad_geometry() {
-    let prepared = [x86::residue::PreparedResidue::from_word(0)];
-    let empty: [x86::residue::PreparedResidue; 0] = [];
-    let cases: [(&str, usize, usize, usize, &str); 4] = [
+    let cases: [(&str, usize, usize, usize, usize, &str); 4] = [
         (
             "residue butterfly zero row_len",
+            32,
+            32,
             0,
             1,
-            64,
-            "not a positive whole four-byte lane width",
+            "must be a positive multiple of 4",
         ),
         (
             "residue butterfly partial lane",
+            32,
+            32,
             6,
             1,
-            64,
-            "not a positive whole four-byte lane width",
+            "must be a positive multiple of 4",
         ),
         (
-            "residue butterfly empty twiddles",
+            "residue butterfly lo/hi mismatch",
             32,
-            0,
             64,
-            "twiddles is empty",
+            32,
+            1,
+            "while hi has",
         ),
         (
             "residue butterfly partial block",
             32,
-            1,
             32,
-            "not a whole number of",
+            32,
+            2,
+            "does not match",
         ),
     ];
-    for (entry, row_len, half, rows_len, fragment) in cases {
+    for (entry, lo_len, hi_len, row_len, n_rows, fragment) in cases {
         for_vector_kernels(|token| {
-            let mut rows = vec![0u8; rows_len];
-            let twiddles: &[x86::residue::PreparedResidue] =
-                if half == 0 { &empty } else { &prepared[..half] };
+            let mut lo = vec![0u8; lo_len];
+            let mut hi = vec![0u8; hi_len];
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 vector_call!(
                     token,
-                    x86::residue::avx2::single::u32::butterfly_dit_stage_avx2,
-                    x86::residue::avx512::single::u32::butterfly_dit_stage_avx512,
-                    &mut rows,
+                    butterfly::residue_u32_rows_avx2,
+                    butterfly::residue_u32_rows_avx512,
+                    &mut lo,
+                    &mut hi,
                     row_len,
-                    twiddles,
+                    n_rows,
+                    Radix2Dir::Dit,
+                    |_| 0u64,
                     65_537u32
                 );
             }));
@@ -2998,10 +3379,6 @@ fn proven_goldilocks_butterfly_stage_matches_oracle() {
                         twiddle_values.push((state >> 11) % P);
                     }
                     twiddle_values.truncate(half);
-                    let twiddles: Vec<fgf::Elem<fgf::prime::Goldilocks>> = twiddle_values
-                        .iter()
-                        .map(|&c| fgf::Elem::<fgf::prime::Goldilocks>::from_raw(c))
-                        .collect();
                     for &offset in &[0usize, 8] {
                         let stage_bytes = blocks * 2 * half * row_len;
                         let pad = offset + stage_bytes + 8;
@@ -3070,15 +3447,36 @@ fn proven_goldilocks_butterfly_stage_matches_oracle() {
                         backing[offset..offset + stage_bytes].copy_from_slice(&rows);
                         {
                             let rows = &mut backing[offset..offset + stage_bytes];
-                            vector_entry!(
-                                token,
-                                x86::goldilocks::butterfly_dit_stage_avx2,
-                                x86::goldilocks::butterfly_dit_stage_avx512,
-                                rows,
-                                row_len,
-                                &twiddles => {
-                                    assert_eq!(rows, &want, "goldilocks butterfly row_len {row_len} half {half} blocks {blocks} off {offset}");
-                                }
+                            for block in 0..blocks {
+                                let base = block * block_bytes;
+                                let (low, high) =
+                                    rows[base..base + block_bytes].split_at_mut(half * row_len);
+                                let want_block = &want[base..base + block_bytes];
+                                vector_call!(
+                                    token,
+                                    butterfly::goldilocks_rows_avx2,
+                                    butterfly::goldilocks_rows_avx512,
+                                    low,
+                                    high,
+                                    row_len,
+                                    half,
+                                    Radix2Dir::Dit,
+                                    |j| twiddle_values[j],
+                                );
+                                assert_eq!(
+                                    low,
+                                    &want_block[..half * row_len],
+                                    "goldilocks butterfly lo row_len {row_len} half {half} blocks {blocks} off {offset}"
+                                );
+                                assert_eq!(
+                                    high,
+                                    &want_block[half * row_len..],
+                                    "goldilocks butterfly hi row_len {row_len} half {half} blocks {blocks} off {offset}"
+                                );
+                            }
+                            assert_eq!(
+                                rows, &want,
+                                "goldilocks butterfly row_len {row_len} half {half} blocks {blocks} off {offset}"
                             );
                         }
                         assert_eq!(&backing[..offset], &before[..offset], "head guard");
@@ -3215,16 +3613,36 @@ fn proven_quad_mersenne31_butterfly_stage_matches_oracle() {
                         backing[offset..offset + stage_bytes].copy_from_slice(&rows);
                         {
                             let rows = &mut backing[offset..offset + stage_bytes];
-                            vector_entry!(
-                                token,
-                                x86::quad_mersenne31::butterfly_dit_stage_avx2,
-                                x86::quad_mersenne31::butterfly_dit_stage_avx512,
-                                rows,
-                                row_len,
-                                twiddle_values.len(),
-                                |j| twiddle_values[j] => {
-                                    assert_eq!(rows, &want, "qm31 butterfly row_len {row_len} half {half} blocks {blocks} off {offset}");
-                                }
+                            for block in 0..blocks {
+                                let base = block * block_bytes;
+                                let (low, high) =
+                                    rows[base..base + block_bytes].split_at_mut(half * row_len);
+                                let want_block = &want[base..base + block_bytes];
+                                vector_call!(
+                                    token,
+                                    butterfly::quad_mersenne31_rows_avx2,
+                                    butterfly::quad_mersenne31_rows_avx512,
+                                    low,
+                                    high,
+                                    row_len,
+                                    half,
+                                    Radix2Dir::Dit,
+                                    |j| twiddle_values[j],
+                                );
+                                assert_eq!(
+                                    low,
+                                    &want_block[..half * row_len],
+                                    "qm31 butterfly lo row_len {row_len} half {half} blocks {blocks} off {offset}"
+                                );
+                                assert_eq!(
+                                    high,
+                                    &want_block[half * row_len..],
+                                    "qm31 butterfly hi row_len {row_len} half {half} blocks {blocks} off {offset}"
+                                );
+                            }
+                            assert_eq!(
+                                rows, &want,
+                                "qm31 butterfly row_len {row_len} half {half} blocks {blocks} off {offset}"
                             );
                         }
                         assert_eq!(&backing[..offset], &before[..offset], "head guard");
@@ -3294,19 +3712,27 @@ fn proven_goldilocks_butterfly_stage_shift_twiddles_match_oracle() {
                     let diff = if u >= w { u - w } else { u + wide - w };
                     wh.copy_from_slice(&(diff as u64).to_le_bytes());
                 }
-                let twiddles = [fgf::Elem::<fgf::prime::Goldilocks>::from_raw(c)];
-                vector_entry!(
+                let (lo, hi) = rows.split_at_mut(row_len);
+                vector_call!(
                     token,
-                    x86::goldilocks::butterfly_dit_stage_avx2,
-                    x86::goldilocks::butterfly_dit_stage_avx512,
-                    &mut rows,
+                    butterfly::goldilocks_rows_avx2,
+                    butterfly::goldilocks_rows_avx512,
+                    lo,
+                    hi,
                     row_len,
-                    &twiddles => {
-                        assert_eq!(
-                            rows, want,
-                            "goldilocks shift twiddle {c:#x} row_len {row_len}"
-                        );
-                    }
+                    1,
+                    Radix2Dir::Dit,
+                    |_| c,
+                );
+                assert_eq!(
+                    lo,
+                    &want[..row_len],
+                    "goldilocks shift twiddle {c:#x} row_len {row_len}"
+                );
+                assert_eq!(
+                    hi,
+                    &want[row_len..],
+                    "goldilocks shift twiddle {c:#x} row_len {row_len}"
                 );
             }
         }
@@ -3378,19 +3804,27 @@ fn proven_quad_mersenne31_butterfly_stage_corner_twiddles_match_oracle() {
                     wh[..4].copy_from_slice(&(((lr + wide - wr) % wide) as u32).to_le_bytes());
                     wh[4..8].copy_from_slice(&(((li + wide - wi) % wide) as u32).to_le_bytes());
                 }
-                vector_entry!(
+                let (lo, hi) = rows.split_at_mut(row_len);
+                vector_call!(
                     token,
-                    x86::quad_mersenne31::butterfly_dit_stage_avx2,
-                    x86::quad_mersenne31::butterfly_dit_stage_avx512,
-                    &mut rows,
+                    butterfly::quad_mersenne31_rows_avx2,
+                    butterfly::quad_mersenne31_rows_avx512,
+                    lo,
+                    hi,
                     row_len,
                     1,
-                    |_| tw => {
-                        assert_eq!(
-                            rows, want,
-                            "qm31 corner twiddle {tw:?} row_len {row_len}"
-                        );
-                    }
+                    Radix2Dir::Dit,
+                    |_| tw,
+                );
+                assert_eq!(
+                    lo,
+                    &want[..row_len],
+                    "qm31 corner twiddle {tw:?} row_len {row_len}"
+                );
+                assert_eq!(
+                    hi,
+                    &want[row_len..],
+                    "qm31 corner twiddle {tw:?} row_len {row_len}"
                 );
             }
         }
@@ -3398,53 +3832,59 @@ fn proven_quad_mersenne31_butterfly_stage_corner_twiddles_match_oracle() {
 }
 
 /// The direct prime-lane butterfly-stage entries reject bad geometry before
-/// the first lane: a zero or partial-lane row width, an empty twiddle
-/// table, and a buffer that is not a whole number of row blocks.
+/// the first lane: a zero or partial-lane row width, mismatched low/high
+/// halves, and a buffer that is not a whole number of rows.
 #[test]
 fn proven_prime_butterfly_stage_rejects_bad_geometry() {
     for_vector_kernels(|token| {
-        let full = [fgf::Elem::<fgf::prime::Goldilocks>::from_raw(0)];
-        let gld_cases: [(&str, usize, usize, usize, &str); 4] = [
+        let gld_cases: [(&str, usize, usize, usize, usize, &str); 4] = [
             (
                 "goldilocks butterfly zero row_len",
+                32,
+                32,
                 0,
                 1,
-                64,
-                "not a positive whole eight-byte lane width",
+                "must be a positive multiple of 8",
             ),
             (
                 "goldilocks butterfly partial lane",
+                32,
+                32,
                 12,
                 1,
-                64,
-                "not a positive whole eight-byte lane width",
+                "must be a positive multiple of 8",
             ),
             (
-                "goldilocks butterfly empty twiddles",
+                "goldilocks butterfly lo/hi mismatch",
                 32,
-                0,
                 64,
-                "twiddles is empty",
+                32,
+                1,
+                "while hi has",
             ),
             (
                 "goldilocks butterfly partial block",
                 32,
-                1,
                 32,
-                "not a whole number of",
+                32,
+                2,
+                "does not match",
             ),
         ];
-        for (entry, row_len, half, rows_len, fragment) in gld_cases {
-            let mut rows = vec![0u8; rows_len];
-            let twiddles: &[fgf::Elem<fgf::prime::Goldilocks>] = &full[..half];
+        for (entry, lo_len, hi_len, row_len, n_rows, fragment) in gld_cases {
+            let mut lo = vec![0u8; lo_len];
+            let mut hi = vec![0u8; hi_len];
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 vector_call!(
                     token,
-                    x86::goldilocks::butterfly_dit_stage_avx2,
-                    x86::goldilocks::butterfly_dit_stage_avx512,
-                    &mut rows,
+                    butterfly::goldilocks_rows_avx2,
+                    butterfly::goldilocks_rows_avx512,
+                    &mut lo,
+                    &mut hi,
                     row_len,
-                    twiddles
+                    n_rows,
+                    Radix2Dir::Dit,
+                    |_| 0u64
                 );
             }));
             let message = outcome
@@ -3454,46 +3894,53 @@ fn proven_prime_butterfly_stage_rejects_bad_geometry() {
                 .unwrap_or_default();
             assert!(message.contains(fragment), "{entry}: {message}");
         }
-        let qm_cases: [(&str, usize, usize, usize, &str); 4] = [
+        let qm_cases: [(&str, usize, usize, usize, usize, &str); 4] = [
             (
                 "qm31 butterfly zero row_len",
+                32,
+                32,
                 0,
                 1,
-                64,
-                "not a positive whole eight-byte element width",
+                "must be a positive multiple of 8",
             ),
             (
                 "qm31 butterfly partial element",
+                32,
+                32,
                 12,
                 1,
-                64,
-                "not a positive whole eight-byte element width",
+                "must be a positive multiple of 8",
             ),
             (
-                "qm31 butterfly empty twiddles",
+                "qm31 butterfly lo/hi mismatch",
                 32,
-                0,
                 64,
-                "twiddles is empty",
+                32,
+                1,
+                "while hi has",
             ),
             (
                 "qm31 butterfly partial block",
                 32,
-                1,
                 32,
-                "not a whole number of",
+                32,
+                2,
+                "does not match",
             ),
         ];
-        for (entry, row_len, half, rows_len, fragment) in qm_cases {
-            let mut rows = vec![0u8; rows_len];
+        for (entry, lo_len, hi_len, row_len, n_rows, fragment) in qm_cases {
+            let mut lo = vec![0u8; lo_len];
+            let mut hi = vec![0u8; hi_len];
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 vector_call!(
                     token,
-                    x86::quad_mersenne31::butterfly_dit_stage_avx2,
-                    x86::quad_mersenne31::butterfly_dit_stage_avx512,
-                    &mut rows,
+                    butterfly::quad_mersenne31_rows_avx2,
+                    butterfly::quad_mersenne31_rows_avx512,
+                    &mut lo,
+                    &mut hi,
                     row_len,
-                    half,
+                    n_rows,
+                    Radix2Dir::Dit,
                     |_| [0u32; 2]
                 );
             }));
@@ -3505,4 +3952,2170 @@ fn proven_prime_butterfly_stage_rejects_bad_geometry() {
             assert!(message.contains(fragment), "{entry}: {message}");
         }
     });
+}
+
+#[test]
+fn proven_wave_b_matrix_rows_and_prime_avx2_match_scalar() {
+    // GF(2^8) GFNI independent-row matrix entries (AES native + RS conjugated)
+    let row8 = 79usize;
+    let nrows = 3usize;
+    let nsrcs = 4usize;
+    let srcs8: Vec<Vec<u8>> = (0..nsrcs).map(|s| noise(row8, 0x910 + s as u64)).collect();
+    let src8_refs: Vec<&[u8]> = srcs8.iter().map(Vec::as_slice).collect();
+    let init8: Vec<Vec<u8>> = (0..nrows).map(|r| noise(row8, 0x940 + r as u64)).collect();
+    let run_gf8_rows = |native: bool, field_is_aes: bool| {
+        let raw_coeffs: Vec<u8> = (0..nsrcs * nrows)
+            .map(|i| ((i * 37 + if field_is_aes { 11 } else { 17 }) & 0xff) as u8)
+            .collect();
+        let preps: Vec<Prepared> = if field_is_aes {
+            raw_coeffs
+                .iter()
+                .map(|&b| prepare_gf8(Elem::<Aes8>::from_raw(b)))
+                .collect()
+        } else {
+            raw_coeffs
+                .iter()
+                .map(|&b| prepare_gf8(Elem::<Rs8>::from_raw(b)))
+                .collect()
+        };
+        let matrix = FlatMatrix {
+            coefficients: &preps,
+            nrows,
+            sources: &src8_refs,
+        };
+        let mut want_add = init8.clone();
+        let mut want_into = vec![vec![0u8; row8]; nrows];
+        for (t, src) in srcs8.iter().enumerate() {
+            for r in 0..nrows {
+                let raw = raw_coeffs[t * nrows + r];
+                if field_is_aes {
+                    let c = Elem::<Aes8>::from_raw(raw);
+                    gf8_ref(&mut want_add[r], c, src);
+                    gf8_ref(&mut want_into[r], c, src);
+                } else {
+                    let c = Elem::<Rs8>::from_raw(raw);
+                    gf8_ref(&mut want_add[r], c, src);
+                    gf8_ref(&mut want_into[r], c, src);
+                }
+            }
+        }
+        if native {
+            tier_gate::run_entry(
+                x86::gf8::mul_add_matrix_rows_gfni_with::<true, FlatMatrix<'_, Prepared>>,
+                |token, entry| {
+                    let mut got = init8.clone();
+                    let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                    entry(token, &mut refs, &matrix);
+                    assert_eq!(got, want_add);
+                },
+            );
+            tier_gate::run_entry(
+                x86::gf8::mul_into_matrix_rows_gfni_with::<true, FlatMatrix<'_, Prepared>>,
+                |token, entry| {
+                    let mut got = init8.clone();
+                    let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                    entry(token, &mut refs, &matrix);
+                    assert_eq!(got, want_into);
+                },
+            );
+        } else {
+            tier_gate::run_entry(
+                x86::gf8::mul_add_matrix_rows_gfni_with::<false, FlatMatrix<'_, Prepared>>,
+                |token, entry| {
+                    let mut got = init8.clone();
+                    let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                    entry(token, &mut refs, &matrix);
+                    assert_eq!(got, want_add);
+                },
+            );
+            tier_gate::run_entry(
+                x86::gf8::mul_into_matrix_rows_gfni_with::<false, FlatMatrix<'_, Prepared>>,
+                |token, entry| {
+                    let mut got = init8.clone();
+                    let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                    entry(token, &mut refs, &matrix);
+                    assert_eq!(got, want_into);
+                },
+            );
+        }
+        #[cfg(feature = "simd512")]
+        {
+            let row512 = 143usize;
+            let srcs512: Vec<Vec<u8>> = (0..nsrcs)
+                .map(|s| noise(row512, 0x970 + s as u64))
+                .collect();
+            let src512_refs: Vec<&[u8]> = srcs512.iter().map(Vec::as_slice).collect();
+            let init512: Vec<Vec<u8>> = (0..nrows)
+                .map(|r| noise(row512, 0x980 + r as u64))
+                .collect();
+            let mut w_add = init512.clone();
+            let mut w_into = vec![vec![0u8; row512]; nrows];
+            for (t, src) in srcs512.iter().enumerate() {
+                for r in 0..nrows {
+                    let raw = raw_coeffs[t * nrows + r];
+                    if field_is_aes {
+                        let c = Elem::<Aes8>::from_raw(raw);
+                        gf8_ref(&mut w_add[r], c, src);
+                        gf8_ref(&mut w_into[r], c, src);
+                    } else {
+                        let c = Elem::<Rs8>::from_raw(raw);
+                        gf8_ref(&mut w_add[r], c, src);
+                        gf8_ref(&mut w_into[r], c, src);
+                    }
+                }
+            }
+            let mat512 = FlatMatrix {
+                coefficients: &preps,
+                nrows,
+                sources: &src512_refs,
+            };
+            tier_gate::run_entry(
+                x86::gf8::mul_add_matrix_rows_avx512_with::<FlatMatrix<'_, Prepared>>,
+                |token, entry| {
+                    let mut got = init512.clone();
+                    let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                    entry(token, &mut refs, &mat512);
+                    assert_eq!(got, w_add);
+                },
+            );
+            tier_gate::run_entry(
+                x86::gf8::mul_into_matrix_rows_avx512_with::<FlatMatrix<'_, Prepared>>,
+                |token, entry| {
+                    let mut got = init512.clone();
+                    let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                    entry(token, &mut refs, &mat512);
+                    assert_eq!(got, w_into);
+                },
+            );
+        }
+    };
+    run_gf8_rows(true, true);
+    run_gf8_rows(false, false);
+
+    // GF(2^16) Rijndael16 GFNI + AVX-512 independent-row & overwrite matrix entries
+    let row16 = 158usize;
+    let srcs16: Vec<Vec<u8>> = (0..nsrcs).map(|s| noise(row16, 0x9a0 + s as u64)).collect();
+    let src16_refs: Vec<&[u8]> = srcs16.iter().map(Vec::as_slice).collect();
+    let coeffs16_elem: Vec<Elem<Gf16>> = (0..nsrcs * nrows)
+        .map(|i| Elem::<Gf16>::from_raw(((i * 0x1337 + 0x25) & 0xffff) as u16))
+        .collect();
+    let coeffs16_tower: Vec<TowerCoeff> =
+        coeffs16_elem.iter().copied().map(TowerCoeff::new).collect();
+    let mat16 = FlatMatrix {
+        coefficients: &coeffs16_tower,
+        nrows,
+        sources: &src16_refs,
+    };
+    let init16: Vec<Vec<u8>> = (0..nrows).map(|r| noise(row16, 0x9b0 + r as u64)).collect();
+    let mut want16_add = init16.clone();
+    let mut want16_into = vec![vec![0u8; row16]; nrows];
+    for (t, src) in srcs16.iter().enumerate() {
+        for r in 0..nrows {
+            let c = coeffs16_elem[t * nrows + r];
+            gf16_ref(&mut want16_add[r], c, src);
+            gf16_ref(&mut want16_into[r], c, src);
+        }
+    }
+    let want16_into_flat: Vec<u8> = want16_into.iter().flatten().copied().collect();
+    tier_gate::run_entry(
+        x86::gf16::mul_into_matrix_gfni_with::<FlatMatrix<'_, TowerCoeff>>,
+        |token, entry| {
+            let mut got = noise(row16 * nrows, 0x9c0);
+            entry(token, &mut got, row16, nrows, &mat16);
+            assert_eq!(got, want16_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf16::mul_add_matrix_rows_gfni_with::<FlatMatrix<'_, TowerCoeff>>,
+        |token, entry| {
+            let mut got = init16.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &mat16);
+            assert_eq!(got, want16_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf16::mul_into_matrix_rows_gfni_with::<FlatMatrix<'_, TowerCoeff>>,
+        |token, entry| {
+            let mut got = init16.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &mat16);
+            assert_eq!(got, want16_into);
+        },
+    );
+    #[cfg(feature = "simd512")]
+    {
+        tier_gate::run_entry(
+            x86::gf16::mul_into_matrix_avx512_with::<FlatMatrix<'_, TowerCoeff>>,
+            |token, entry| {
+                let mut got = noise(row16 * nrows, 0x9f8);
+                entry(token, &mut got, row16, nrows, &mat16);
+                assert_eq!(got, want16_into_flat);
+            },
+        );
+        tier_gate::run_entry(
+            x86::gf16::mul_add_matrix_rows_avx512_with::<FlatMatrix<'_, TowerCoeff>>,
+            |token, entry| {
+                let mut got = init16.clone();
+                let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                entry(token, &mut refs, &mat16);
+                assert_eq!(got, want16_add);
+            },
+        );
+        tier_gate::run_entry(
+            x86::gf16::mul_into_matrix_rows_avx512_with::<FlatMatrix<'_, TowerCoeff>>,
+            |token, entry| {
+                let mut got = init16.clone();
+                let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+                entry(token, &mut refs, &mat16);
+                assert_eq!(got, want16_into);
+            },
+        );
+    }
+
+    // Mersenne31 AVX2 fused gather & matrix entries (76B = 2 AVX2 vectors + 3 scalar tail)
+    let m31_p = 0x7FFF_FFFFu32;
+    let m31_row = 76usize;
+    let m31_srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| {
+            (0..m31_row / 4)
+                .flat_map(|i| (((i * 1_234_567 + s * 99991 + 17) as u32) % m31_p).to_le_bytes())
+                .collect()
+        })
+        .collect();
+    let m31_src_refs: Vec<&[u8]> = m31_srcs.iter().map(Vec::as_slice).collect();
+    let m31_gather_raw: Vec<u32> = (0..nsrcs)
+        .map(|s| ((s * 77773 + 5) as u32) % m31_p)
+        .collect();
+    let m31_mat_raw: Vec<u32> = (0..nsrcs * nrows)
+        .map(|i| ((i * 55553 + 13) as u32) % m31_p)
+        .collect();
+    let m31_init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| {
+            (0..m31_row / 4)
+                .flat_map(|i| (((i * 314_159 + r * 27182 + 3) as u32) % m31_p).to_le_bytes())
+                .collect()
+        })
+        .collect();
+    let m31_mul_add_ref = |dst: &mut [u8], coeff_raw: u32, src: &[u8]| {
+        let c = Elem::<fgf::prime::Mersenne31>::from_raw(coeff_raw);
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            let v = fgf::prime::Mersenne31::decode(d) + fgf::prime::Mersenne31::decode(s) * c;
+            fgf::prime::Mersenne31::encode(d, v);
+        }
+    };
+    let mut m31_want_gather_add = m31_init[0].clone();
+    let mut m31_want_gather_into = vec![0u8; m31_row];
+    for (&c, src) in m31_gather_raw.iter().zip(&m31_srcs) {
+        m31_mul_add_ref(&mut m31_want_gather_add, c, src);
+        m31_mul_add_ref(&mut m31_want_gather_into, c, src);
+    }
+    let mut m31_want_mat_add = m31_init.clone();
+    let mut m31_want_mat_into = vec![vec![0u8; m31_row]; nrows];
+    for (t, src) in m31_srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = m31_mat_raw[t * nrows + r];
+            m31_mul_add_ref(&mut m31_want_mat_add[r], c, src);
+            m31_mul_add_ref(&mut m31_want_mat_into[r], c, src);
+        }
+    }
+    let m31_want_mat_add_flat: Vec<u8> = m31_want_mat_add.iter().flatten().copied().collect();
+    let m31_want_mat_into_flat: Vec<u8> = m31_want_mat_into.iter().flatten().copied().collect();
+    let m31_mat = FlatMatrix {
+        coefficients: &m31_mat_raw,
+        nrows,
+        sources: &m31_src_refs,
+    };
+    tier_gate::run_entry(x86::mersenne31::mul_add_gather_avx2, |token, entry| {
+        let mut got = m31_init[0].clone();
+        entry(token, &mut got, &m31_gather_raw, &m31_src_refs);
+        assert_eq!(got, m31_want_gather_add);
+    });
+    tier_gate::run_entry(x86::mersenne31::mul_into_gather_avx2, |token, entry| {
+        let mut got = m31_init[0].clone();
+        entry(token, &mut got, &m31_gather_raw, &m31_src_refs);
+        assert_eq!(got, m31_want_gather_into);
+    });
+    tier_gate::run_entry(
+        x86::mersenne31::mul_add_matrix_avx2::<FlatMatrix<'_, u32>>,
+        |token, entry| {
+            let mut got: Vec<u8> = m31_init.iter().flatten().copied().collect();
+            entry(token, &mut got, m31_row, nrows, &m31_mat);
+            assert_eq!(got, m31_want_mat_add_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_into_matrix_avx2::<FlatMatrix<'_, u32>>,
+        |token, entry| {
+            let mut got: Vec<u8> = m31_init.iter().flatten().copied().collect();
+            entry(token, &mut got, m31_row, nrows, &m31_mat);
+            assert_eq!(got, m31_want_mat_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_add_matrix_rows_avx2::<FlatMatrix<'_, u32>>,
+        |token, entry| {
+            let mut got = m31_init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &m31_mat);
+            assert_eq!(got, m31_want_mat_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_into_matrix_rows_avx2::<FlatMatrix<'_, u32>>,
+        |token, entry| {
+            let mut got = m31_init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &m31_mat);
+            assert_eq!(got, m31_want_mat_into);
+        },
+    );
+
+    // Goldilocks AVX2 fused gather & matrix entries (88B = 2 AVX2 vectors + 3 scalar tail)
+    let gld_p = 0xFFFF_FFFF_0000_0001u64;
+    let gld_row = 88usize;
+    let gld_srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| {
+            (0..gld_row / 8)
+                .flat_map(|i| {
+                    (((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ ((s as u64 + 1) * 0x1000_0000_0001))
+                        % gld_p)
+                        .to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let gld_src_refs: Vec<&[u8]> = gld_srcs.iter().map(Vec::as_slice).collect();
+    let gld_gather_raw: Vec<u64> = (0..nsrcs)
+        .map(|s| ((s as u64 + 1) * 0x1234_5678_9abc) % gld_p)
+        .collect();
+    let gld_mat_raw: Vec<u64> = (0..nsrcs * nrows)
+        .map(|i| ((i as u64 + 1) * 0xfedc_ba98_7654) % gld_p)
+        .collect();
+    let gld_init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| {
+            (0..gld_row / 8)
+                .flat_map(|i| {
+                    (((i as u64).wrapping_mul(0x517c_c1b7_2722_0a95) + (r as u64 + 3) * 19) % gld_p)
+                        .to_le_bytes()
+                })
+                .collect()
+        })
+        .collect();
+    let gld_mul_add_ref = |dst: &mut [u8], coeff_raw: u64, src: &[u8]| {
+        let c = Elem::<fgf::prime::Goldilocks>::from_raw(coeff_raw);
+        for (d, s) in dst.chunks_exact_mut(8).zip(src.chunks_exact(8)) {
+            let v = fgf::prime::Goldilocks::decode(d) + fgf::prime::Goldilocks::decode(s) * c;
+            fgf::prime::Goldilocks::encode(d, v);
+        }
+    };
+    let mut gld_want_gather_add = gld_init[0].clone();
+    let mut gld_want_gather_into = vec![0u8; gld_row];
+    for (&c, src) in gld_gather_raw.iter().zip(&gld_srcs) {
+        gld_mul_add_ref(&mut gld_want_gather_add, c, src);
+        gld_mul_add_ref(&mut gld_want_gather_into, c, src);
+    }
+    let mut gld_want_mat_add = gld_init.clone();
+    let mut gld_want_mat_into = vec![vec![0u8; gld_row]; nrows];
+    for (t, src) in gld_srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = gld_mat_raw[t * nrows + r];
+            gld_mul_add_ref(&mut gld_want_mat_add[r], c, src);
+            gld_mul_add_ref(&mut gld_want_mat_into[r], c, src);
+        }
+    }
+    let gld_want_mat_add_flat: Vec<u8> = gld_want_mat_add.iter().flatten().copied().collect();
+    let gld_want_mat_into_flat: Vec<u8> = gld_want_mat_into.iter().flatten().copied().collect();
+    let gld_mat = FlatMatrix {
+        coefficients: &gld_mat_raw,
+        nrows,
+        sources: &gld_src_refs,
+    };
+    tier_gate::run_entry(x86::goldilocks::mul_add_gather_avx2, |token, entry| {
+        let mut got = gld_init[0].clone();
+        entry(token, &mut got, &gld_gather_raw, &gld_src_refs);
+        assert_eq!(got, gld_want_gather_add);
+    });
+    tier_gate::run_entry(x86::goldilocks::mul_into_gather_avx2, |token, entry| {
+        let mut got = gld_init[0].clone();
+        entry(token, &mut got, &gld_gather_raw, &gld_src_refs);
+        assert_eq!(got, gld_want_gather_into);
+    });
+    tier_gate::run_entry(
+        x86::goldilocks::mul_add_matrix_avx2::<FlatMatrix<'_, u64>>,
+        |token, entry| {
+            let mut got: Vec<u8> = gld_init.iter().flatten().copied().collect();
+            entry(token, &mut got, gld_row, nrows, &gld_mat);
+            assert_eq!(got, gld_want_mat_add_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_into_matrix_avx2::<FlatMatrix<'_, u64>>,
+        |token, entry| {
+            let mut got: Vec<u8> = gld_init.iter().flatten().copied().collect();
+            entry(token, &mut got, gld_row, nrows, &gld_mat);
+            assert_eq!(got, gld_want_mat_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_add_matrix_rows_avx2::<FlatMatrix<'_, u64>>,
+        |token, entry| {
+            let mut got = gld_init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &gld_mat);
+            assert_eq!(got, gld_want_mat_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_into_matrix_rows_avx2::<FlatMatrix<'_, u64>>,
+        |token, entry| {
+            let mut got = gld_init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &gld_mat);
+            assert_eq!(got, gld_want_mat_into);
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Direct butterfly wrappers, Coeffs traits, degenerate x86 kernel edges, and
+// large column-blocked GF(2^8) matrix coverage.
+// ---------------------------------------------------------------------------
+
+const M31_P: u32 = 0x7FFF_FFFF;
+const GLD_P: u64 = 0xFFFF_FFFF_0000_0001;
+
+const fn radix2_to_butterfly(dir: Radix2Dir) -> ButterflyDir {
+    match dir {
+        Radix2Dir::Dit => ButterflyDir::Dit,
+        Radix2Dir::Dif => ButterflyDir::Dif,
+    }
+}
+
+fn decode_u128_le(bytes: &[u8]) -> u128 {
+    let mut tmp = [0u8; 16];
+    tmp[..bytes.len()].copy_from_slice(bytes);
+    u128::from_le_bytes(tmp)
+}
+
+fn encode_u128_le(dst: &mut [u8], val: u128) {
+    let le = val.to_le_bytes();
+    dst.copy_from_slice(&le[..dst.len()]);
+}
+
+fn make_noncanon_lane_buf(len: usize, width: usize, p: u128, seed: u64) -> Vec<u8> {
+    let mut buf = noise(len, seed);
+    let mask = if width == 16 {
+        u128::MAX
+    } else {
+        (1u128 << (width * 8)) - 1
+    };
+    for (idx, chunk) in buf.chunks_exact_mut(width).enumerate() {
+        let val = match idx % 8 {
+            0 => 0,
+            1 => 1,
+            2 => p - 1,
+            3 => p & mask,
+            4 => p.saturating_add(1) & mask,
+            5 => mask,
+            6 => (p / 2) & mask,
+            _ => decode_u128_le(chunk),
+        };
+        encode_u128_le(chunk, val);
+    }
+    buf
+}
+
+fn butterfly_mod_ref(
+    low: &mut [u8],
+    high: &mut [u8],
+    width: usize,
+    p: u128,
+    dir: ButterflyDir,
+    tw: u128,
+) {
+    let w = tw % p;
+    for (l, h) in low
+        .chunks_exact_mut(width)
+        .zip(high.chunks_exact_mut(width))
+    {
+        let a = decode_u128_le(l) % p;
+        let b = decode_u128_le(h) % p;
+        let add = |x: u128, y: u128| (x + y) % p;
+        let sub = |x: u128, y: u128| (x + p - y) % p;
+        let mul = |x: u128, y: u128| (x * y) % p;
+        let (lo, hi) = match dir {
+            ButterflyDir::Dit => {
+                let wb = mul(w, b);
+                (add(a, wb), sub(a, wb))
+            }
+            ButterflyDir::Dif => (add(a, b), mul(w, sub(a, b))),
+            ButterflyDir::AdditiveForward => {
+                let s = add(a, mul(w, b));
+                (s, add(s, b))
+            }
+            ButterflyDir::AdditiveInverse => {
+                let s = add(a, b);
+                (add(a, mul(w, s)), s)
+            }
+        };
+        encode_u128_le(l, lo);
+        encode_u128_le(h, hi);
+    }
+}
+
+fn qm31_mul_pair(a: [u32; 2], b: [u32; 2]) -> [u32; 2] {
+    let p = u128::from(M31_P);
+    let (a0, a1) = (u128::from(a[0]) % p, u128::from(a[1]) % p);
+    let (b0, b1) = (u128::from(b[0]) % p, u128::from(b[1]) % p);
+    let ac = (a0 * b0) % p;
+    let bd = (a1 * b1) % p;
+    let ad = (a0 * b1) % p;
+    let bc = (a1 * b0) % p;
+    [((ac + p - bd) % p) as u32, ((ad + bc) % p) as u32]
+}
+
+fn qm31_add_pair(a: [u32; 2], b: [u32; 2]) -> [u32; 2] {
+    let p = u64::from(M31_P);
+    [
+        ((u64::from(a[0]) + u64::from(b[0])) % p) as u32,
+        ((u64::from(a[1]) + u64::from(b[1])) % p) as u32,
+    ]
+}
+
+fn qm31_sub_pair(a: [u32; 2], b: [u32; 2]) -> [u32; 2] {
+    let p = u64::from(M31_P);
+    [
+        ((u64::from(a[0]) + p - (u64::from(b[0]) % p)) % p) as u32,
+        ((u64::from(a[1]) + p - (u64::from(b[1]) % p)) % p) as u32,
+    ]
+}
+
+fn decode_pair(bytes: &[u8]) -> [u32; 2] {
+    let p = M31_P;
+    [
+        u32::from_le_bytes(bytes[0..4].try_into().unwrap()) % p,
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()) % p,
+    ]
+}
+
+fn encode_pair(dst: &mut [u8], v: [u32; 2]) {
+    dst[0..4].copy_from_slice(&v[0].to_le_bytes());
+    dst[4..8].copy_from_slice(&v[1].to_le_bytes());
+}
+
+fn butterfly_qm31_ref(low: &mut [u8], high: &mut [u8], dir: ButterflyDir, tw: [u32; 2]) {
+    let w = [tw[0] % M31_P, tw[1] % M31_P];
+    for (l, h) in low.chunks_exact_mut(8).zip(high.chunks_exact_mut(8)) {
+        let a = decode_pair(l);
+        let b = decode_pair(h);
+        let (lo, hi) = match dir {
+            ButterflyDir::Dit => {
+                let wb = qm31_mul_pair(w, b);
+                (qm31_add_pair(a, wb), qm31_sub_pair(a, wb))
+            }
+            ButterflyDir::Dif => (qm31_add_pair(a, b), qm31_mul_pair(w, qm31_sub_pair(a, b))),
+            ButterflyDir::AdditiveForward => {
+                let s = qm31_add_pair(a, qm31_mul_pair(w, b));
+                (s, qm31_add_pair(s, b))
+            }
+            ButterflyDir::AdditiveInverse => {
+                let s = qm31_add_pair(a, b);
+                (qm31_add_pair(a, qm31_mul_pair(w, s)), s)
+            }
+        };
+        encode_pair(l, lo);
+        encode_pair(h, hi);
+    }
+}
+
+fn butterfly_gf_ref<F: FieldBuffer>(
+    low: &mut [u8],
+    high: &mut [u8],
+    dir: ButterflyDir,
+    w: Elem<F>,
+) {
+    for (l, h) in low
+        .chunks_exact_mut(F::BYTES)
+        .zip(high.chunks_exact_mut(F::BYTES))
+    {
+        let a = F::decode(l);
+        let b = F::decode(h);
+        let (lo, hi) = match dir {
+            ButterflyDir::Dit => {
+                let wb = w * b;
+                (a + wb, a - wb)
+            }
+            ButterflyDir::Dif => (a + b, w * (a - b)),
+            ButterflyDir::AdditiveForward => {
+                let s = a + w * b;
+                (s, s + b)
+            }
+            ButterflyDir::AdditiveInverse => {
+                let s = a + b;
+                (a + w * s, s)
+            }
+        };
+        F::encode(l, lo);
+        F::encode(h, hi);
+    }
+}
+
+const ALL_BUTTERFLY_DIRS: [ButterflyDir; 4] = [
+    ButterflyDir::Dit,
+    ButterflyDir::Dif,
+    ButterflyDir::AdditiveForward,
+    ButterflyDir::AdditiveInverse,
+];
+
+const RADIX2_DIRS: [Radix2Dir; 2] = [Radix2Dir::Dit, Radix2Dir::Dif];
+
+#[test]
+fn proven_direct_butterfly_odd_prime_wrappers() {
+    let v2 = tier_gate::summon::<X64V2Token>();
+    let v3 = tier_gate::summon::<X64V3Token>();
+
+    // Mersenne31 (`sse42` and `avx2`): all 4 dirs, Shift/edge/non-canon twiddles, vector + tail.
+    let m31_tws: [u32; 8] = [
+        0,
+        1,
+        M31_P - 1,
+        1 << 13,
+        0x1234_5678,
+        M31_P,
+        M31_P + 1,
+        u32::MAX,
+    ];
+    for &len in &[0usize, 4, 12, 68] {
+        let base_lo = make_noncanon_lane_buf(len, 4, u128::from(M31_P), 0x1100 + len as u64);
+        let base_hi = make_noncanon_lane_buf(len, 4, u128::from(M31_P), 0x2200 + len as u64);
+        for &dir in &ALL_BUTTERFLY_DIRS {
+            for &tw in &m31_tws {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly_mod_ref(
+                    &mut want_lo,
+                    &mut want_hi,
+                    4,
+                    u128::from(M31_P),
+                    dir,
+                    u128::from(tw),
+                );
+                if let Some(t) = v2 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::mersenne31_assign_sse42(t, &mut got_lo, &mut got_hi, dir, tw);
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "m31 assign sse42 len={len} dir={dir:?} tw={tw}"
+                    );
+                }
+                if let Some(t) = v3 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::mersenne31_assign_avx2(t, &mut got_lo, &mut got_hi, dir, tw);
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "m31 assign avx2 len={len} dir={dir:?} tw={tw}"
+                    );
+                }
+            }
+        }
+    }
+    let m31_row_tws: [u32; 5] = [0, 1, M31_P - 1, 1 << 17, 0x5A3C_1907];
+    for &n_rows in &[0usize, 5] {
+        for &row_len in &[4usize, 12, 68] {
+            let total = n_rows * row_len;
+            let base_lo =
+                make_noncanon_lane_buf(total, 4, u128::from(M31_P), 0x3300 + row_len as u64);
+            let base_hi =
+                make_noncanon_lane_buf(total, 4, u128::from(M31_P), 0x4400 + row_len as u64);
+            for &rdir in &RADIX2_DIRS {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                for (r, &tw) in m31_row_tws[..n_rows].iter().enumerate() {
+                    let s = r * row_len..(r + 1) * row_len;
+                    butterfly_mod_ref(
+                        &mut want_lo[s.clone()],
+                        &mut want_hi[s],
+                        4,
+                        u128::from(M31_P),
+                        radix2_to_butterfly(rdir),
+                        u128::from(tw),
+                    );
+                }
+                if let Some(t) = v2 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::mersenne31_rows_sse42(
+                        t,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| m31_row_tws[r],
+                    );
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "m31 rows sse42");
+                }
+                if let Some(t) = v3 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::mersenne31_rows_avx2(
+                        t,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| m31_row_tws[r],
+                    );
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "m31 rows avx2");
+                }
+            }
+        }
+    }
+
+    // Goldilocks (`sse42` and `avx2`): Zero, Unit, NegUnit, Shift, NegShift, Generic.
+    let gld_tws: [u64; 6] = [
+        0,
+        1,
+        GLD_P - 1,
+        1u64 << 17,
+        GLD_P - (1u64 << 23),
+        0x0123_4567_89AB_CDEF,
+    ];
+    for &len in &[0usize, 8, 24, 72] {
+        let base_lo = make_noncanon_lane_buf(len, 8, u128::from(GLD_P), 0x5500 + len as u64);
+        let base_hi = make_noncanon_lane_buf(len, 8, u128::from(GLD_P), 0x6600 + len as u64);
+        for &dir in &ALL_BUTTERFLY_DIRS {
+            for &tw in &gld_tws {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly_mod_ref(
+                    &mut want_lo,
+                    &mut want_hi,
+                    8,
+                    u128::from(GLD_P),
+                    dir,
+                    u128::from(tw),
+                );
+                if let Some(t) = v2 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::goldilocks_assign_sse42(t, &mut got_lo, &mut got_hi, dir, tw);
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "gld assign sse42 len={len} dir={dir:?}"
+                    );
+                }
+                if let Some(t) = v3 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::goldilocks_assign_avx2(t, &mut got_lo, &mut got_hi, dir, tw);
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "gld assign avx2 len={len} dir={dir:?}"
+                    );
+                }
+            }
+        }
+    }
+    for &n_rows in &[0usize, 6] {
+        for &row_len in &[8usize, 24, 72] {
+            let total = n_rows * row_len;
+            let base_lo =
+                make_noncanon_lane_buf(total, 8, u128::from(GLD_P), 0x7700 + row_len as u64);
+            let base_hi =
+                make_noncanon_lane_buf(total, 8, u128::from(GLD_P), 0x8800 + row_len as u64);
+            for &rdir in &RADIX2_DIRS {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                for (r, &tw) in gld_tws[..n_rows].iter().enumerate() {
+                    let s = r * row_len..(r + 1) * row_len;
+                    butterfly_mod_ref(
+                        &mut want_lo[s.clone()],
+                        &mut want_hi[s],
+                        8,
+                        u128::from(GLD_P),
+                        radix2_to_butterfly(rdir),
+                        u128::from(tw),
+                    );
+                }
+                if let Some(t) = v2 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::goldilocks_rows_sse42(
+                        t,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| gld_tws[r],
+                    );
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "gld rows sse42");
+                }
+                if let Some(t) = v3 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::goldilocks_rows_avx2(
+                        t,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| gld_tws[r],
+                    );
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "gld rows avx2");
+                }
+            }
+        }
+    }
+
+    // QuadMersenne31 (`sse42` and `avx2`): Zero, Unit, NegUnit, +i, -i, Generic.
+    let qm31_tws: [[u32; 2]; 6] = [
+        [0, 0],
+        [1, 0],
+        [M31_P - 1, 0],
+        [0, 1],
+        [0, M31_P - 1],
+        [0x1357_2468, 0x2468_1357],
+    ];
+    for &len in &[0usize, 8, 24, 72] {
+        let base_lo = make_noncanon_lane_buf(len, 4, u128::from(M31_P), 0x9900 + len as u64);
+        let base_hi = make_noncanon_lane_buf(len, 4, u128::from(M31_P), 0xAA00 + len as u64);
+        for &dir in &ALL_BUTTERFLY_DIRS {
+            for &tw in &qm31_tws {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly_qm31_ref(&mut want_lo, &mut want_hi, dir, tw);
+                if let Some(t) = v2 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::quad_mersenne31_assign_sse42(t, &mut got_lo, &mut got_hi, dir, tw);
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "qm31 assign sse42"
+                    );
+                }
+                if let Some(t) = v3 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::quad_mersenne31_assign_avx2(t, &mut got_lo, &mut got_hi, dir, tw);
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "qm31 assign avx2");
+                }
+            }
+        }
+    }
+    for &n_rows in &[0usize, 6] {
+        for &row_len in &[8usize, 24, 72] {
+            let total = n_rows * row_len;
+            let base_lo =
+                make_noncanon_lane_buf(total, 4, u128::from(M31_P), 0xBB00 + row_len as u64);
+            let base_hi =
+                make_noncanon_lane_buf(total, 4, u128::from(M31_P), 0xCC00 + row_len as u64);
+            for &rdir in &RADIX2_DIRS {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                for (r, &tw) in qm31_tws[..n_rows].iter().enumerate() {
+                    let s = r * row_len..(r + 1) * row_len;
+                    butterfly_qm31_ref(
+                        &mut want_lo[s.clone()],
+                        &mut want_hi[s],
+                        radix2_to_butterfly(rdir),
+                        tw,
+                    );
+                }
+                if let Some(t) = v2 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::quad_mersenne31_rows_sse42(
+                        t,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| qm31_tws[r],
+                    );
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "qm31 rows sse42");
+                }
+                if let Some(t) = v3 {
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::quad_mersenne31_rows_avx2(
+                        t,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| qm31_tws[r],
+                    );
+                    assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "qm31 rows avx2");
+                }
+            }
+        }
+    }
+
+    // Generic residue AVX2 butterflies (`u8`, `u32`, `u64`).
+    let Some(t3) = v3 else {
+        return;
+    };
+    let p8 = 101u8;
+    let tws8: [u8; 4] = [0, 1, p8 - 1, 37];
+    for &len in &[0usize, 1, 7, 65] {
+        let base_lo = make_noncanon_lane_buf(len, 1, u128::from(p8), 0xDD01 + len as u64);
+        let base_hi = make_noncanon_lane_buf(len, 1, u128::from(p8), 0xDD02 + len as u64);
+        for &dir in &ALL_BUTTERFLY_DIRS {
+            for &c in &tws8 {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly_mod_ref(
+                    &mut want_lo,
+                    &mut want_hi,
+                    1,
+                    u128::from(p8),
+                    dir,
+                    u128::from(c),
+                );
+                let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly::residue_u8_assign_avx2(t3, &mut got_lo, &mut got_hi, dir, c, p8);
+                assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "res u8 assign");
+            }
+        }
+    }
+    for &n_rows in &[0usize, 4] {
+        for &row_len in &[3usize, 65] {
+            let total = n_rows * row_len;
+            let base_lo = make_noncanon_lane_buf(total, 1, u128::from(p8), 0xDD11);
+            let base_hi = make_noncanon_lane_buf(total, 1, u128::from(p8), 0xDD12);
+            for &rdir in &RADIX2_DIRS {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                for (r, &c) in tws8[..n_rows].iter().enumerate() {
+                    let s = r * row_len..(r + 1) * row_len;
+                    butterfly_mod_ref(
+                        &mut want_lo[s.clone()],
+                        &mut want_hi[s],
+                        1,
+                        u128::from(p8),
+                        radix2_to_butterfly(rdir),
+                        u128::from(c),
+                    );
+                }
+                let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly::residue_u8_rows_avx2(
+                    t3,
+                    &mut got_lo,
+                    &mut got_hi,
+                    row_len,
+                    n_rows,
+                    rdir,
+                    |r| tws8[r],
+                    p8,
+                );
+                assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi), "res u8 rows");
+            }
+        }
+    }
+
+    for &p32 in &[65_537u32, 1_000_000_007, 4_294_967_291] {
+        let tws32: [u32; 4] = [0, 1, p32 - 1, p32 / 3];
+        let shoup = |c: u32| -> u32 { ((u64::from(c) << 32) / u64::from(p32)) as u32 };
+        for &len in &[0usize, 4, 12, 68] {
+            let base_lo = make_noncanon_lane_buf(len, 4, u128::from(p32), 0xEE01 + u64::from(p32));
+            let base_hi = make_noncanon_lane_buf(len, 4, u128::from(p32), 0xEE02 + u64::from(p32));
+            for &dir in &ALL_BUTTERFLY_DIRS {
+                for &c in &tws32 {
+                    let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly_mod_ref(
+                        &mut want_lo,
+                        &mut want_hi,
+                        4,
+                        u128::from(p32),
+                        dir,
+                        u128::from(c),
+                    );
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::residue_u32_assign_avx2(
+                        t3,
+                        &mut got_lo,
+                        &mut got_hi,
+                        dir,
+                        c,
+                        shoup(c),
+                        p32,
+                    );
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "res u32 assign p={p32}"
+                    );
+                }
+            }
+        }
+        for &n_rows in &[0usize, 4] {
+            for &row_len in &[4usize, 68] {
+                let total = n_rows * row_len;
+                let base_lo =
+                    make_noncanon_lane_buf(total, 4, u128::from(p32), 0xEE11 + u64::from(p32));
+                let base_hi =
+                    make_noncanon_lane_buf(total, 4, u128::from(p32), 0xEE12 + u64::from(p32));
+                for &rdir in &RADIX2_DIRS {
+                    let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                    for (r, &c) in tws32[..n_rows].iter().enumerate() {
+                        let s = r * row_len..(r + 1) * row_len;
+                        butterfly_mod_ref(
+                            &mut want_lo[s.clone()],
+                            &mut want_hi[s],
+                            4,
+                            u128::from(p32),
+                            radix2_to_butterfly(rdir),
+                            u128::from(c),
+                        );
+                    }
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::residue_u32_rows_avx2(
+                        t3,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| {
+                            let c = tws32[r];
+                            u64::from(c) | (u64::from(shoup(c)) << 32)
+                        },
+                        p32,
+                    );
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "res u32 rows p={p32}"
+                    );
+                }
+            }
+        }
+    }
+
+    for &p64 in &[4_294_967_311u64, 0xFFFF_FFFF_FFFF_FFC5] {
+        let tws64: [u64; 4] = [0, 1, p64 - 1, p64 / 3];
+        let to_mont = |c: u64| -> u64 { ((u128::from(c) << 64) % u128::from(p64)) as u64 };
+        for &len in &[0usize, 8, 24, 72] {
+            let base_lo =
+                make_noncanon_lane_buf(len, 8, u128::from(p64), 0xFF01u64.wrapping_add(p64));
+            let base_hi =
+                make_noncanon_lane_buf(len, 8, u128::from(p64), 0xFF02u64.wrapping_add(p64));
+            for &dir in &ALL_BUTTERFLY_DIRS {
+                for &c in &tws64 {
+                    let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly_mod_ref(
+                        &mut want_lo,
+                        &mut want_hi,
+                        8,
+                        u128::from(p64),
+                        dir,
+                        u128::from(c),
+                    );
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::residue_u64_assign_avx2(
+                        t3,
+                        &mut got_lo,
+                        &mut got_hi,
+                        dir,
+                        to_mont(c),
+                        p64,
+                    );
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "res u64 assign p={p64}"
+                    );
+                }
+            }
+        }
+        for &n_rows in &[0usize, 4] {
+            for &row_len in &[8usize, 72] {
+                let total = n_rows * row_len;
+                let base_lo =
+                    make_noncanon_lane_buf(total, 8, u128::from(p64), 0xFF11u64.wrapping_add(p64));
+                let base_hi =
+                    make_noncanon_lane_buf(total, 8, u128::from(p64), 0xFF12u64.wrapping_add(p64));
+                for &rdir in &RADIX2_DIRS {
+                    let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                    for (r, &c) in tws64[..n_rows].iter().enumerate() {
+                        let s = r * row_len..(r + 1) * row_len;
+                        butterfly_mod_ref(
+                            &mut want_lo[s.clone()],
+                            &mut want_hi[s],
+                            8,
+                            u128::from(p64),
+                            radix2_to_butterfly(rdir),
+                            u128::from(c),
+                        );
+                    }
+                    let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                    butterfly::residue_u64_rows_avx2(
+                        t3,
+                        &mut got_lo,
+                        &mut got_hi,
+                        row_len,
+                        n_rows,
+                        rdir,
+                        |r| to_mont(tws64[r]),
+                        p64,
+                    );
+                    assert_eq!(
+                        (&got_lo, &got_hi),
+                        (&want_lo, &want_hi),
+                        "res u64 rows p={p64}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_gf_butterfly_assign<F: FieldBuffer>(
+    tws: &[Elem<F>],
+    lens: &[usize],
+    mut run: impl FnMut(&mut [u8], &mut [u8], ButterflyDir, Elem<F>),
+) {
+    for &len in lens {
+        let base_lo = noise(len, 0xA100 + len as u64);
+        let base_hi = noise(len, 0xA200 + len as u64);
+        for &dir in &ALL_BUTTERFLY_DIRS {
+            for &w in tws {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                butterfly_gf_ref::<F>(&mut want_lo, &mut want_hi, dir, w);
+                let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                run(&mut got_lo, &mut got_hi, dir, w);
+                assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi));
+            }
+        }
+    }
+}
+
+fn check_gf_butterfly_rows<F: FieldBuffer>(
+    tws: &[Elem<F>],
+    row_lens: &[usize],
+    mut run: impl FnMut(&mut [u8], &mut [u8], usize, usize, Radix2Dir),
+) {
+    for &n_rows in &[0usize, tws.len()] {
+        for &row_len in row_lens {
+            let total = n_rows * row_len;
+            let base_lo = noise(total, 0xB100 + row_len as u64);
+            let base_hi = noise(total, 0xB200 + row_len as u64);
+            for &rdir in &RADIX2_DIRS {
+                let (mut want_lo, mut want_hi) = (base_lo.clone(), base_hi.clone());
+                for (r, &w) in tws[..n_rows].iter().enumerate() {
+                    let s = r * row_len..(r + 1) * row_len;
+                    butterfly_gf_ref::<F>(
+                        &mut want_lo[s.clone()],
+                        &mut want_hi[s],
+                        radix2_to_butterfly(rdir),
+                        w,
+                    );
+                }
+                let (mut got_lo, mut got_hi) = (base_lo.clone(), base_hi.clone());
+                run(&mut got_lo, &mut got_hi, row_len, n_rows, rdir);
+                assert_eq!((&got_lo, &got_hi), (&want_lo, &want_hi));
+            }
+        }
+    }
+}
+
+#[test]
+fn proven_direct_butterfly_binary_wrappers() {
+    let v2 = tier_gate::summon::<X64V2Token>();
+    let v3 = tier_gate::summon::<X64V3Token>();
+    let gfni = tier_gate::summon::<X64V3GfniCryptoToken>();
+
+    let aes_tws: [Elem<Aes8>; 4] = [0u8, 1, 0x53, 0xCA].map(Elem::<Aes8>::from_raw);
+    let rs_tws: [Elem<Rs8>; 4] = [0u8, 1, 0x53, 0xCA].map(Elem::<Rs8>::from_raw);
+    let gf16_tws: [Elem<Rijndael16>; 4] =
+        [0u16, 1, 0x0100, 0xBEEF].map(Elem::<Rijndael16>::from_raw);
+    let gf32_tws: [Elem<Rijndael32>; 4] =
+        [0u32, 1, 0x0001_0000, 0xCAFE_BABE].map(Elem::<Rijndael32>::from_raw);
+    let gf64_tws: [Elem<Rijndael64>; 4] =
+        [0u64, 1, 0x0001_0000_0000_0000, 0xDEAD_BEEF_CAFE_BABE].map(Elem::<Rijndael64>::from_raw);
+    let fp16_tws: [Elem<FanPaar16>; 4] = [0u16, 1, 0x0100, 0x1234].map(Elem::<FanPaar16>::from_raw);
+    let fp32_tws: [Elem<FanPaar32>; 4] =
+        [0u32, 1, 0x0001_0000, 0x89AB_CDEF].map(Elem::<FanPaar32>::from_raw);
+    let fp64_tws: [Elem<FanPaar64>; 4] =
+        [0u64, 1, 0x0001_0000_0000_0000, 0x1234_5678_9ABC_DEF0].map(Elem::<FanPaar64>::from_raw);
+
+    if let Some(t) = v2 {
+        check_gf_butterfly_assign::<Aes8>(&aes_tws, &[0, 1, 7, 65], |lo, hi, dir, w| {
+            butterfly::gf8_assign_ssse3(t, lo, hi, dir, scale_table::<Aes8>(w));
+        });
+        check_gf_butterfly_rows::<Aes8>(&aes_tws, &[3, 65], |lo, hi, row_len, n_rows, rdir| {
+            butterfly::gf8_rows_ssse3(t, lo, hi, row_len, n_rows, rdir, |r| {
+                scale_table::<Aes8>(aes_tws[r])
+            });
+        });
+        check_gf_butterfly_assign::<Rijndael16>(&gf16_tws, &[0, 2, 6, 66], |lo, hi, dir, w| {
+            let tbl = TowerTables::new(w);
+            butterfly::gf16_assign_ssse3(t, lo, hi, dir, &tbl);
+        });
+        check_gf_butterfly_rows::<Rijndael16>(
+            &gf16_tws,
+            &[4, 66],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::gf16_rows_ssse3(t, lo, hi, row_len, n_rows, rdir, |r| {
+                    TowerTables::new(gf16_tws[r])
+                });
+            },
+        );
+        check_gf_butterfly_assign::<FanPaar16>(&fp16_tws, &[0, 2, 6, 66], |lo, hi, dir, w| {
+            let tbl = FpTowerTables::new(w);
+            butterfly::fan_paar16_assign_ssse3(t, lo, hi, dir, &tbl);
+        });
+        check_gf_butterfly_rows::<FanPaar16>(
+            &fp16_tws,
+            &[4, 66],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::fan_paar16_rows_ssse3(t, lo, hi, row_len, n_rows, rdir, |r| {
+                    FpTowerTables::new(fp16_tws[r])
+                });
+            },
+        );
+    }
+
+    if let Some(t) = v3 {
+        check_gf_butterfly_assign::<Aes8>(&aes_tws, &[0, 1, 7, 65], |lo, hi, dir, w| {
+            butterfly::gf8_assign_avx2(t, lo, hi, dir, scale_table::<Aes8>(w));
+        });
+        check_gf_butterfly_rows::<Aes8>(&aes_tws, &[3, 65], |lo, hi, row_len, n_rows, rdir| {
+            butterfly::gf8_rows_avx2(t, lo, hi, row_len, n_rows, rdir, |r| {
+                scale_table::<Aes8>(aes_tws[r])
+            });
+        });
+        check_gf_butterfly_assign::<Rijndael16>(&gf16_tws, &[0, 2, 6, 66], |lo, hi, dir, w| {
+            let tbl = TowerTables::new(w);
+            butterfly::gf16_assign_avx2(t, lo, hi, dir, &tbl);
+        });
+        check_gf_butterfly_rows::<Rijndael16>(
+            &gf16_tws,
+            &[4, 66],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::gf16_rows_avx2(t, lo, hi, row_len, n_rows, rdir, |r| {
+                    TowerTables::new(gf16_tws[r])
+                });
+            },
+        );
+        check_gf_butterfly_assign::<FanPaar16>(&fp16_tws, &[0, 2, 6, 66], |lo, hi, dir, w| {
+            let tbl = FpTowerTables::new(w);
+            butterfly::fan_paar16_assign_avx2(t, lo, hi, dir, &tbl);
+        });
+        check_gf_butterfly_rows::<FanPaar16>(
+            &fp16_tws,
+            &[4, 66],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::fan_paar16_rows_avx2(t, lo, hi, row_len, n_rows, rdir, |r| {
+                    FpTowerTables::new(fp16_tws[r])
+                });
+            },
+        );
+        check_gf_butterfly_assign::<FanPaar32>(&fp32_tws, &[0, 4, 12, 68], |lo, hi, dir, w| {
+            butterfly::fan_paar32_assign_avx2(t, lo, hi, dir, w);
+        });
+        check_gf_butterfly_rows::<FanPaar32>(
+            &fp32_tws,
+            &[4, 68],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::fan_paar32_rows_avx2(t, lo, hi, row_len, n_rows, rdir, |r| fp32_tws[r]);
+            },
+        );
+        check_gf_butterfly_assign::<FanPaar64>(&fp64_tws, &[0, 8, 24, 72], |lo, hi, dir, w| {
+            butterfly::fan_paar64_assign_avx2(t, lo, hi, dir, w);
+        });
+        check_gf_butterfly_rows::<FanPaar64>(
+            &fp64_tws,
+            &[8, 72],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::fan_paar64_rows_avx2(t, lo, hi, row_len, n_rows, rdir, |r| fp64_tws[r]);
+            },
+        );
+    }
+
+    if let Some(t) = gfni {
+        check_gf_butterfly_assign::<Aes8>(&aes_tws, &[0, 1, 7, 65], |lo, hi, dir, w| {
+            butterfly::gf8_assign_gfni::<true>(t, lo, hi, dir, prepare_gf8::<Aes8>(w));
+        });
+        check_gf_butterfly_rows::<Aes8>(&aes_tws, &[3, 65], |lo, hi, row_len, n_rows, rdir| {
+            butterfly::gf8_rows_gfni::<true>(t, lo, hi, row_len, n_rows, rdir, |r| {
+                prepare_gf8::<Aes8>(aes_tws[r])
+            });
+        });
+        check_gf_butterfly_assign::<Rs8>(&rs_tws, &[0, 1, 7, 65], |lo, hi, dir, w| {
+            butterfly::gf8_assign_gfni::<false>(t, lo, hi, dir, prepare_gf8::<Rs8>(w));
+        });
+        check_gf_butterfly_rows::<Rs8>(&rs_tws, &[3, 65], |lo, hi, row_len, n_rows, rdir| {
+            butterfly::gf8_rows_gfni::<false>(t, lo, hi, row_len, n_rows, rdir, |r| {
+                prepare_gf8::<Rs8>(rs_tws[r])
+            });
+        });
+        check_gf_butterfly_assign::<Rijndael16>(&gf16_tws, &[0, 2, 6, 66], |lo, hi, dir, w| {
+            butterfly::gf16_assign_gfni(t, lo, hi, dir, TowerCoeff::new(w));
+        });
+        check_gf_butterfly_rows::<Rijndael16>(
+            &gf16_tws,
+            &[4, 66],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::gf16_rows_gfni(t, lo, hi, row_len, n_rows, rdir, |r| {
+                    TowerCoeff::new(gf16_tws[r])
+                });
+            },
+        );
+        check_gf_butterfly_assign::<Rijndael32>(&gf32_tws, &[0, 4, 12, 68], |lo, hi, dir, w| {
+            butterfly::gf32_assign_gfni(t, lo, hi, dir, w, gf32_tiles_raw(w.to_raw()));
+        });
+        check_gf_butterfly_rows::<Rijndael32>(
+            &gf32_tws,
+            &[4, 68],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::gf32_rows_gfni(t, lo, hi, row_len, n_rows, rdir, |r| gf32_tws[r]);
+            },
+        );
+        check_gf_butterfly_assign::<Rijndael64>(&gf64_tws, &[0, 8, 24, 72], |lo, hi, dir, w| {
+            butterfly::gf64_assign_gfni(t, lo, hi, dir, w, gf64_tiles_raw(w.to_raw()));
+        });
+        check_gf_butterfly_rows::<Rijndael64>(
+            &gf64_tws,
+            &[8, 72],
+            |lo, hi, row_len, n_rows, rdir| {
+                butterfly::gf64_rows_gfni(t, lo, hi, row_len, n_rows, rdir, |r| gf64_tws[r]);
+            },
+        );
+    }
+}
+
+#[test]
+fn proven_x86_coeffs_traits_and_prepared_helpers() {
+    // GF(2^8) Prepared constructors & x86::gf8::Coeffs.
+    let zero = Prepared::zero();
+    assert!(zero.is_zero());
+    assert_eq!(zero.byte(), 0);
+    let fp0 = Prepared::fan_paar(0);
+    let fp53 = Prepared::fan_paar(0x53);
+    assert!(fp0.is_zero());
+    assert!(!fp53.is_zero());
+    assert_eq!(fp53.byte(), 0x53);
+    let arr8: [Prepared; 3] = [
+        Prepared::zero(),
+        prepare_gf8::<Aes8>(Elem::<Aes8>::from_raw(1)),
+        prepare_gf8::<Aes8>(Elem::<Aes8>::from_raw(0x53)),
+    ];
+    let slice8: &[Prepared] = &arr8;
+    let vec8: Vec<Prepared> = arr8.to_vec();
+    for src in [slice8, &arr8[..], &vec8[..]] {
+        assert_eq!(x86::gf8::Coeffs::count(src), 3);
+        for (i, &p) in arr8.iter().enumerate() {
+            assert_eq!(x86::gf8::Coeffs::byte(src, i), p.byte());
+            assert_eq!(x86::gf8::Coeffs::affine(src, i), p.affine);
+            assert_eq!(x86::gf8::Coeffs::table(src, i).coeff, p.byte());
+            assert_eq!(x86::gf8::Coeffs::resolved(src, i).byte(), p.byte());
+        }
+    }
+    assert_eq!(x86::gf8::Coeffs::count(&arr8), 3);
+    assert_eq!(x86::gf8::Coeffs::byte(&arr8, 2), 0x53);
+    assert_eq!(x86::gf8::Coeffs::count(&vec8), 3);
+    assert_eq!(x86::gf8::Coeffs::byte(&vec8, 1), 1);
+
+    // GF(2^16) x86::gf16::Coeffs on [u16], [u16; N], [Elem], [TowerCoeff], [TowerTables], Vec<_>.
+    let raw16: [u16; 3] = [0, 1, 0x1234];
+    let elems16: [Elem<Rijndael16>; 3] = raw16.map(Elem::<Rijndael16>::from_raw);
+    let tcoeffs: [TowerCoeff; 3] = raw16.map(TowerCoeff::from_raw);
+    let ttables: [TowerTables; 3] = raw16.map(TowerTables::from_raw);
+    fn check_gf16<C: x86::gf16::Coeffs + ?Sized>(c: &C, raw16: &[u16]) {
+        assert_eq!(c.count(), 3);
+        for (i, &r) in raw16.iter().enumerate() {
+            let want_c = TowerCoeff::from_raw(r);
+            let want_t = TowerTables::from_raw(r);
+            let got_c = c.compact(i);
+            let got_t = c.resolved(i);
+            assert_eq!(
+                (got_c.same, got_c.cross, got_c.coeff),
+                (want_c.same, want_c.cross, want_c.coeff)
+            );
+            assert_eq!(got_t.coeff, want_t.coeff);
+        }
+    }
+    check_gf16(&raw16, &raw16);
+    check_gf16(&raw16[..], &raw16);
+    check_gf16(&raw16.to_vec(), &raw16);
+    check_gf16(&elems16[..], &raw16);
+    check_gf16(&elems16.to_vec(), &raw16);
+    check_gf16(&tcoeffs[..], &raw16);
+    check_gf16(&tcoeffs.to_vec(), &raw16);
+    check_gf16(&ttables[..], &raw16);
+    check_gf16(&ttables.to_vec(), &raw16);
+
+    // Mersenne31 & Goldilocks Coeffs.
+    let raw31: [u32; 3] = [0, 1, 0x1234_5678];
+    let el31: [Elem<Mersenne31>; 3] = raw31.map(Elem::<Mersenne31>::from_raw);
+    fn check_m31<C: x86::mersenne31::Coeffs + ?Sized>(c: &C, raw31: &[u32]) {
+        assert_eq!(c.count(), 3);
+        for (i, &w) in raw31.iter().enumerate() {
+            assert_eq!(c.coeff(i), w);
+        }
+    }
+    check_m31(&raw31, &raw31);
+    check_m31(&raw31[..], &raw31);
+    check_m31(&raw31.to_vec(), &raw31);
+    check_m31(&el31[..], &raw31);
+    check_m31(&el31.to_vec(), &raw31);
+
+    let raw64: [u64; 3] = [0, 1, 0x1234_5678_9ABC_DEF0];
+    let el64: [Elem<Goldilocks>; 3] = raw64.map(Elem::<Goldilocks>::from_raw);
+    fn check_gld<C: x86::goldilocks::Coeffs + ?Sized>(c: &C, raw64: &[u64]) {
+        assert_eq!(c.count(), 3);
+        for (i, &w) in raw64.iter().enumerate() {
+            assert_eq!(c.coeff(i), w);
+        }
+    }
+    check_gld(&raw64, &raw64);
+    check_gld(&raw64[..], &raw64);
+    check_gld(&raw64.to_vec(), &raw64);
+    check_gld(&el64[..], &raw64);
+    check_gld(&el64.to_vec(), &raw64);
+}
+
+#[test]
+fn proven_x86_kernel_degenerate_edges_and_gf8_column_blocks() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let v2 = tier_gate::summon::<X64V2Token>();
+    let v3 = tier_gate::summon::<X64V3Token>();
+    let gfni = tier_gate::summon::<X64V3GfniCryptoToken>();
+
+    // Mersenne31, Goldilocks, QuadMersenne31 degenerate & edge paths.
+    for &len in &[0usize, 4, 68] {
+        let a = make_noncanon_lane_buf(len, 4, u128::from(M31_P), 0x1111 + len as u64);
+        let b = make_noncanon_lane_buf(len, 4, u128::from(M31_P), 0x2222 + len as u64);
+        let mut canon_a = a.clone();
+        for c in canon_a.chunks_exact_mut(4) {
+            encode_u128_le(c, decode_u128_le(c) % u128::from(M31_P));
+        }
+        let mut canon_b = b.clone();
+        for c in canon_b.chunks_exact_mut(4) {
+            encode_u128_le(c, decode_u128_le(c) % u128::from(M31_P));
+        }
+        let mut alt_a = a.clone();
+        if len >= 4 {
+            // Differ at last lane (covers tail early-exit).
+            let off = len - 4;
+            let v = (decode_u128_le(&alt_a[off..]) + 1) % u128::from(M31_P);
+            encode_u128_le(&mut alt_a[off..], v);
+        }
+        let zeros_p: Vec<u8> = (0..len / 4)
+            .flat_map(|i| if i % 2 == 0 { 0u32 } else { M31_P }.to_le_bytes())
+            .collect();
+
+        for &coeff in &[0u32, 1, M31_P - 1] {
+            let e_c = Elem::<Mersenne31>::from_raw(coeff);
+            let mut want_add = canon_a.clone();
+            scalar_mul_add::<Mersenne31>(&mut want_add, e_c, &canon_b);
+            let mut want_assign = canon_a.clone();
+            scalar_mul_assign::<Mersenne31>(&mut want_assign, e_c);
+            let mut want_into = vec![0u8; len];
+            scalar_mul_add::<Mersenne31>(&mut want_into, e_c, &canon_b);
+            if let Some(t) = v2 {
+                let mut g = canon_a.clone();
+                x86::mersenne31::mul_add_sse42(t, &mut g, coeff, &canon_b);
+                assert_eq!(g, want_add);
+                let mut g2 = canon_a.clone();
+                x86::mersenne31::mul_assign_sse42(t, &mut g2, coeff);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0xAAu8; len];
+                x86::mersenne31::mul_into_sse42(t, &mut g3, coeff, &canon_b);
+                assert_eq!(g3, want_into);
+            }
+            if let Some(t) = v3 {
+                let mut g = canon_a.clone();
+                x86::mersenne31::mul_add_avx2(t, &mut g, coeff, &canon_b);
+                assert_eq!(g, want_add);
+                let mut g2 = canon_a.clone();
+                x86::mersenne31::mul_assign_avx2(t, &mut g2, coeff);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0xAAu8; len];
+                x86::mersenne31::mul_into_avx2(t, &mut g3, coeff, &canon_b);
+                assert_eq!(g3, want_into);
+            }
+        }
+        if let Some(t) = v2 {
+            assert!(x86::mersenne31::is_zero_sse42(t, &zeros_p));
+            assert!(x86::mersenne31::is_equal_sse42(t, &a, &canon_a));
+            assert_eq!(x86::mersenne31::is_equal_sse42(t, &a, &alt_a), len == 0);
+            let mut c = a.clone();
+            x86::mersenne31::canonicalize_assign_sse42(t, &mut c);
+            assert_eq!(c, canon_a);
+        }
+        if let Some(t) = v3 {
+            assert!(x86::mersenne31::is_zero_avx2(t, &zeros_p));
+            assert!(x86::mersenne31::is_equal_avx2(t, &a, &canon_a));
+            assert_eq!(x86::mersenne31::is_equal_avx2(t, &a, &alt_a), len == 0);
+            let mut c = a.clone();
+            x86::mersenne31::canonicalize_assign_avx2(t, &mut c);
+            assert_eq!(c, canon_a);
+            // Gather & Matrix edges.
+            let mut g_keep = a.clone();
+            x86::mersenne31::mul_add_gather_avx2(t, &mut g_keep, &[] as &[u32], &[]);
+            assert_eq!(g_keep, a);
+            let mut g_zero = a.clone();
+            x86::mersenne31::mul_into_gather_avx2(t, &mut g_zero, &[] as &[u32], &[]);
+            assert_eq!(g_zero, vec![0u8; len]);
+            let empty_mat = FlatMatrix::<u32> {
+                coefficients: &[],
+                nrows: 7,
+                sources: &[],
+            };
+            let mut m7 = vec![0x55u8; 7 * len];
+            x86::mersenne31::mul_add_matrix_avx2(t, &mut m7, len, 7, &empty_mat);
+            assert!(m7.iter().all(|&x| x == 0x55));
+            x86::mersenne31::mul_into_matrix_avx2(t, &mut m7, len, 7, &empty_mat);
+            assert!(m7.iter().all(|&x| x == 0));
+            let c7 = [0u32, 1, 0, 1, 0, 1, 0];
+            let mat7 = FlatMatrix {
+                coefficients: &c7,
+                nrows: 7,
+                sources: &[&b[..]],
+            };
+            let mut r7: Vec<Vec<u8>> = (0..7).map(|_| a.clone()).collect();
+            let mut r7_refs: Vec<&mut [u8]> = r7.iter_mut().map(Vec::as_mut_slice).collect();
+            x86::mersenne31::mul_into_matrix_rows_avx2(t, &mut r7_refs, &mat7);
+            for (row, &ci) in r7.iter().zip(&c7) {
+                let mut w = vec![0u8; len];
+                scalar_mul_add::<Mersenne31>(&mut w, Elem::<Mersenne31>::from_raw(ci), &b);
+                assert_eq!(row, &w);
+            }
+            let zero_mat = FlatMatrix {
+                coefficients: &[0u32; 7],
+                nrows: 0,
+                sources: &[&b[..]],
+            };
+            let mut empty_dst: [&mut [u8]; 0] = [];
+            x86::mersenne31::mul_add_matrix_avx2(t, &mut [], len, 0, &zero_mat);
+            x86::mersenne31::mul_add_matrix_rows_avx2(t, &mut empty_dst, &zero_mat);
+            x86::mersenne31::mul_into_matrix_rows_avx2(t, &mut empty_dst, &zero_mat);
+        }
+    }
+
+    for &len in &[0usize, 8, 72] {
+        let a = make_noncanon_lane_buf(len, 8, u128::from(GLD_P), 0x3333 + len as u64);
+        let b = make_noncanon_lane_buf(len, 8, u128::from(GLD_P), 0x4444 + len as u64);
+        let mut canon_a = a.clone();
+        for c in canon_a.chunks_exact_mut(8) {
+            encode_u128_le(c, decode_u128_le(c) % u128::from(GLD_P));
+        }
+        let mut canon_b = b.clone();
+        for c in canon_b.chunks_exact_mut(8) {
+            encode_u128_le(c, decode_u128_le(c) % u128::from(GLD_P));
+        }
+        let zeros_p: Vec<u8> = (0..len / 8)
+            .flat_map(|i| if i % 2 == 0 { 0u64 } else { GLD_P }.to_le_bytes())
+            .collect();
+        for &coeff in &[0u64, 1, GLD_P - 1] {
+            let e_c = Elem::<Goldilocks>::from_raw(coeff);
+            let mut want_add = canon_a.clone();
+            scalar_mul_add::<Goldilocks>(&mut want_add, e_c, &canon_b);
+            if let Some(t) = v2 {
+                let mut g = canon_a.clone();
+                x86::goldilocks::mul_add_sse42(t, &mut g, coeff, &canon_b);
+                assert_eq!(g, want_add);
+            }
+            if let Some(t) = v3 {
+                let mut g = canon_a.clone();
+                x86::goldilocks::mul_add_avx2(t, &mut g, coeff, &canon_b);
+                assert_eq!(g, want_add);
+            }
+        }
+        if let Some(t) = v2 {
+            assert!(x86::goldilocks::is_zero_sse42(t, &zeros_p));
+            assert!(x86::goldilocks::is_equal_sse42(t, &a, &canon_a));
+            let mut c = a.clone();
+            x86::goldilocks::canonicalize_assign_sse42(t, &mut c);
+            assert_eq!(c, canon_a);
+        }
+        if let Some(t) = v3 {
+            assert!(x86::goldilocks::is_zero_avx2(t, &zeros_p));
+            assert!(x86::goldilocks::is_equal_avx2(t, &a, &canon_a));
+            let mut g_keep = a.clone();
+            x86::goldilocks::mul_add_gather_avx2(t, &mut g_keep, &[] as &[u64], &[]);
+            assert_eq!(g_keep, a);
+            let mut g_zero = a.clone();
+            x86::goldilocks::mul_into_gather_avx2(t, &mut g_zero, &[] as &[u64], &[]);
+            assert_eq!(g_zero, vec![0u8; len]);
+            let empty_mat = FlatMatrix::<u64> {
+                coefficients: &[],
+                nrows: 7,
+                sources: &[],
+            };
+            let mut m7 = vec![0x66u8; 7 * len];
+            x86::goldilocks::mul_add_matrix_avx2(t, &mut m7, len, 7, &empty_mat);
+            assert!(m7.iter().all(|&x| x == 0x66));
+            x86::goldilocks::mul_into_matrix_avx2(t, &mut m7, len, 7, &empty_mat);
+            assert!(m7.iter().all(|&x| x == 0));
+            let mut empty_dst: [&mut [u8]; 0] = [];
+            x86::goldilocks::mul_add_matrix_avx2(t, &mut [], len, 0, &empty_mat);
+            x86::goldilocks::mul_add_matrix_rows_avx2(t, &mut empty_dst, &empty_mat);
+            x86::goldilocks::mul_into_matrix_rows_avx2(t, &mut empty_dst, &empty_mat);
+        }
+
+        // QuadMersenne31 degenerate & edge paths.
+        let mut qcanon_a = a.clone();
+        for c in qcanon_a.chunks_exact_mut(8) {
+            encode_pair(c, decode_pair(c));
+        }
+        let mut qcanon_b = b.clone();
+        for c in qcanon_b.chunks_exact_mut(8) {
+            encode_pair(c, decode_pair(c));
+        }
+        let qzeros_p: Vec<u8> = (0..len / 4)
+            .flat_map(|i| if i % 2 == 0 { 0u32 } else { M31_P }.to_le_bytes())
+            .collect();
+        for &coeff in &[[0u32, 0], [1, 0], [M31_P - 1, 0], [0, 1]] {
+            let e_c = Elem::<QuadMersenne31>::from_raw(coeff);
+            let mut want_add = qcanon_a.clone();
+            scalar_mul_add::<QuadMersenne31>(&mut want_add, e_c, &qcanon_b);
+            let mut want_assign = qcanon_a.clone();
+            scalar_mul_assign::<QuadMersenne31>(&mut want_assign, e_c);
+            let mut want_into = vec![0u8; len];
+            scalar_mul_add::<QuadMersenne31>(&mut want_into, e_c, &qcanon_b);
+            if let Some(t) = v2 {
+                let mut g1 = qcanon_a.clone();
+                x86::quad_mersenne31::mul_add_sse42(t, &mut g1, coeff, &qcanon_b);
+                assert_eq!(g1, want_add);
+                let mut g2 = qcanon_a.clone();
+                x86::quad_mersenne31::mul_assign_sse42(t, &mut g2, coeff);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0xAAu8; len];
+                x86::quad_mersenne31::mul_into_sse42(t, &mut g3, coeff, &qcanon_b);
+                assert_eq!(g3, want_into);
+            }
+            if let Some(t) = v3 {
+                let mut g1 = qcanon_a.clone();
+                x86::quad_mersenne31::mul_add_avx2(t, &mut g1, coeff, &qcanon_b);
+                assert_eq!(g1, want_add);
+                let mut g2 = qcanon_a.clone();
+                x86::quad_mersenne31::mul_assign_avx2(t, &mut g2, coeff);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0xAAu8; len];
+                x86::quad_mersenne31::mul_into_avx2(t, &mut g3, coeff, &qcanon_b);
+                assert_eq!(g3, want_into);
+            }
+        }
+        if let Some(t) = v2 {
+            assert!(x86::quad_mersenne31::is_zero_sse42(t, &qzeros_p));
+            assert!(x86::quad_mersenne31::is_equal_sse42(t, &a, &qcanon_a));
+            let mut c = a.clone();
+            x86::quad_mersenne31::canonicalize_assign_sse42(t, &mut c);
+            assert_eq!(c, qcanon_a);
+        }
+        if let Some(t) = v3 {
+            assert!(x86::quad_mersenne31::is_zero_avx2(t, &qzeros_p));
+            assert!(x86::quad_mersenne31::is_equal_avx2(t, &a, &qcanon_a));
+            let mut c = a.clone();
+            x86::quad_mersenne31::canonicalize_assign_avx2(t, &mut c);
+            assert_eq!(c, qcanon_a);
+        }
+    }
+
+    // GF16 degenerate & edge paths + `check_terms` panic validation.
+    for &len in &[0usize, 2, 66] {
+        let a = noise(len, 0x5555 + len as u64);
+        let b = noise(len, 0x6666 + len as u64);
+        for &raw in &[0u16, 1] {
+            let tt = TowerTables::from_raw(raw);
+            let tc = TowerCoeff::from_raw(raw);
+            let ec = Elem::<Gf16>::from_raw(raw);
+            let mut want_add = a.clone();
+            gf16_ref(&mut want_add, ec, &b);
+            let mut want_assign = a.clone();
+            scalar_mul_assign::<Gf16>(&mut want_assign, ec);
+            let mut want_into = vec![0u8; len];
+            gf16_ref(&mut want_into, ec, &b);
+            if let Some(t) = v2 {
+                let mut g1 = a.clone();
+                x86::gf16::mul_add_ssse3(t, &mut g1, &tt, &b);
+                assert_eq!(g1, want_add);
+                let mut g2 = a.clone();
+                x86::gf16::mul_assign_ssse3(t, &mut g2, &tt);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0x99u8; len];
+                x86::gf16::mul_into_ssse3(t, &mut g3, &tt, &b);
+                assert_eq!(g3, want_into);
+            }
+            if let Some(t) = v3 {
+                let mut g1 = a.clone();
+                x86::gf16::mul_add_avx2(t, &mut g1, &tt, &b);
+                assert_eq!(g1, want_add);
+                let mut g2 = a.clone();
+                x86::gf16::mul_assign_avx2(t, &mut g2, &tt);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0x99u8; len];
+                x86::gf16::mul_into_avx2(t, &mut g3, &tt, &b);
+                assert_eq!(g3, want_into);
+            }
+            if let Some(t) = gfni {
+                let mut g1 = a.clone();
+                x86::gf16::mul_add_gfni(t, &mut g1, tc, &b);
+                assert_eq!(g1, want_add);
+                let mut g2 = a.clone();
+                x86::gf16::mul_assign_gfni(t, &mut g2, tc);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0x99u8; len];
+                x86::gf16::mul_into_gfni(t, &mut g3, tc, &b);
+                assert_eq!(g3, want_into);
+            }
+        }
+        let zc16 = [0u16; 7];
+        let zero_src16 = vec![0xAAu8; 7 * len];
+        if let Some(t) = v2 {
+            let mut dst = a.clone();
+            x86::gf16::mul_add_scatter_ssse3(t, &mut [], len, &[] as &[u16], &b);
+            x86::gf16::mul_add_gather_ssse3(t, &mut dst, &[] as &[u16], &[]);
+            assert_eq!(dst, a);
+            let empty_t: [(&[TowerTables], &[u8]); 0] = [];
+            let mut m = vec![0x33u8; 7 * len];
+            x86::gf16::mul_add_matrix_ssse3(t, &mut m, len, 7, &empty_t);
+            assert!(m.iter().all(|&x| x == 0x33));
+            let m0 = FlatMatrix::<TowerTables> {
+                coefficients: &[],
+                nrows: 7,
+                sources: &[],
+            };
+            x86::gf16::mul_into_matrix_ssse3_with(t, &mut m, len, 7, &m0);
+            assert!(m.iter().all(|&x| x == 0));
+            let offs: Vec<usize> = (0..7).map(|r| r * len).collect();
+            let mut ms = zero_src16.clone();
+            let zmat = FlatMatrix {
+                coefficients: &zc16.map(TowerTables::from_raw),
+                nrows: 7,
+                sources: &[&b[..]],
+            };
+            x86::gf16::mul_add_matrix_at_ssse3_with(t, &mut ms, len, &offs[..], &zmat);
+            assert_eq!(ms, zero_src16);
+            x86::gf16::mul_into_matrix_at_ssse3_with(t, &mut ms, len, &offs[..], &zmat);
+            assert!(ms.iter().all(|&x| x == 0));
+            x86::gf16::mul_add_matrix_ssse3_with(t, &mut [], len, 0, &m0);
+        }
+        if let Some(t) = v3 {
+            x86::gf16::mul_add_scatter_avx2(t, &mut [], len, &[] as &[u16], &b);
+            let m0 = FlatMatrix::<TowerTables> {
+                coefficients: &[],
+                nrows: 7,
+                sources: &[],
+            };
+            let mut m = vec![0x44u8; 7 * len];
+            x86::gf16::mul_add_matrix_avx2_with(t, &mut m, len, 7, &m0);
+            assert!(m.iter().all(|&x| x == 0x44));
+            x86::gf16::mul_into_matrix_avx2_with(t, &mut m, len, 7, &m0);
+            assert!(m.iter().all(|&x| x == 0));
+            let offs: Vec<usize> = (0..7).map(|r| r * len).collect();
+            x86::gf16::mul_add_matrix_at_avx2_with(t, &mut m, len, &offs[..], &m0);
+            x86::gf16::mul_into_matrix_at_avx2_with(t, &mut m, len, &offs[..], &m0);
+            x86::gf16::mul_add_matrix_avx2_with(t, &mut [], len, 0, &m0);
+        }
+        if let Some(t) = gfni {
+            let empty_t: [(&[TowerCoeff], &[u8]); 0] = [];
+            let mut m = vec![0x77u8; 7 * len];
+            x86::gf16::mul_add_matrix_gfni(t, &mut m, len, 7, &empty_t);
+            assert!(m.iter().all(|&x| x == 0x77));
+            let m0 = FlatMatrix::<TowerCoeff> {
+                coefficients: &[],
+                nrows: 7,
+                sources: &[],
+            };
+            x86::gf16::mul_into_matrix_gfni_with(t, &mut m, len, 7, &m0);
+            assert!(m.iter().all(|&x| x == 0));
+            let offs: Vec<usize> = (0..7).map(|r| r * len).collect();
+            let zmat = FlatMatrix {
+                coefficients: &zc16.map(TowerCoeff::from_raw),
+                nrows: 7,
+                sources: &[&b[..]],
+            };
+            x86::gf16::mul_add_matrix_at_gfni_with(t, &mut m, len, &offs[..], &zmat);
+            assert!(m.iter().all(|&x| x == 0));
+            x86::gf16::mul_into_matrix_at_gfni_with(t, &mut m, len, &offs[..], &zmat);
+            let mut empty_dst: [&mut [u8]; 0] = [];
+            x86::gf16::mul_add_matrix_rows_gfni_with(t, &mut empty_dst, &m0);
+            x86::gf16::mul_into_matrix_rows_gfni_with(t, &mut empty_dst, &m0);
+            let mut rows7: Vec<Vec<u8>> = (0..7).map(|_| zero_src16[..len].to_vec()).collect();
+            let mut r7_refs: Vec<&mut [u8]> = rows7.iter_mut().map(Vec::as_mut_slice).collect();
+            x86::gf16::mul_into_matrix_rows_gfni_with(t, &mut r7_refs, &zmat);
+            assert!(rows7.iter().flatten().all(|&x| x == 0));
+        }
+    }
+
+    let t1 = TowerTables::from_raw(1);
+    let t2 = TowerTables::from_raw(2);
+    if let Some(t) = v2 {
+        let mut rows = vec![0u8; 8];
+        let bad_coeff: [(&[TowerTables], &[u8]); 1] = [(&[t1], &[0u8; 4])];
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                x86::gf16::mul_add_matrix_ssse3(t, &mut rows, 4, 2, &bad_coeff);
+            }))
+            .is_err()
+        );
+        let bad_src: [(&[TowerTables], &[u8]); 1] = [(&[t1, t2], &[0u8; 2])];
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                x86::gf16::mul_add_matrix_ssse3(t, &mut rows, 4, 2, &bad_src);
+            }))
+            .is_err()
+        );
+    }
+    let c1 = TowerCoeff::from_raw(1);
+    let c2 = TowerCoeff::from_raw(2);
+    if let Some(t) = gfni {
+        let mut rows = vec![0u8; 8];
+        let bad_coeff: [(&[TowerCoeff], &[u8]); 1] = [(&[c1], &[0u8; 4])];
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                x86::gf16::mul_add_matrix_gfni(t, &mut rows, 4, 2, &bad_coeff);
+            }))
+            .is_err()
+        );
+        let bad_src: [(&[TowerCoeff], &[u8]); 1] = [(&[c1, c2], &[0u8; 2])];
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                x86::gf16::mul_add_matrix_gfni(t, &mut rows, 4, 2, &bad_src);
+            }))
+            .is_err()
+        );
+    }
+
+    // GF(2^8) degenerate & edge paths.
+    for &len in &[0usize, 1, 65] {
+        let a = noise(len, 0x7777 + len as u64);
+        let b = noise(len, 0x8888 + len as u64);
+        for &raw in &[0u8, 1] {
+            let ec = Elem::<Aes8>::from_raw(raw);
+            let tbl = scale_table::<Aes8>(ec);
+            let prep = prepare_gf8::<Aes8>(ec);
+            let mut want_add = a.clone();
+            gf8_ref::<Aes8>(&mut want_add, ec, &b);
+            let mut want_assign = a.clone();
+            scalar_mul_assign::<Aes8>(&mut want_assign, ec);
+            let mut want_into = vec![0u8; len];
+            gf8_ref::<Aes8>(&mut want_into, ec, &b);
+            if let Some(t) = v2 {
+                let mut g1 = a.clone();
+                x86::gf8::mul_add_ssse3(t, &mut g1, tbl, &b);
+                assert_eq!(g1, want_add);
+                let mut g2 = a.clone();
+                x86::gf8::mul_assign_ssse3(t, &mut g2, tbl);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0x99u8; len];
+                x86::gf8::mul_into_ssse3(t, &mut g3, tbl, &b);
+                assert_eq!(g3, want_into);
+            }
+            if let Some(t) = v3 {
+                let mut g1 = a.clone();
+                x86::gf8::mul_add_avx2(t, &mut g1, tbl, &b);
+                assert_eq!(g1, want_add);
+                let mut g2 = a.clone();
+                x86::gf8::mul_assign_avx2(t, &mut g2, tbl);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0x99u8; len];
+                x86::gf8::mul_into_avx2(t, &mut g3, tbl, &b);
+                assert_eq!(g3, want_into);
+            }
+            if let Some(t) = gfni {
+                let mut g1 = a.clone();
+                x86::gf8::mul_add_gfni::<true>(t, &mut g1, prep, &b);
+                assert_eq!(g1, want_add);
+                let mut g2 = a.clone();
+                x86::gf8::mul_assign_gfni::<true>(t, &mut g2, prep);
+                assert_eq!(g2, want_assign);
+                let mut g3 = vec![0x99u8; len];
+                x86::gf8::mul_into_gfni::<true>(t, &mut g3, prep, &b);
+                assert_eq!(g3, want_into);
+            }
+        }
+        let zprep = [Prepared::zero(); 7];
+        let zmat = FlatMatrix {
+            coefficients: &zprep,
+            nrows: 7,
+            sources: &[&b[..]],
+        };
+        let empty_mat = FlatMatrix::<Prepared> {
+            coefficients: &[],
+            nrows: 7,
+            sources: &[],
+        };
+        let offs: Vec<usize> = (0..7).map(|r| r * len).collect();
+        if let Some(t) = v2 {
+            let mut m = vec![0x22u8; 7 * len];
+            x86::gf8::mul_add_matrix_ssse3_with(t, &mut m, len, 7, &empty_mat);
+            assert!(m.iter().all(|&x| x == 0x22));
+            x86::gf8::mul_into_matrix_ssse3_with(t, &mut m, len, 7, &zmat);
+            assert!(m.iter().all(|&x| x == 0));
+            let mut ms = vec![0x33u8; 7 * len];
+            x86::gf8::mul_add_matrix_at_ssse3_with(t, &mut ms, len, &offs[..], &zmat);
+            assert!(ms.iter().all(|&x| x == 0x33));
+            x86::gf8::mul_into_matrix_at_ssse3_with(t, &mut ms, len, &offs[..], &empty_mat);
+            assert!(ms.iter().all(|&x| x == 0));
+        }
+        if let Some(t) = v3 {
+            let mut m = vec![0x22u8; 7 * len];
+            x86::gf8::mul_add_matrix_avx2_with(t, &mut m, len, 7, &empty_mat);
+            assert!(m.iter().all(|&x| x == 0x22));
+            x86::gf8::mul_into_matrix_avx2_with(t, &mut m, len, 7, &zmat);
+            assert!(m.iter().all(|&x| x == 0));
+            let mut ms = vec![0x33u8; 7 * len];
+            x86::gf8::mul_add_matrix_at_avx2_with(t, &mut ms, len, &offs[..], &zmat);
+            assert!(ms.iter().all(|&x| x == 0x33));
+            x86::gf8::mul_into_matrix_at_avx2_with(t, &mut ms, len, &offs[..], &empty_mat);
+            assert!(ms.iter().all(|&x| x == 0));
+        }
+        if let Some(t) = gfni {
+            let mut m = vec![0x44u8; 7 * len];
+            x86::gf8::mul_add_matrix_gfni_with::<true, _>(t, &mut m, len, 7, &empty_mat);
+            assert!(m.iter().all(|&x| x == 0x44));
+            x86::gf8::mul_into_matrix_gfni_with::<true, _>(t, &mut m, len, 7, &zmat);
+            assert!(m.iter().all(|&x| x == 0));
+            let mut ms = vec![0x55u8; 7 * len];
+            x86::gf8::mul_add_matrix_at_gfni_with::<false, _, _>(t, &mut ms, len, &offs[..], &zmat);
+            assert!(ms.iter().all(|&x| x == 0x55));
+            x86::gf8::mul_into_matrix_at_gfni_with::<false, _, _>(
+                t,
+                &mut ms,
+                len,
+                &offs[..],
+                &empty_mat,
+            );
+            assert!(ms.iter().all(|&x| x == 0));
+            let mut empty_dst: [&mut [u8]; 0] = [];
+            x86::gf8::mul_add_matrix_rows_gfni_with::<true, _>(t, &mut empty_dst, &empty_mat);
+            x86::gf8::mul_into_matrix_rows_gfni_with::<false, _>(t, &mut empty_dst, &empty_mat);
+        }
+    }
+
+    // Large column-blocked (`row_len = 8320 > 2 * 4096`) and prefetch / three-lane paths.
+    #[cfg(not(miri))]
+    {
+        const BIG_ROW_LEN: usize = 8320;
+        for &nrows in &[3usize, 5] {
+            for &(nterms, seed_base) in &[(3usize, 0x9100u64), (6, 0x9200), (33, 0x9300)] {
+                let srcs: Vec<Vec<u8>> = (0..nterms)
+                    .map(|t_idx| noise(BIG_ROW_LEN, seed_base + t_idx as u64))
+                    .collect();
+                let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                let init: Vec<Vec<u8>> = (0..nrows)
+                    .map(|r| noise(BIG_ROW_LEN, seed_base + 0x40 + r as u64))
+                    .collect();
+
+                let raw_coeffs: Vec<u8> = (0..nterms * nrows)
+                    .map(|idx| (((idx * 37 + 11) % 255) + 1) as u8)
+                    .collect();
+
+                let prepare_case = |is_native: bool| {
+                    let mut want_add = init.clone();
+                    let mut want_into = vec![vec![0u8; BIG_ROW_LEN]; nrows];
+                    for term in 0..nterms {
+                        for row in 0..nrows {
+                            let raw = raw_coeffs[term * nrows + row];
+                            if is_native {
+                                gf8_ref::<Aes8>(
+                                    &mut want_add[row],
+                                    Elem::<Aes8>::from_raw(raw),
+                                    &srcs[term],
+                                );
+                                gf8_ref::<Aes8>(
+                                    &mut want_into[row],
+                                    Elem::<Aes8>::from_raw(raw),
+                                    &srcs[term],
+                                );
+                            } else {
+                                gf8_ref::<Rs8>(
+                                    &mut want_add[row],
+                                    Elem::<Rs8>::from_raw(raw),
+                                    &srcs[term],
+                                );
+                                gf8_ref::<Rs8>(
+                                    &mut want_into[row],
+                                    Elem::<Rs8>::from_raw(raw),
+                                    &srcs[term],
+                                );
+                            }
+                        }
+                    }
+                    let want_add_flat: Vec<u8> = want_add.iter().flatten().copied().collect();
+                    let want_into_flat: Vec<u8> = want_into.iter().flatten().copied().collect();
+                    let prep_vec: Vec<Prepared> = raw_coeffs
+                        .iter()
+                        .map(|&raw| {
+                            if is_native {
+                                prepare_gf8::<Aes8>(Elem::<Aes8>::from_raw(raw))
+                            } else {
+                                prepare_gf8::<Rs8>(Elem::<Rs8>::from_raw(raw))
+                            }
+                        })
+                        .collect();
+                    (prep_vec, want_add, want_into, want_add_flat, want_into_flat)
+                };
+
+                if nterms == 3 {
+                    let (prep_vec, _wa, _wi, want_add_flat, want_into_flat) = prepare_case(true);
+                    let mat = FlatMatrix {
+                        coefficients: &prep_vec,
+                        nrows,
+                        sources: &src_refs,
+                    };
+                    if let Some(t) = v2 {
+                        let mut got_add: Vec<u8> = init.iter().flatten().copied().collect();
+                        x86::gf8::mul_add_matrix_ssse3_with(
+                            t,
+                            &mut got_add,
+                            BIG_ROW_LEN,
+                            nrows,
+                            &mat,
+                        );
+                        assert_eq!(got_add, want_add_flat);
+                        let mut got_into = vec![0x5Au8; nrows * BIG_ROW_LEN];
+                        x86::gf8::mul_into_matrix_ssse3_with(
+                            t,
+                            &mut got_into,
+                            BIG_ROW_LEN,
+                            nrows,
+                            &mat,
+                        );
+                        assert_eq!(got_into, want_into_flat);
+                    }
+                    if let Some(t) = v3 {
+                        let mut got_add: Vec<u8> = init.iter().flatten().copied().collect();
+                        x86::gf8::mul_add_matrix_avx2_with(
+                            t,
+                            &mut got_add,
+                            BIG_ROW_LEN,
+                            nrows,
+                            &mat,
+                        );
+                        assert_eq!(got_add, want_add_flat);
+                        let mut got_into = vec![0x5Au8; nrows * BIG_ROW_LEN];
+                        x86::gf8::mul_into_matrix_avx2_with(
+                            t,
+                            &mut got_into,
+                            BIG_ROW_LEN,
+                            nrows,
+                            &mat,
+                        );
+                        assert_eq!(got_into, want_into_flat);
+                    }
+                } else if let Some(t) = gfni {
+                    let gap = 64usize;
+                    let stride = BIG_ROW_LEN + gap;
+                    let offs: Vec<usize> = (0..nrows).map(|r| r * stride).collect();
+                    let mut init_scat = vec![0xC3u8; nrows * stride];
+                    for (r, row) in init.iter().enumerate() {
+                        init_scat[offs[r]..offs[r] + BIG_ROW_LEN].copy_from_slice(row);
+                    }
+
+                    for is_native in [true, false] {
+                        let (prep_vec, want_add, want_into, want_add_flat, want_into_flat) =
+                            prepare_case(is_native);
+                        let mat = FlatMatrix {
+                            coefficients: &prep_vec,
+                            nrows,
+                            sources: &src_refs,
+                        };
+                        let mut got_add: Vec<u8> = init.iter().flatten().copied().collect();
+                        let mut got_into = vec![0x5Au8; nrows * BIG_ROW_LEN];
+                        let mut got_scat_add = init_scat.clone();
+                        let mut got_scat_into = vec![0x5Au8; nrows * stride];
+                        let mut got_rows_add = init.clone();
+                        let mut got_rows_into = vec![vec![0x5Au8; BIG_ROW_LEN]; nrows];
+                        let mut refs_add: Vec<&mut [u8]> =
+                            got_rows_add.iter_mut().map(Vec::as_mut_slice).collect();
+                        let mut refs_into: Vec<&mut [u8]> =
+                            got_rows_into.iter_mut().map(Vec::as_mut_slice).collect();
+
+                        if is_native {
+                            x86::gf8::mul_add_matrix_gfni_with::<true, _>(
+                                t,
+                                &mut got_add,
+                                BIG_ROW_LEN,
+                                nrows,
+                                &mat,
+                            );
+                            x86::gf8::mul_into_matrix_gfni_with::<true, _>(
+                                t,
+                                &mut got_into,
+                                BIG_ROW_LEN,
+                                nrows,
+                                &mat,
+                            );
+                            x86::gf8::mul_add_matrix_at_gfni_with::<true, _, _>(
+                                t,
+                                &mut got_scat_add,
+                                BIG_ROW_LEN,
+                                &offs[..],
+                                &mat,
+                            );
+                            x86::gf8::mul_into_matrix_at_gfni_with::<true, _, _>(
+                                t,
+                                &mut got_scat_into,
+                                BIG_ROW_LEN,
+                                &offs[..],
+                                &mat,
+                            );
+                            x86::gf8::mul_add_matrix_rows_gfni_with::<true, _>(
+                                t,
+                                &mut refs_add,
+                                &mat,
+                            );
+                            x86::gf8::mul_into_matrix_rows_gfni_with::<true, _>(
+                                t,
+                                &mut refs_into,
+                                &mat,
+                            );
+                        } else {
+                            x86::gf8::mul_add_matrix_gfni_with::<false, _>(
+                                t,
+                                &mut got_add,
+                                BIG_ROW_LEN,
+                                nrows,
+                                &mat,
+                            );
+                            x86::gf8::mul_into_matrix_gfni_with::<false, _>(
+                                t,
+                                &mut got_into,
+                                BIG_ROW_LEN,
+                                nrows,
+                                &mat,
+                            );
+                            x86::gf8::mul_add_matrix_at_gfni_with::<false, _, _>(
+                                t,
+                                &mut got_scat_add,
+                                BIG_ROW_LEN,
+                                &offs[..],
+                                &mat,
+                            );
+                            x86::gf8::mul_into_matrix_at_gfni_with::<false, _, _>(
+                                t,
+                                &mut got_scat_into,
+                                BIG_ROW_LEN,
+                                &offs[..],
+                                &mat,
+                            );
+                            x86::gf8::mul_add_matrix_rows_gfni_with::<false, _>(
+                                t,
+                                &mut refs_add,
+                                &mat,
+                            );
+                            x86::gf8::mul_into_matrix_rows_gfni_with::<false, _>(
+                                t,
+                                &mut refs_into,
+                                &mat,
+                            );
+                        }
+                        assert_eq!(got_add, want_add_flat);
+                        assert_eq!(got_into, want_into_flat);
+                        for r in 0..nrows {
+                            assert_eq!(&got_scat_add[offs[r]..offs[r] + BIG_ROW_LEN], &want_add[r]);
+                            assert_eq!(
+                                &got_scat_into[offs[r]..offs[r] + BIG_ROW_LEN],
+                                &want_into[r]
+                            );
+                            assert_eq!(got_rows_add[r], want_add[r]);
+                            assert_eq!(got_rows_into[r], want_into[r]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

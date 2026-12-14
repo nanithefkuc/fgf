@@ -55,7 +55,7 @@ def branch_file(filename, branches, segments=None):
     }
 
 
-def entry_target(entry="fgf::kernel::x86::demo::f", tier="v3", file="src/kernel.rs",
+def entry_target(entry="fgf::kernel::x86_64::demo::f", tier="v3", file="src/kernel.rs",
                  start=10, end=10, call_sites=()):
     return coverage_map.EntryTarget(
         entry=entry,
@@ -347,7 +347,7 @@ class AttributionTests(unittest.TestCase):
 class PerSiteEvidenceTests(unittest.TestCase):
     def test_call_counts_stay_aligned_per_call_site(self) -> None:
         target = entry_target(
-            entry="fgf::kernel::x86::demo::f", tier="v3", file="src/kernel.rs",
+            entry="fgf::kernel::x86_64::demo::f", tier="v3", file="src/kernel.rs",
             start=10, end=10,
             call_sites=(("src/callers.rs", 5, 5), ("src/callers.rs", 9, 9)),
         )
@@ -357,7 +357,7 @@ class PerSiteEvidenceTests(unittest.TestCase):
 
     def test_summarize_entries_keeps_per_site_cells(self) -> None:
         target = entry_target(
-            entry="fgf::kernel::x86::demo::f", tier="v3", file="src/kernel.rs",
+            entry="fgf::kernel::x86_64::demo::f", tier="v3", file="src/kernel.rs",
             start=10, end=10,
             call_sites=(("src/callers.rs", 5, 5), ("src/callers.rs", 9, 9)),
         )
@@ -394,7 +394,7 @@ class PerSiteEvidenceTests(unittest.TestCase):
         self.assertEqual(row["count"], 12)
 
 
-GF8_GFNI = "src/kernel/x86/gf8/gfni.rs"
+GF8_GFNI = "src/kernel/x86_64/gf8/gfni.rs"
 GF8_DISPATCH = "src/kernel/gf8.rs"
 
 GF8_GFNI_SRC = (
@@ -416,7 +416,7 @@ GF8_GFNI_SRC = (
     "const MATRIX_FLOOR: usize = 4096;\n"
 )
 
-GF16_GFNI = "src/kernel/x86/gf16/gfni.rs"
+GF16_GFNI = "src/kernel/x86_64/gf16/gfni.rs"
 
 GF16_GFNI_SRC = (
     "/// Overwrite rows with a scaled source.\n"
@@ -430,7 +430,7 @@ GF16_GFNI_SRC = (
 )
 
 GF8_DISPATCH_SRC = (
-    "use crate::kernel::x86::gf8::gfni::mul_into_gfni;\n"
+    "use crate::kernel::x86_64::gf8::gfni::mul_into_gfni;\n"
     "pub fn dispatch_a(rows: &mut [u8]) {\n"
     "    mul_into_gfni(rows);\n"
     "}\n"
@@ -440,14 +440,14 @@ GF8_DISPATCH_SRC = (
 )
 
 GF8_ALIAS_SRC = (
-    "use crate::kernel::x86::gf8::gfni::into_body as renamed;\n"
+    "use crate::kernel::x86_64::gf8::gfni::into_body as renamed;\n"
     "pub fn mul_alias_gfni(rows: &mut [u8]) {\n"
     "    renamed(rows);\n"
     "}\n"
 )
 
 GF8_GLOB_SRC = (
-    "use crate::kernel::x86::gf8::gfni::*;\n"
+    "use crate::kernel::x86_64::gf8::gfni::*;\n"
     "pub fn mul_glob_gfni(rows: &mut [u8]) {\n"
     "    into_body(rows);\n"
     "}\n"
@@ -507,11 +507,11 @@ def gf8_world(files=None):
 
 def gf8_targets(extra=()):
     into = entry_target(
-        entry="fgf::kernel::x86::gf8::gfni::mul_into_gfni",
+        entry="fgf::kernel::x86_64::gf8::gfni::mul_into_gfni",
         tier="v3_gfni_crypto", file=GF8_GFNI, start=1, end=1,
     )
     matrix = entry_target(
-        entry="fgf::kernel::x86::gf8::gfni::mul_add_matrix_gfni",
+        entry="fgf::kernel::x86_64::gf8::gfni::mul_add_matrix_gfni",
         tier="v3_gfni_crypto", file=GF8_GFNI, start=5, end=5,
     )
     return [into, matrix, *extra]
@@ -551,7 +551,7 @@ class ReachabilityTests(unittest.TestCase):
         self.assertEqual(served, {"gf8-lo", "gf8-hi"})
 
     def test_scoped_opaque_call_proofs_do_not_credit_the_callee(self) -> None:
-        file = "src/kernel/x86/demo.rs"
+        file = "src/kernel/x86_64/demo.rs"
         source = (
             "const CUTOFF: usize = 512;\n"
             "pub fn parent(length: usize) { child(length); }\n"
@@ -564,15 +564,15 @@ class ReachabilityTests(unittest.TestCase):
         )
         coverage_map.configure_caller_tiers({file: source_model(source)})
         parent = entry_target(
-            entry="fgf::kernel::x86::demo::parent", tier="v4x",
+            entry="fgf::kernel::x86_64::demo::parent", tier="v4x",
             file=file, start=2, end=2,
         )
         child = entry_target(
-            entry="fgf::kernel::x86::demo::child", tier="v3",
+            entry="fgf::kernel::x86_64::demo::child", tier="v3",
             file=file, start=4, end=6,
         )
         unrelated = entry_target(
-            entry="fgf::kernel::x86::demo::unrelated", tier="v4x",
+            entry="fgf::kernel::x86_64::demo::unrelated", tier="v4x",
             file=file, start=8, end=8,
         )
         targets = [parent, child, unrelated]
@@ -616,7 +616,7 @@ class ReachabilityTests(unittest.TestCase):
             dict(declaration, via_entry={"v4x": dict(proof, entry="fgf::kernel::missing")}),
             dict(declaration, via_entry={"v4x": dict(proof, sources={file: "0" * 64})}),
             dict(declaration, via_entry={"v4x": dict(
-                proof, sources={"src/kernel/x86/other.rs": digest}
+                proof, sources={"src/kernel/x86_64/other.rs": digest}
             )}),
             dict(declaration, straddling_cells={
                 "v3": ["other-lo", "other-hi"], "v4x": ["other-lo", "other-hi"],
@@ -637,7 +637,7 @@ class ReachabilityTests(unittest.TestCase):
     def test_cells_of_another_field_are_rejected(self) -> None:
         gf8_world({GF16_GFNI: GF16_GFNI_SRC})
         gf16_entry = entry_target(
-            entry="fgf::kernel::x86::gf16::gfni::mul_into_gfni16",
+            entry="fgf::kernel::x86_64::gf16::gfni::mul_into_gfni16",
             tier="v3_gfni_crypto", file=GF16_GFNI, start=1, end=1,
         )
         targets = gf8_targets(extra=[gf16_entry])
@@ -700,15 +700,15 @@ class ReachabilityTests(unittest.TestCase):
         self.assertIn("gf8-lo", coverage_map._serving_cells(row["key"], row, reach))
 
     def test_ambiguous_helper_names_receive_no_credit(self) -> None:
-        ambiguous = "src/kernel/x86/gf8/ambig.rs"
+        ambiguous = "src/kernel/x86_64/gf8/ambig.rs"
         gf8_world({ambiguous: GF8_AMBIG_SRC})
         entry = entry_target(
-            entry="fgf::kernel::x86::gf8::ambig::mul_ambig_gfni",
+            entry="fgf::kernel::x86_64::gf8::ambig::mul_ambig_gfni",
             tier="v3_gfni_crypto", file=ambiguous, start=9, end=9,
         )
         targets = gf8_targets(extra=[entry])
         rows = gf8_rows() + [entry_row(entry, ["gf8-am"])]
-        module = "fgf::kernel::x86::gf8::ambig"
+        module = "fgf::kernel::x86_64::gf8::ambig"
         model = coverage_map._SOURCE_MODELS[ambiguous]
         reach = coverage_map.reachability_index(targets, rows)
         self.assertIsNone(
@@ -726,10 +726,10 @@ class ReachabilityTests(unittest.TestCase):
             self.validate(cells, row=row, targets=targets, rows=rows)
 
     def test_aliased_imports_receive_no_credit(self) -> None:
-        alias = "src/kernel/x86/gf8/alias.rs"
+        alias = "src/kernel/x86_64/gf8/alias.rs"
         gf8_world({alias: GF8_ALIAS_SRC})
         entry = entry_target(
-            entry="fgf::kernel::x86::gf8::alias::mul_alias_gfni",
+            entry="fgf::kernel::x86_64::gf8::alias::mul_alias_gfni",
             tier="v3_gfni_crypto", file=alias, start=1, end=1,
         )
         targets = gf8_targets(extra=[entry])
@@ -747,10 +747,10 @@ class ReachabilityTests(unittest.TestCase):
             self.validate(cells, targets=targets, rows=rows)
 
     def test_glob_imports_receive_no_credit(self) -> None:
-        globs = "src/kernel/x86/gf8/globs.rs"
+        globs = "src/kernel/x86_64/gf8/globs.rs"
         gf8_world({globs: GF8_GLOB_SRC})
         entry = entry_target(
-            entry="fgf::kernel::x86::gf8::globs::mul_glob_gfni",
+            entry="fgf::kernel::x86_64::gf8::globs::mul_glob_gfni",
             tier="v3_gfni_crypto", file=globs, start=1, end=1,
         )
         targets = gf8_targets(extra=[entry])
@@ -770,7 +770,7 @@ class ReachabilityTests(unittest.TestCase):
 
 class MacroAttributionTests(unittest.TestCase):
     def targets(self, dynamic_name=False, private_module=False, modules=False):
-        call = "x86::fan_paar::$entry()" if dynamic_name else "x86::$family::mul_add_gfni()"
+        call = "x86_64::fan_paar::$entry()" if dynamic_name else "x86_64::$family::mul_add_gfni()"
         source = (
             "macro_rules! dispatch {\n"
             "    ($family:ident, $entry:ident $(,)?) => {\n"
@@ -791,9 +791,9 @@ class MacroAttributionTests(unittest.TestCase):
         model = source_model
 
         names = (
-            ["fgf::kernel::x86::fan_paar::mul_add_gfni32",
-             "fgf::kernel::x86::fan_paar::mul_add_gfni64"] if dynamic_name else
-            [f"fgf::kernel::x86::{family}::mul_add_gfni" for family in ("gf32", "gf64")]
+            ["fgf::kernel::x86_64::fan_paar::mul_add_gfni32",
+             "fgf::kernel::x86_64::fan_paar::mul_add_gfni64"] if dynamic_name else
+            [f"fgf::kernel::x86_64::{family}::mul_add_gfni" for family in ("gf32", "gf64")]
         )
         if private_module:
             names = [name.replace("::mul_add", "::gfni::mul_add") for name in names]
@@ -943,11 +943,11 @@ class MacroAttributionTests(unittest.TestCase):
         source = (
             "macro_rules! dispatch {\n"
             "    ($family:ident, $family:ident) => {\n"
-            "        fn apply() { x86::$family::mul_add_gfni(); }\n"
+            "        fn apply() { x86_64::$family::mul_add_gfni(); }\n"
             "    };\n"
             "}\n"
         )
-        names = [f"fgf::kernel::x86::{family}::mul_add_gfni" for family in ("gf32", "gf64")]
+        names = [f"fgf::kernel::x86_64::{family}::mul_add_gfni" for family in ("gf32", "gf64")]
         calls = coverage_map.discover_call_sites(
             [{"entry": name} for name in names],
             {
@@ -957,7 +957,7 @@ class MacroAttributionTests(unittest.TestCase):
         )
         targets = [entry_target(entry=name, call_sites=calls.get(name, ())) for name in names]
         records = branch_file("/repo/src/invocations.rs", [])
-        line, column = coverage_map.scan_line_column(source, source.index("x86::"))
+        line, column = coverage_map.scan_line_column(source, source.index("x86_64::"))
         records["expansions"].append({
             "filenames": ["/repo/src/invocations.rs", "/repo/src/definition.rs"],
             "source_region": [1, 1, 1, 30, 7, 0, 1, 1],
@@ -972,12 +972,12 @@ class MacroAttributionTests(unittest.TestCase):
         self.assertEqual(len(coverage_map.failures(rows, [])), 2)
 
     def test_unique_macro_names_require_path_correspondence(self):
-        name = "fgf::kernel::x86::gf32::unique"
+        name = "fgf::kernel::x86_64::gf32::unique"
         for call, invocation_file, accepted in (
             ("unrelated::unique()", "src/invocations.rs", False),
             ("gf32::unique()", "src/invocations.rs", True),
             ("unique()", "src/invocations.rs", False),
-            ("unique()", "src/kernel/x86/gf32.rs", True),
+            ("unique()", "src/kernel/x86_64/gf32.rs", True),
         ):
             with self.subTest(call=call, invocation_file=invocation_file):
                 source = (
@@ -1351,8 +1351,8 @@ class TierHintTests(unittest.TestCase):
         )
 
     def test_qualified_shared_helpers_keep_distinct_tier_requirements(self):
-        lower = "src/kernel/x86/gf8/rows.rs"
-        wider = "src/kernel/x86/gf8/wide_rows.rs"
+        lower = "src/kernel/x86_64/gf8/rows.rs"
+        wider = "src/kernel/x86_64/gf8/wide_rows.rs"
         helper = (
             "const CUTOFF: usize = 8;\n"
             "pub(super) fn group(n: usize) -> bool { guard(n) }\n"
@@ -1361,17 +1361,17 @@ class TierHintTests(unittest.TestCase):
         sources = {
             lower: helper,
             wider: helper,
-            "src/kernel/x86/gf8/gfni/matrix.rs": (
+            "src/kernel/x86_64/gf8/gfni/matrix.rs": (
                 "fn dispatch(n: usize) -> bool { super::super::rows::group(n) }\n"
             ),
-            "src/kernel/x86/gf8/avx512/matrix.rs": (
+            "src/kernel/x86_64/gf8/avx512/matrix.rs": (
                 "fn dispatch(n: usize) -> bool { super::super::wide_rows::group(n) }\n"
             ),
         }
         for portable in (False, True):
             world = dict(sources)
             if portable:
-                world["src/kernel/x86/gf8/portable.rs"] = (
+                world["src/kernel/x86_64/gf8/portable.rs"] = (
                     "fn dispatch(n: usize) -> bool { super::rows::group(n) }\n"
                 )
             coverage_map.configure_caller_tiers({
@@ -1700,8 +1700,8 @@ class BranchTests(unittest.TestCase):
     def test_above_tier_branch_is_not_required_at_this_session(self) -> None:
         site = coverage_map.SiteTarget(
             site_id=0,
-            item_key="src/kernel/x86/gf8/avx512/matrix.rs::MATRIX_PEEL_MIN",
-            file="src/kernel/x86/gf8/avx512/matrix.rs",
+            item_key="src/kernel/x86_64/gf8/avx512/matrix.rs::MATRIX_PEEL_MIN",
+            file="src/kernel/x86_64/gf8/avx512/matrix.rs",
             line=30,
             column=20,
             role="branch",
@@ -1711,7 +1711,7 @@ class BranchTests(unittest.TestCase):
             condition_end_column=25,
         )
         document = export(
-            [function("_f", "/repo/src/kernel/x86/gf8/avx512/matrix.rs", [[30, 1, 32, 2, 0, 0, 0, 0]], count=0)]
+            [function("_f", "/repo/src/kernel/x86_64/gf8/avx512/matrix.rs", [[30, 1, 32, 2, 0, 0, 0, 0]], count=0)]
         )
         evidence = coverage_map.analyze_export(document, ROOT, [], [site])
         item = {
@@ -1740,8 +1740,8 @@ class BranchTests(unittest.TestCase):
     def lower_tier_site(self, role="use", line=2):
         return coverage_map.SiteTarget(
             site_id=0,
-            item_key="src/kernel/x86/gf16/ssse3.rs::BOUND",
-            file="src/kernel/x86/gf16/ssse3.rs",
+            item_key="src/kernel/x86_64/gf16/ssse3.rs::BOUND",
+            file="src/kernel/x86_64/gf16/ssse3.rs",
             line=line, column=15, role=role,
             condition_line=line, condition_column=5,
             condition_end_line=line, condition_end_column=30,
@@ -1778,7 +1778,7 @@ class BranchTests(unittest.TestCase):
     def test_observed_lower_tier_wrapper_keeps_unmapped_body_required(self) -> None:
         site = self.lower_tier_site(line=3)
         target = entry_target(
-            entry="fgf::kernel::x86::gf16::ssse3::f", tier="v2",
+            entry="fgf::kernel::x86_64::gf16::ssse3::f", tier="v2",
             file=site.file, start=1, end=1,
         )
         document = export([
@@ -1802,8 +1802,8 @@ class BranchTests(unittest.TestCase):
             coverage_map.configure_sources()
 
     def test_potential_stronger_callee_does_not_prove_execution(self) -> None:
-        caller_file = "src/kernel/x86/demo/avx2.rs"
-        helper_file = "src/kernel/x86/demo/avx512.rs"
+        caller_file = "src/kernel/x86_64/demo/avx2.rs"
+        helper_file = "src/kernel/x86_64/demo/avx512.rs"
         coverage_map.configure_caller_tiers({
             caller_file: source_model(
                 "pub fn caller() {\n    if selected { super::avx512::helper(); }\n}\n"
@@ -1814,7 +1814,7 @@ class BranchTests(unittest.TestCase):
         })
         try:
             target = entry_target(
-                entry="fgf::kernel::x86::demo::avx2::caller",
+                entry="fgf::kernel::x86_64::demo::avx2::caller",
                 file=caller_file, start=1, end=3,
             )
             site = coverage_map.SiteTarget(
@@ -1836,7 +1836,7 @@ class BranchTests(unittest.TestCase):
             self.assertFalse(row["required"])
             measured = coverage_map.reachability_index(
                 [target], entries,
-                {("fgf::kernel::x86::demo::avx512::helper", helper_file): {"cell"}},
+                {("fgf::kernel::x86_64::demo::avx512::helper", helper_file): {"cell"}},
             )
             row = coverage_map.summarize_thresholds(
                 [self.item(site)], [site], [("cell", evidence)], {}, "v3", measured,
@@ -2564,7 +2564,7 @@ class AggregateTests(unittest.TestCase):
             exceptions.write_text(json.dumps({"exceptions": []}), encoding="utf-8")
             table = root / "call_sites.json"
             table.write_bytes(self.TABLE)
-            key = "src/kernel/x86/gf16.rs::TERM_TILE"
+            key = "src/kernel/x86_64/gf16.rs::TERM_TILE"
             inputs = []
             for tier in ("v3", "v4x"):
                 path = root / f"{tier}.json"
@@ -2589,50 +2589,50 @@ class AggregateTests(unittest.TestCase):
 
     def test_call_site_discovery_does_not_cross_credit_residue_lane_widths(self) -> None:
         entries = [
-            {"entry": "fgf::kernel::x86::residue::avx2::single::u8::mul_add_avx2", "tier": "v3"},
-            {"entry": "fgf::kernel::x86::residue::avx2::single::u32::mul_add_avx2", "tier": "v3"},
-            {"entry": "fgf::kernel::x86::residue::avx2::single::u64::mul_add_avx2", "tier": "v3"},
-            {"entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
-            {"entry": "fgf::kernel::x86::gf16::avx2::mul_into_avx2", "tier": "v3"},
-            {"entry": "fgf::kernel::x86::fan_paar::gf16::avx2::mul_into_avx2", "tier": "v3"},
+            {"entry": "fgf::kernel::x86_64::residue::avx2::single::u8::mul_add_avx2", "tier": "v3"},
+            {"entry": "fgf::kernel::x86_64::residue::avx2::single::u32::mul_add_avx2", "tier": "v3"},
+            {"entry": "fgf::kernel::x86_64::residue::avx2::single::u64::mul_add_avx2", "tier": "v3"},
+            {"entry": "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf16::avx2::mul_into_avx2", "tier": "v3"},
+            {"entry": "fgf::kernel::x86_64::fan_paar::gf16::avx2::mul_into_avx2", "tier": "v3"},
         ]
         source = (
-            "use super::x86;\n"
+            "use super::x86_64;\n"
             "fn dispatch() {\n"
-            "    x86::residue::avx2::single::u8::mul_add_avx2();\n"
-            "    x86::residue::avx2::single::mul_add_avx2();\n"
-            "    x86::gf8::mul_add_gfni();\n"
-            "    x86::gf16::mul_into_avx2();\n"
-            "    x86::fan_paar::gf16::mul_into_avx2();\n"
+            "    x86_64::residue::avx2::single::u8::mul_add_avx2();\n"
+            "    x86_64::residue::avx2::single::mul_add_avx2();\n"
+            "    x86_64::gf8::mul_add_gfni();\n"
+            "    x86_64::gf16::mul_into_avx2();\n"
+            "    x86_64::fan_paar::gf16::mul_into_avx2();\n"
             "}\n"
         )
         models = {"src/kernel/residue.rs": source_model(source)}
         sites = coverage_map.discover_call_sites(entries, models)
         self.assertEqual(
-            sites.get("fgf::kernel::x86::residue::avx2::single::u8::mul_add_avx2"),
+            sites.get("fgf::kernel::x86_64::residue::avx2::single::u8::mul_add_avx2"),
             (("src/kernel/residue.rs", 3, 5),),
         )
-        self.assertNotIn("fgf::kernel::x86::residue::avx2::single::u32::mul_add_avx2", sites)
-        self.assertNotIn("fgf::kernel::x86::residue::avx2::single::u64::mul_add_avx2", sites)
+        self.assertNotIn("fgf::kernel::x86_64::residue::avx2::single::u32::mul_add_avx2", sites)
+        self.assertNotIn("fgf::kernel::x86_64::residue::avx2::single::u64::mul_add_avx2", sites)
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"),
+            sites.get("fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"),
             (("src/kernel/residue.rs", 5, 5),),
         )
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf16::avx2::mul_into_avx2"),
+            sites.get("fgf::kernel::x86_64::gf16::avx2::mul_into_avx2"),
             (("src/kernel/residue.rs", 6, 5),),
         )
         self.assertEqual(
-            sites.get("fgf::kernel::x86::fan_paar::gf16::avx2::mul_into_avx2"),
+            sites.get("fgf::kernel::x86_64::fan_paar::gf16::avx2::mul_into_avx2"),
             (("src/kernel/residue.rs", 7, 5),),
         )
 
     def test_bare_shadowed_and_unimported_parent_calls_are_not_credited(self) -> None:
         entries = [
-            {"entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
         ]
         models = {
-            "src/kernel/x86/gf8.rs": source_model(
+            "src/kernel/x86_64/gf8.rs": source_model(
                 "fn local_closure() {\n"
                 "    let mul_add_gfni = || {};\n"
                 "    mul_add_gfni();\n"
@@ -2641,7 +2641,7 @@ class AggregateTests(unittest.TestCase):
                 "    mul_add_gfni();\n"
                 "}\n"
             ),
-            "src/kernel/x86/gf8/gfni/single.rs": source_model(
+            "src/kernel/x86_64/gf8/gfni/single.rs": source_model(
                 "fn shadowed_local() {\n"
                 "    let mul_add_gfni = || {};\n"
                 "    mul_add_gfni();\n"
@@ -2716,7 +2716,7 @@ class AggregateTests(unittest.TestCase):
                 "    mul_add_gfni();\n"
                 "}\n"
             ),
-            "src/kernel/x86/gf8/gfni/scatter.rs": source_model(
+            "src/kernel/x86_64/gf8/gfni/scatter.rs": source_model(
                 "use super::single::mul_add_gfni;\n"
                 "fn shadowed_after_import() {\n"
                 "    let mul_add_gfni = || {};\n"
@@ -2729,37 +2729,37 @@ class AggregateTests(unittest.TestCase):
         }
         sites = coverage_map.discover_call_sites(entries, models)
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"),
+            sites.get("fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"),
             (
-                ("src/kernel/x86/gf8/gfni/scatter.rs", 7, 5),
-                ("src/kernel/x86/gf8/gfni/single.rs", 42, 5),
-                ("src/kernel/x86/gf8/gfni/single.rs", 45, 5),
-                ("src/kernel/x86/gf8/gfni/single.rs", 49, 5),
-                ("src/kernel/x86/gf8/gfni/single.rs", 72, 5),
+                ("src/kernel/x86_64/gf8/gfni/scatter.rs", 7, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 42, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 45, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 49, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 72, 5),
             ),
         )
 
     def test_block_local_imports_do_not_leak_across_functions(self) -> None:
         entries = [
-            {"entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
-            {"entry": "fgf::kernel::x86::gf16::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf16::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
         ]
         models = {
             "src/kernel/dispatch.rs": source_model(
-                "use crate::kernel::x86::gf8::gfni::single::mul_add_gfni;\n"
+                "use crate::kernel::x86_64::gf8::gfni::single::mul_add_gfni;\n"
                 "fn uses_module_import_before() {\n"
                 "    mul_add_gfni();\n"
                 "}\n"
                 "fn uses_block_local_import() {\n"
-                "    use crate::kernel::x86::gf16::gfni::single::mul_add_gfni;\n"
+                "    use crate::kernel::x86_64::gf16::gfni::single::mul_add_gfni;\n"
                 "    mul_add_gfni();\n"
                 "}\n"
                 "fn uses_block_local_alias() {\n"
-                "    use crate::kernel::x86::gf16::gfni::single::other as mul_add_gfni;\n"
+                "    use crate::kernel::x86_64::gf16::gfni::single::other as mul_add_gfni;\n"
                 "    mul_add_gfni();\n"
                 "}\n"
                 "fn uses_block_local_glob() {\n"
-                "    use crate::kernel::x86::gf16::gfni::single::*;\n"
+                "    use crate::kernel::x86_64::gf16::gfni::single::*;\n"
                 "    mul_add_gfni();\n"
                 "}\n"
                 "fn uses_module_import_after() {\n"
@@ -2769,14 +2769,14 @@ class AggregateTests(unittest.TestCase):
         }
         sites = coverage_map.discover_call_sites(entries, models)
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"),
+            sites.get("fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"),
             (
                 ("src/kernel/dispatch.rs", 3, 5),
                 ("src/kernel/dispatch.rs", 18, 5),
             ),
         )
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf16::gfni::single::mul_add_gfni"),
+            sites.get("fgf::kernel::x86_64::gf16::gfni::single::mul_add_gfni"),
             (
                 ("src/kernel/dispatch.rs", 7, 5),
             ),
@@ -2786,7 +2786,7 @@ class AggregateTests(unittest.TestCase):
         import threshold_scan
 
         entries = [
-            {"entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
         ]
         src = (
             "fn shadowed_nested<T: Into<u8>>(mul_add_gfni: fn()) {\n"
@@ -2838,17 +2838,17 @@ class AggregateTests(unittest.TestCase):
             "}\n"
         )
         models = {
-            "src/kernel/x86/gf8/gfni/single.rs": threshold_scan.SourceModel(
-                "src/kernel/x86/gf8/gfni/single.rs", src
+            "src/kernel/x86_64/gf8/gfni/single.rs": threshold_scan.SourceModel(
+                "src/kernel/x86_64/gf8/gfni/single.rs", src
             ),
         }
         sites = coverage_map.discover_call_sites(entries, models)
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"),
+            sites.get("fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"),
             (
-                ("src/kernel/x86/gf8/gfni/single.rs", 34, 5),
-                ("src/kernel/x86/gf8/gfni/single.rs", 41, 5),
-                ("src/kernel/x86/gf8/gfni/single.rs", 46, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 34, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 41, 5),
+                ("src/kernel/x86_64/gf8/gfni/single.rs", 46, 5),
             ),
         )
     def test_real_lexer_items_macros_and_concrete_imports_fail_closed(self) -> None:
@@ -2858,8 +2858,8 @@ class AggregateTests(unittest.TestCase):
             return threshold_scan.SourceModel(path, src)
 
         entries = [
-            {"entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
-            {"entry": "fgf::kernel::x86::gf16::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
+            {"entry": "fgf::kernel::x86_64::gf16::gfni::single::mul_add_gfni", "tier": "v3_gfni_crypto"},
         ]
         single = (
             "pub fn mul_add_gfni() {}\n"
@@ -2886,49 +2886,49 @@ class AggregateTests(unittest.TestCase):
             "}\n"
         )
         models = {
-            "src/kernel/x86/gf8/gfni/single.rs": model("src/kernel/x86/gf8/gfni/single.rs", single),
+            "src/kernel/x86_64/gf8/gfni/single.rs": model("src/kernel/x86_64/gf8/gfni/single.rs", single),
             # A concrete non-registry function in the parent module, not a re-export.
-            "src/kernel/x86/gf8/gfni.rs": model(
-                "src/kernel/x86/gf8/gfni.rs", "pub fn mul_add_gfni() {}\n"
+            "src/kernel/x86_64/gf8/gfni.rs": model(
+                "src/kernel/x86_64/gf8/gfni.rs", "pub fn mul_add_gfni() {}\n"
             ),
-            "src/kernel/x86/gf16/gfni/single.rs": model(
-                "src/kernel/x86/gf16/gfni/single.rs", "pub fn mul_add_gfni() {}\n"
+            "src/kernel/x86_64/gf16/gfni/single.rs": model(
+                "src/kernel/x86_64/gf16/gfni/single.rs", "pub fn mul_add_gfni() {}\n"
             ),
             # A facade re-export (no definition) still resolves to the child entry.
-            "src/kernel/x86/gf16/gfni.rs": model(
-                "src/kernel/x86/gf16/gfni.rs", "pub use single::mul_add_gfni;\n"
+            "src/kernel/x86_64/gf16/gfni.rs": model(
+                "src/kernel/x86_64/gf16/gfni.rs", "pub use single::mul_add_gfni;\n"
             ),
             "src/kernel/dispatch.rs": model(
                 "src/kernel/dispatch.rs",
                 "fn concrete_import() {\n"
-                "    use crate::kernel::x86::gf8::gfni::mul_add_gfni;\n"
+                "    use crate::kernel::x86_64::gf8::gfni::mul_add_gfni;\n"
                 "    mul_add_gfni();\n"
                 "}\n"
                 "fn facade_import() {\n"
-                "    use crate::kernel::x86::gf16::gfni::mul_add_gfni;\n"
+                "    use crate::kernel::x86_64::gf16::gfni::mul_add_gfni;\n"
                 "    mul_add_gfni();\n"
                 "}\n",
             ),
         }
         sites = coverage_map.discover_call_sites(entries, models)
-        gf8 = sites.get("fgf::kernel::x86::gf8::gfni::single::mul_add_gfni", ())
+        gf8 = sites.get("fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni", ())
         direct = sorted(site for site in gf8 if not isinstance(site, coverage_map.MacroCallSite))
         macro = sorted(
             (site.invocation_line, site.invocation_column)
             for site in gf8
             if isinstance(site, coverage_map.MacroCallSite)
         )
-        self.assertEqual(direct, [("src/kernel/x86/gf8/gfni/single.rs", 20, 5)])
+        self.assertEqual(direct, [("src/kernel/x86_64/gf8/gfni/single.rs", 20, 5)])
         self.assertEqual(macro, [(17, 5)])
         self.assertEqual(
-            sites.get("fgf::kernel::x86::gf16::gfni::single::mul_add_gfni"),
+            sites.get("fgf::kernel::x86_64::gf16::gfni::single::mul_add_gfni"),
             (("src/kernel/dispatch.rs", 7, 5),),
         )
 
     def test_real_lexer_initializers_foreign_items_and_macro_bodies_fail_closed(self) -> None:
         import threshold_scan
 
-        entry = "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"
+        entry = "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"
         lines = [
             "pub fn mul_add_gfni() -> u32 { 0 }",
             # Closure parameters in module-level initializers, with and without braces.
@@ -2958,7 +2958,7 @@ class AggregateTests(unittest.TestCase):
             "    mul_add_gfni()",
             "}",
         ]
-        path = "src/kernel/x86/gf8/gfni/single.rs"
+        path = "src/kernel/x86_64/gf8/gfni/single.rs"
         models = {path: threshold_scan.SourceModel(path, "\n".join(lines) + "\n")}
         sites = coverage_map.discover_call_sites(
             [{"entry": entry, "tier": "v3_gfni_crypto"}], models
@@ -2970,9 +2970,9 @@ class CallSiteTableTests(unittest.TestCase):
     def test_call_site_table_ignores_line_moves_and_rejects_any_difference(self) -> None:
         import threshold_scan
 
-        entry = "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"
+        entry = "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"
         registry = [{"entry": entry, "tier": "v3_gfni_crypto"}]
-        path = "src/kernel/x86/gf8/gfni/single.rs"
+        path = "src/kernel/x86_64/gf8/gfni/single.rs"
         base = "pub fn mul_add_gfni() {}\nfn caller() {\n    mul_add_gfni();\n}\n"
 
         def identities(source: str) -> list[dict]:

@@ -1,30 +1,6 @@
-//! Portable scalar kernels.
-//!
-//! These are field-generic and elementwise: correct everywhere, dependent on
-//! nothing but [`Field`]. They provide the fallback on targets without a
-//! supported vector unit and process sub-lane tails from vector loops. Backend
-//! tests use them as the scalar reference except for the Fan–Paar family, whose
-//! optimized element arithmetic is checked against the independent
-//! [`crate::field::binary::tower`] recurrence.
-//!
-//! Hot scalar paths that beat the generic form live in the per-field dispatch
-//! modules rather than here. The scaled-row loops are the shared generator in
-//! [`crate::kernel`]: this convention's unit shortcut is XOR, so a unit
-//! coefficient folds sources with the eight-byte [`xor`] and a zero
-//! coefficient leaves the destination untouched.
-
-use crate::field::FieldElem;
-
-portable_scaled_rows!(
-    "`dst ^= coeff * src`, elementwise.",
-    "`dst *= coeff`, elementwise, in place.",
-    xor,
-    mul_elementwise_assign,
-);
+//! Portable byte-level XOR and broadcast XOR primitives.
 
 /// `dst ^= src`, eight bytes at a time.
-///
-/// Inlining lets short-buffer callers avoid an out-of-line kernel boundary.
 ///
 /// # Panics
 /// Panics if the slices differ in length.
@@ -48,13 +24,38 @@ pub fn xor(dst: &mut [u8], src: &[u8]) {
     }
 }
 
-/// [`super::bytes::xor_broadcast`]'s portable body: XOR the cyclic `value_bytes`
-/// pattern over the whole buffer, regardless of element boundaries.
+/// `dst = a ^ b`, eight bytes at a time.
 ///
-/// The vector broadcast kernels peel whole lanes and hand every remaining
-/// byte here, and the scalar arm of the dispatch runs it over the whole
-/// destination; lane boundaries sit on element boundaries, so the phase of
-/// `value_bytes` matches the destination's element phase throughout.
+/// # Panics
+/// Panics if the slices differ in length.
+#[inline]
+pub(crate) fn sub_into_xor(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    assert_eq!(dst.len(), a.len(), "sub_into_xor: dst/a length mismatch");
+    assert_eq!(dst.len(), b.len(), "sub_into_xor: dst/b length mismatch");
+
+    let mut dst_chunks = dst.chunks_exact_mut(8);
+    let mut a_chunks = a.chunks_exact(8);
+    let mut b_chunks = b.chunks_exact(8);
+    for ((d, x), y) in dst_chunks
+        .by_ref()
+        .zip(a_chunks.by_ref())
+        .zip(b_chunks.by_ref())
+    {
+        let mixed =
+            u64::from_ne_bytes(x.try_into().unwrap()) ^ u64::from_ne_bytes(y.try_into().unwrap());
+        d.copy_from_slice(&mixed.to_ne_bytes());
+    }
+    for ((d, &x), &y) in dst_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(a_chunks.remainder())
+        .zip(b_chunks.remainder())
+    {
+        *d = x ^ y;
+    }
+}
+
+/// XORs `value_bytes` cyclically over `dst`.
 ///
 /// # Panics
 /// Panics if `value_bytes` is empty.

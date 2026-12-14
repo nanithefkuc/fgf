@@ -9,7 +9,7 @@
 use super::*;
 use crate::kernel::tables::isomorphism_to_aes;
 use crate::kernel::tests::tier_gate;
-use crate::kernel::x86;
+use crate::kernel::x86_64 as x86;
 
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -19,7 +19,7 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_add_gfni::<true>, |token, entry| {
         check_gf8_exhaustive_mul_add(
             "gf8 aes gfni",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -28,7 +28,7 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<true>, |token, entry| {
         check_gf8_exhaustive_mul_assign(
             "gf8 aes gfni",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c| {
                 entry(token, dst, c);
             },
@@ -37,7 +37,7 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<true>, |token, entry| {
         check_gf8_exhaustive_mul_into(
             "gf8 aes gfni",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -48,7 +48,7 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_add_gfni::<false>, |token, entry| {
         check_gf8_exhaustive_mul_add(
             "gf8 aes gfni affine",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -57,7 +57,7 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
         check_gf8_exhaustive_mul_assign(
             "gf8 aes gfni affine",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c| {
                 entry(token, dst, c);
             },
@@ -66,7 +66,7 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
         check_gf8_exhaustive_mul_into(
             "gf8 aes gfni affine",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -132,7 +132,16 @@ fn kernels_gfni_match_reference() {
             gf16_coeff_at2,
             gf16_reference,
             |rows, row_len, nrows, terms, _want| {
-                entry(token, rows, row_len, nrows, terms);
+                let sets: Vec<Vec<TowerCoeff>> = terms
+                    .iter()
+                    .map(|(c, _)| c.iter().copied().map(TowerCoeff::new).collect())
+                    .collect();
+                let tterms: Vec<(&[TowerCoeff], &[u8])> = sets
+                    .iter()
+                    .zip(terms)
+                    .map(|(c, (_, s))| (c.as_slice(), *s))
+                    .collect();
+                entry(token, rows, row_len, nrows, &tterms);
             },
         );
     });
@@ -160,7 +169,7 @@ fn kernels_gfni_match_reference() {
             entry(
                 token,
                 isomorphism_to_aes::<AES>(),
-                Polynomial::<AES>::REDUCTION_LOW,
+                Aes8::REDUCTION_LOW,
                 dst,
                 a,
                 b,
@@ -172,7 +181,7 @@ fn kernels_gfni_match_reference() {
             entry(
                 token,
                 isomorphism_to_aes::<RS>(),
-                Polynomial::<RS>::REDUCTION_LOW,
+                Rs8::REDUCTION_LOW,
                 dst,
                 a,
                 b,
@@ -187,35 +196,29 @@ fn kernels_gfni_match_reference() {
     tier_gate::run_entry(
         x86::gf8::mul_elementwise_assign_gfni::<true>,
         |token, entry| {
-            check_elementwise_assign::<FiniteField<2, 8, Polynomial<AES>>>(
-                "gf8 gfni elementwise assign",
-                |dst, src| {
-                    entry(
-                        token,
-                        isomorphism_to_aes::<AES>(),
-                        Polynomial::<AES>::REDUCTION_LOW,
-                        dst,
-                        src,
-                    );
-                },
-            );
+            check_elementwise_assign::<Aes8>("gf8 gfni elementwise assign", |dst, src| {
+                entry(
+                    token,
+                    isomorphism_to_aes::<AES>(),
+                    Aes8::REDUCTION_LOW,
+                    dst,
+                    src,
+                );
+            });
         },
     );
     tier_gate::run_entry(
         x86::gf8::mul_elementwise_assign_gfni::<false>,
         |token, entry| {
-            check_elementwise_assign::<FiniteField<2, 8, Polynomial<RS>>>(
-                "gf8 rs gfni elementwise assign",
-                |dst, src| {
-                    entry(
-                        token,
-                        isomorphism_to_aes::<RS>(),
-                        Polynomial::<RS>::REDUCTION_LOW,
-                        dst,
-                        src,
-                    );
-                },
-            );
+            check_elementwise_assign::<Rs8>("gf8 rs gfni elementwise assign", |dst, src| {
+                entry(
+                    token,
+                    isomorphism_to_aes::<RS>(),
+                    Rs8::REDUCTION_LOW,
+                    dst,
+                    src,
+                );
+            });
         },
     );
     tier_gate::run_entry(x86::gf16::mul_elementwise_assign_gfni, |token, entry| {
@@ -336,12 +339,12 @@ fn kernels_avx2_match_reference() {
     // The shuffle kernels are polynomial-agnostic: the coefficient's own
     // bank serves any polynomial, RS included.
     tier_gate::run_entry(x86::gf8::mul_add_avx2, |token, entry| {
-        check_gf8_mul_add::<RS>("gf8 rs avx2", &gf8_rs_coeffs(), |dst, table, src| {
+        check_gf8_mul_add("gf8 rs avx2", &gf8_rs_coeffs(), |dst, table, src| {
             entry(token, dst, table, src);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_assign_avx2, |token, entry| {
-        check_gf8_mul_assign::<RS>("gf8 rs avx2", &gf8_rs_coeffs(), |dst, table| {
+        check_gf8_mul_assign("gf8 rs avx2", &gf8_rs_coeffs(), |dst, table| {
             entry(token, dst, table);
         });
     });
@@ -361,7 +364,7 @@ fn kernels_avx2_match_reference() {
         });
     });
     tier_gate::run_entry(x86::gf8::mul_into_avx2, |token, entry| {
-        check_gf8_mul_into::<RS>(
+        check_gf8_mul_into(
             "gf8 rs avx2 mul_into",
             &gf8_rs_coeffs(),
             |dst, table, src| {
@@ -414,12 +417,12 @@ fn kernels_avx2_match_reference() {
     );
     tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
         check_gf8_elementwise::<AES>("gf8 avx2 elementwise", |dst, a, b| {
-            entry(token, Polynomial::<AES>::REDUCTION_LOW, dst, a, b);
+            entry(token, Aes8::REDUCTION_LOW, dst, a, b);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
         check_gf8_elementwise::<RS>("gf8 rs avx2 elementwise", |dst, a, b| {
-            entry(token, Polynomial::<RS>::REDUCTION_LOW, dst, a, b);
+            entry(token, Rs8::REDUCTION_LOW, dst, a, b);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_gfni::<false>, |token, entry| {
@@ -427,7 +430,7 @@ fn kernels_avx2_match_reference() {
             entry(
                 token,
                 isomorphism_to_aes::<RS>(),
-                Polynomial::<RS>::REDUCTION_LOW,
+                Rs8::REDUCTION_LOW,
                 dst,
                 a,
                 b,
@@ -442,20 +445,14 @@ fn kernels_avx2_match_reference() {
     // Fan–Paar tower (GF(2^16)/32/64): the fp8 nibble tower and its
     // period-2 lane-mul extensions.
     tier_gate::run_entry(x86::gf8::mul_elementwise_assign_avx2, |token, entry| {
-        check_elementwise_assign::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8 avx2 elementwise assign",
-            |dst, src| {
-                entry(token, Polynomial::<AES>::REDUCTION_LOW, dst, src);
-            },
-        );
+        check_elementwise_assign::<Aes8>("gf8 avx2 elementwise assign", |dst, src| {
+            entry(token, Aes8::REDUCTION_LOW, dst, src);
+        });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_assign_avx2, |token, entry| {
-        check_elementwise_assign::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8 rs avx2 elementwise assign",
-            |dst, src| {
-                entry(token, Polynomial::<RS>::REDUCTION_LOW, dst, src);
-            },
-        );
+        check_elementwise_assign::<Rs8>("gf8 rs avx2 elementwise assign", |dst, src| {
+            entry(token, Rs8::REDUCTION_LOW, dst, src);
+        });
     });
     tier_gate::run_entry(x86::gf16::mul_elementwise_assign_avx2, |token, entry| {
         check_elementwise_assign::<Rijndael16Field>("gf16 avx2 elementwise assign", |dst, src| {
@@ -566,12 +563,12 @@ fn kernels_ssse3_match_reference() {
         });
     });
     tier_gate::run_entry(x86::gf8::mul_add_ssse3, |token, entry| {
-        check_gf8_mul_add::<RS>("gf8 rs ssse3", &gf8_rs_coeffs(), |dst, table, src| {
+        check_gf8_mul_add("gf8 rs ssse3", &gf8_rs_coeffs(), |dst, table, src| {
             entry(token, dst, table, src);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_assign_ssse3, |token, entry| {
-        check_gf8_mul_assign::<RS>("gf8 rs ssse3", &gf8_rs_coeffs(), |dst, table| {
+        check_gf8_mul_assign("gf8 rs ssse3", &gf8_rs_coeffs(), |dst, table| {
             entry(token, dst, table);
         });
     });
@@ -595,7 +592,7 @@ fn kernels_ssse3_match_reference() {
         );
     });
     tier_gate::run_entry(x86::gf8::mul_into_ssse3, |token, entry| {
-        check_gf8_mul_into::<RS>(
+        check_gf8_mul_into(
             "gf8 rs ssse3 mul_into",
             &gf8_rs_coeffs(),
             |dst, table, src| {
@@ -661,7 +658,16 @@ fn kernels_ssse3_match_reference() {
             gf16_coeff_at2,
             gf16_reference,
             |rows, row_len, nrows, terms, _want| {
-                entry(token, rows, row_len, nrows, terms);
+                let sets: Vec<Vec<TowerTables>> = terms
+                    .iter()
+                    .map(|(c, _)| c.iter().copied().map(TowerTables::new).collect())
+                    .collect();
+                let tterms: Vec<(&[TowerTables], &[u8])> = sets
+                    .iter()
+                    .zip(terms)
+                    .map(|(c, (_, s))| (c.as_slice(), *s))
+                    .collect();
+                entry(token, rows, row_len, nrows, &tterms);
             },
         );
     });
@@ -678,7 +684,7 @@ fn kernels_ssse3_match_reference() {
                     .flat_map(|(coeffs, _)| coeffs.iter().copied().map(TowerTables::new))
                     .collect();
                 let sources: Vec<&[u8]> = terms.iter().map(|(_, src)| *src).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let matrix = FlatMatrix {
                     coefficients: &flat,
                     nrows,
                     sources: &sources,
@@ -692,12 +698,12 @@ fn kernels_ssse3_match_reference() {
     }
     tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
         check_gf8_elementwise::<AES>("gf8 ssse3 elementwise", |dst, a, b| {
-            entry(token, Polynomial::<AES>::REDUCTION_LOW, dst, a, b);
+            entry(token, Aes8::REDUCTION_LOW, dst, a, b);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
         check_gf8_elementwise::<RS>("gf8 rs ssse3 elementwise", |dst, a, b| {
-            entry(token, Polynomial::<RS>::REDUCTION_LOW, dst, a, b);
+            entry(token, Rs8::REDUCTION_LOW, dst, a, b);
         });
     });
     tier_gate::run_entry(x86::gf16::mul_elementwise_ssse3, |token, entry| {
@@ -706,20 +712,14 @@ fn kernels_ssse3_match_reference() {
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_assign_ssse3, |token, entry| {
-        check_elementwise_assign::<FiniteField<2, 8, Polynomial<AES>>>(
-            "gf8 ssse3 elementwise assign",
-            |dst, src| {
-                entry(token, Polynomial::<AES>::REDUCTION_LOW, dst, src);
-            },
-        );
+        check_elementwise_assign::<Aes8>("gf8 ssse3 elementwise assign", |dst, src| {
+            entry(token, Aes8::REDUCTION_LOW, dst, src);
+        });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_assign_ssse3, |token, entry| {
-        check_elementwise_assign::<FiniteField<2, 8, Polynomial<RS>>>(
-            "gf8 rs ssse3 elementwise assign",
-            |dst, src| {
-                entry(token, Polynomial::<RS>::REDUCTION_LOW, dst, src);
-            },
-        );
+        check_elementwise_assign::<Rs8>("gf8 rs ssse3 elementwise assign", |dst, src| {
+            entry(token, Rs8::REDUCTION_LOW, dst, src);
+        });
     });
     tier_gate::run_entry(x86::gf16::mul_elementwise_assign_ssse3, |token, entry| {
         check_elementwise_assign::<Rijndael16Field>("gf16 ssse3 elementwise assign", |dst, src| {
@@ -761,14 +761,14 @@ fn kernels_ssse3_match_reference() {
 /// stronger selection a forced tier run reaches.
 #[test]
 fn selected_proof_narrows_to_working_weaker_tiers() {
-    use crate::kernel::X86Proof;
+    use crate::kernel::x86_64::Proof;
 
-    let proof = crate::kernel::x86_proof();
-    if matches!(proof, X86Proof::Scalar) {
+    let proof = crate::kernel::proof();
+    if matches!(proof, Proof::Scalar) {
         eprintln!("skipping: the scalar selection carries no vector proof");
         return;
     }
-    let v2 = crate::kernel::x86_v2_token();
+    let v2 = proof.v2().expect("non-scalar proof provides v2 token");
     tier_gate::run_entry::<X64V2Token, _>(x86::gf8::mul_add_ssse3, |_, entry| {
         check_gf8_mul_add(
             "gf8 aes ssse3 narrowed",
@@ -778,10 +778,10 @@ fn selected_proof_narrows_to_working_weaker_tiers() {
             },
         );
     });
-    if matches!(proof, X86Proof::V2(_)) {
+    if matches!(proof, Proof::V2(_)) {
         return;
     }
-    let v3 = crate::kernel::x86_v3_token();
+    let v3 = proof.v3().expect("v3+ proof provides v3 token");
     tier_gate::run_entry::<X64V3Token, _>(x86::gf8::mul_add_avx2, |_, entry| {
         check_gf8_mul_add(
             "gf8 aes avx2 narrowed",
@@ -806,10 +806,10 @@ fn non_temporal_mul_into_matches_reference() {
     const NT_LEN: usize = (2 << 20) + 130;
     // The non-temporal split is a store-side choice, independent of the
     // coefficient, so a zero, a one and a mixed value are enough.
-    const GF8_COEFFS: [Elem<FiniteField<2, 8, Polynomial<AES>>>; 3] = [
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::ZERO,
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::ONE,
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53),
+    const GF8_COEFFS: [Elem<Aes8>; 3] = [
+        Elem::<Aes8>::ZERO,
+        Elem::<Aes8>::ONE,
+        Elem::<Aes8>::from_raw(0x53),
     ];
     const GF16_COEFFS: [Elem<Rijndael16Field>; 3] = [
         Elem::<Rijndael16Field>::from_raw(0),
@@ -826,9 +826,9 @@ fn non_temporal_mul_into_matches_reference() {
                 // Noise, not zeros: a streaming body that accumulated into
                 // the destination instead of overwriting it must fail here.
                 let mut want = src.to_vec();
-                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff);
+                scalar::mul_assign::<Aes8>(&mut want, coeff);
                 let got = &mut got[offset..offset + NT_LEN];
-                entry(token, got, Prepared::new(coeff), src);
+                entry(token, got, prepare_gf8(coeff), src);
                 assert_eq!(
                     got,
                     want.as_slice(),
@@ -844,7 +844,7 @@ fn non_temporal_mul_into_matches_reference() {
             for coeff in GF8_COEFFS {
                 let table = scale_table(coeff);
                 let mut want = src.to_vec();
-                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff);
+                scalar::mul_assign::<Aes8>(&mut want, coeff);
                 let got = &mut got[offset..offset + NT_LEN];
                 entry(token, got, table, src);
                 assert_eq!(
@@ -862,7 +862,7 @@ fn non_temporal_mul_into_matches_reference() {
             for coeff in GF8_COEFFS {
                 let table = scale_table(coeff);
                 let mut want = src.to_vec();
-                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff);
+                scalar::mul_assign::<Aes8>(&mut want, coeff);
                 let got = &mut got[offset..offset + NT_LEN];
                 entry(token, got, table, src);
                 assert_eq!(
@@ -935,7 +935,7 @@ fn non_temporal_mul_into_matches_reference() {
 
 #[test]
 fn half_lane_payloads_match_reference() {
-    let coeff = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53);
+    let coeff = Elem::<Aes8>::from_raw(0x53);
     for len in [511usize, 512, 1152, 1168, 1200, 2048] {
         for off in [0usize, 1, 16, 32, 48] {
             let src_backing = noise(len + 128, 0x522);
@@ -952,13 +952,13 @@ fn half_lane_payloads_match_reference() {
                 assert_eq!(dst, want, "xor {len} +{off}");
             });
             tier_gate::run_entry(x86::gf8::mul_add_gfni::<true>, |token, entry| {
-                entry(token, dst, Prepared::new(coeff), src);
-                scalar::mul_add::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff, src);
+                entry(token, dst, prepare_gf8(coeff), src);
+                scalar::mul_add::<Aes8>(&mut want, coeff, src);
                 assert_eq!(dst, want, "mul_add {len} +{off}");
             });
             tier_gate::run_entry(x86::gf8::mul_assign_gfni::<true>, |token, entry| {
-                entry(token, dst, Prepared::new(coeff));
-                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, coeff);
+                entry(token, dst, prepare_gf8(coeff));
+                scalar::mul_assign::<Aes8>(&mut want, coeff);
                 assert_eq!(dst, want, "mul_assign {len} +{off}");
             });
         }
@@ -1094,29 +1094,25 @@ fn aligned_scatter_matches_reference() {
 
 #[test]
 fn x86_geometry_guards_accept_zero_length_rows() {
-    type E16 = Elem<Rijndael16Field>;
-
     // `row_len == 0` must fall through the vector prologues untouched.
     let Some(v2) = tier_gate::summon::<X64V2Token>() else {
         eprintln!("skipping: no SSSE3 on this host");
         return;
     };
 
-    let coeffs = [Prepared::new(
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(3),
-    )];
+    let coeffs = [prepare_gf8(Elem::<Aes8>::from_raw(3))];
     let empty_aes: &[(&[Prepared], &[u8])] = &[];
     x86::gf8::mul_add_scatter_ssse3(v2, &mut [], 0, &coeffs, &[]);
     let gf16_coeffs = [Elem::<Rijndael16Field>::from_raw(5)];
-    x86::gf16::mul_add_scatter_ssse3(v2, &mut [], 0, &gf16_coeffs, &[]);
+    x86::gf16::mul_add_scatter_ssse3(v2, &mut [], 0, gf16_coeffs.as_slice(), &[]);
 
     if let Some(v3) = tier_gate::summon::<X64V3Token>() {
         x86::gf8::mul_add_scatter_avx2(v3, &mut [], 0, &coeffs, &[]);
-        x86::gf16::mul_add_scatter_avx2(v3, &mut [], 0, &gf16_coeffs, &[]);
+        x86::gf16::mul_add_scatter_avx2(v3, &mut [], 0, gf16_coeffs.as_slice(), &[]);
         x86::gf8::mul_add_matrix_avx2_with(v3, &mut [], 0, 1, empty_aes);
     }
     x86::gf8::mul_add_matrix_ssse3_with(v2, &mut [], 0, 1, empty_aes);
-    let no_terms: [(&[E16], &[u8]); 0] = [];
+    let no_terms: [(&[TowerTables], &[u8]); 0] = [];
     x86::gf16::mul_add_matrix_ssse3(v2, &mut [], 0, 1, &no_terms);
 
     // Empty term lists must return before any store, in the checked
@@ -1126,15 +1122,19 @@ fn x86_geometry_guards_accept_zero_length_rows() {
     if let Some(token) = tier_gate::summon::<X64V3GfniCryptoToken>() {
         let mut dst = [0u8; 8];
         let no_terms: &[(&[Prepared], &[u8])] = &[];
-        x86::gf8::mul_add_matrix_at_gfni_with::<true, _>(token, &mut dst, 8, &[0], no_terms);
+        x86::gf8::mul_add_matrix_at_gfni_with::<true, _, _>(
+            token,
+            &mut dst,
+            8,
+            &[0usize][..],
+            no_terms,
+        );
         assert_eq!(dst, [0; 8]);
     }
 }
 
 #[test]
 fn matrix_gfni_wrappers_accept_empty_terms() {
-    use crate::kernel::FlatMatrix;
-
     let Some(token) = tier_gate::summon::<X64V3GfniCryptoToken>() else {
         eprintln!("skipping: no AVX2+GFNI on this host");
         return;

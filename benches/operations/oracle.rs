@@ -22,7 +22,7 @@ pub fn mul_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
         .chunks_exact_mut(F::BYTES)
         .zip(src.chunks_exact(F::BYTES))
     {
-        let value = F::decode(lane).add(coeff.mul(F::decode(source)));
+        let value = F::decode(lane) + coeff * F::decode(source);
         F::encode(lane, value);
     }
 }
@@ -35,7 +35,7 @@ pub fn mul_into<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
 pub fn mul_assign<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>) {
     assert_width::<F>("oracle::mul_assign", dst.len());
     for lane in dst.chunks_exact_mut(F::BYTES) {
-        let value = coeff.mul(F::decode(lane));
+        let value = coeff * F::decode(lane);
         F::encode(lane, value);
     }
 }
@@ -46,7 +46,7 @@ pub fn elementwise_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
         .chunks_exact_mut(F::BYTES)
         .zip(a.chunks_exact(F::BYTES).zip(b.chunks_exact(F::BYTES)))
     {
-        F::encode(lane, F::decode(left).mul(F::decode(right)));
+        F::encode(lane, F::decode(left) * F::decode(right));
     }
 }
 
@@ -56,7 +56,7 @@ pub fn elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
         .chunks_exact_mut(F::BYTES)
         .zip(src.chunks_exact(F::BYTES))
     {
-        F::encode(lane, F::decode(lane).mul(F::decode(source)));
+        F::encode(lane, F::decode(lane) * F::decode(source));
     }
 }
 
@@ -66,7 +66,7 @@ pub fn add_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
         .chunks_exact_mut(F::BYTES)
         .zip(src.chunks_exact(F::BYTES))
     {
-        F::encode(lane, F::decode(lane).add(F::decode(source)));
+        F::encode(lane, F::decode(lane) + F::decode(source));
     }
 }
 
@@ -76,27 +76,32 @@ pub fn sub_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
         .chunks_exact_mut(F::BYTES)
         .zip(src.chunks_exact(F::BYTES))
     {
-        F::encode(lane, F::decode(lane).sub(F::decode(source)));
+        F::encode(lane, F::decode(lane) - F::decode(source));
     }
 }
 
 pub fn add_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     assert_width::<F>("oracle::add_scalar", dst.len());
     for lane in dst.chunks_exact_mut(F::BYTES) {
-        F::encode(lane, F::decode(lane).add(value));
+        F::encode(lane, F::decode(lane) + value);
     }
 }
 
 pub fn sub_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     assert_width::<F>("oracle::sub_scalar", dst.len());
     for lane in dst.chunks_exact_mut(F::BYTES) {
-        F::encode(lane, F::decode(lane).sub(value));
+        F::encode(lane, F::decode(lane) - value);
     }
 }
 
-/// One radix-2 DIT butterfly stage over paired row groups, lane by lane.
-pub fn butterfly_dit_stage<F: FieldBuffer>(dst: &mut [u8], row_len: usize, twiddles: &[Elem<F>]) {
-    assert_width::<F>("oracle::butterfly_dit_stage", row_len);
+/// Fused radix-2 DIT or DIF butterfly blocks (`2 * twiddles.len() * row_len` bytes per block).
+pub fn butterfly_rows<F: FieldBuffer>(
+    dst: &mut [u8],
+    row_len: usize,
+    twiddles: &[Elem<F>],
+    dit: bool,
+) {
+    assert_width::<F>("oracle::butterfly_rows", row_len);
     let half_bytes = twiddles.len() * row_len;
     for block in dst.chunks_exact_mut(2 * half_bytes) {
         let (lows, highs) = block.split_at_mut(half_bytes);
@@ -111,9 +116,14 @@ pub fn butterfly_dit_stage<F: FieldBuffer>(dst: &mut [u8], row_len: usize, twidd
             {
                 let u = F::decode(l);
                 let v = F::decode(h);
-                let w = v.mul(t);
-                F::encode(l, u.add(w));
-                F::encode(h, u.sub(w));
+                if dit {
+                    let w = v * t;
+                    F::encode(l, u + w);
+                    F::encode(h, u - w);
+                } else {
+                    F::encode(l, u + v);
+                    F::encode(h, t * (u - v));
+                }
             }
         }
     }
@@ -142,7 +152,7 @@ pub fn div_elementwise_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) 
         .chunks_exact_mut(F::BYTES)
         .zip(a.chunks_exact(F::BYTES).zip(b.chunks_exact(F::BYTES)))
     {
-        F::encode(lane, F::decode(left).div(F::decode(right)));
+        F::encode(lane, F::decode(left) / F::decode(right));
     }
 }
 
@@ -152,7 +162,7 @@ pub fn div_elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
         .chunks_exact_mut(F::BYTES)
         .zip(src.chunks_exact(F::BYTES))
     {
-        F::encode(lane, F::decode(lane).div(F::decode(source)));
+        F::encode(lane, F::decode(lane) / F::decode(source));
     }
 }
 

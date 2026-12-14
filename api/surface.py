@@ -6,14 +6,14 @@ Subcommands:
 - `paths JSON --mode report|enforce --format F`: the one-path check. Walks
   every public export edge from the crate root, following each ancestry path
   separately, and lists every item reachable through more than one stable
-  path. Paths rooted at `<crate>::internals` are not stable and are skipped.
-  Glob re-exports outside `internals` are violations, reported with their
-  resolved target module. In `enforce` mode any violation exits with status
-  1; `report` mode always exits 0.
+  path. Paths rooted at `<crate>::internals` and `<crate>::__private` are not
+  stable and are skipped. Glob re-exports outside those modules are violations,
+  reported with their resolved target module. In `enforce` mode any violation
+  exits with status 1; `report` mode always exits 0.
 - `stable-paths-equal A.json B.json --format F`: computes the stable export
-  paths of each document (items and modules, `internals` subtree skipped) and
-  fails, listing every path present in only one document, when the sets
-  differ.
+  paths of each document (items and modules, `internals` and `__private`
+  subtrees skipped) and fails, listing every path present in only one document,
+  when the sets differ.
 - `reexports JSON --format F`: prints, sorted, one line
   `reexport <stable path> = <crate name>::<canonical path>` for every stable
   path whose target is not in the crate's `index`.
@@ -33,7 +33,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-UNSTABLE_ROOT = "internals"
+UNSTABLE_ROOTS = ("internals", "__private")
 
 
 def load(path: Path, expected_format: str) -> dict:
@@ -58,12 +58,13 @@ def export_paths(doc: dict) -> tuple[dict[str, list[str]], dict[str, list[str]],
     rustdoc records without an id. Modules are tracked separately so totals
     count non-module items, while a module with two paths is still a
     violation. Each glob is a tuple of the re-exporting module's path, the
-    use source, and the resolved target id or None.
+    use source, and the resolved target id or None. Paths rooted at
+    `<crate>::internals` or `<crate>::__private` are skipped.
     """
     index = doc["index"]
     root = str(doc["root"])
     crate = index[root]["name"]
-    unstable = f"{crate}::{UNSTABLE_ROOT}"
+    unstable = {f"{crate}::{name}" for name in UNSTABLE_ROOTS}
     items: dict[str, list[str]] = defaultdict(list)
     modules: dict[str, list[str]] = defaultdict(list)
     globs: list[tuple[str, str, str | None]] = []
@@ -85,7 +86,7 @@ def export_paths(doc: dict) -> tuple[dict[str, list[str]], dict[str, list[str]],
                         walk(target_id, prefix, ancestry | {target_id})
                     continue
                 path = f"{prefix}::{use['name']}"
-                if path == unstable:
+                if path in unstable:
                     continue
                 if is_module:
                     modules[target_id].append(path)
@@ -96,7 +97,7 @@ def export_paths(doc: dict) -> tuple[dict[str, list[str]], dict[str, list[str]],
                 items[key].append(path)
             elif k == "module":
                 path = f"{prefix}::{entry['name']}"
-                if path == unstable:
+                if path in unstable:
                     continue
                 cid = str(child)
                 modules[cid].append(path)
@@ -168,7 +169,7 @@ def cmd_stable_paths_equal(args: argparse.Namespace) -> int:
         for path in sorted(only):
             print(f"only in {label}: {path}")
     print(
-        "surface: the stable export sets differ; `internals` may change reachability only",
+        "surface: the stable export sets differ; only `internals` and `__private` are excluded",
         file=sys.stderr,
     )
     return 1

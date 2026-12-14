@@ -33,13 +33,13 @@ pub fn add_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
 /// should use this form.
 ///
 /// ```
-/// use fgf::{FiniteField, binary::{AES, Polynomial}, ops};
+/// use fgf::{binary::Aes8, ops};
 ///
 /// let src = [0x01u8, 0x02, 0x03, 0x04];
 /// let mut dst = [0x10u8, 0x20, 0x30, 0x40];
 ///
 /// // Two rows of two bytes each, added pairwise.
-/// ops::add_assign_rows::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, 2, &src);
+/// ops::add_assign_rows::<Aes8>(&mut dst, 2, &src);
 /// assert_eq!(dst, [0x11, 0x22, 0x33, 0x44]);
 /// ```
 ///
@@ -92,13 +92,13 @@ pub fn sub_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
 /// # Examples
 ///
 /// ```
-/// use fgf::{FiniteField, binary::{AES, Polynomial}, ops};
+/// use fgf::{binary::Aes8, ops};
 ///
 /// let a = [0x11u8, 0x22, 0x33, 0x44];
 /// let b = [0x01u8, 0x02, 0x03, 0x04];
 /// let mut dst = [0xFFu8; 4];
 ///
-/// ops::sub_into::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &a, &b);
+/// ops::sub_into::<Aes8>(&mut dst, &a, &b);
 /// assert_eq!(dst, [0x10, 0x20, 0x30, 0x40]);
 /// ```
 #[inline]
@@ -154,7 +154,7 @@ pub fn mul_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
         F::add_assign(RawDispatch, dst, src);
         return;
     }
-    F::mul_add(RawDispatch, dst, &F::prepare(RawDispatch, coeff), src);
+    F::mul_row::<true>(RawDispatch, dst, &F::prepare(RawDispatch, coeff), src);
 }
 
 /// `dst += coeff * src`, reusing an already-prepared coefficient.
@@ -176,7 +176,7 @@ pub fn mul_add_with<F: FieldBuffer>(
         F::add_assign(RawDispatch, dst, src);
         return;
     }
-    F::mul_add(RawDispatch, dst, coeff.repr(RawDispatch), src);
+    F::mul_row::<true>(RawDispatch, dst, coeff.repr(RawDispatch), src);
 }
 
 /// `dst = coeff * src`, overwriting `dst`.
@@ -194,7 +194,7 @@ pub fn mul_into<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
         dst.copy_from_slice(src);
         return;
     }
-    F::mul_into(RawDispatch, dst, &F::prepare(RawDispatch, coeff), src);
+    F::mul_row::<false>(RawDispatch, dst, &F::prepare(RawDispatch, coeff), src);
 }
 
 /// `dst = coeff * src`, reusing an already-prepared coefficient.
@@ -217,7 +217,7 @@ pub fn mul_into_with<F: FieldBuffer>(
         dst.copy_from_slice(src);
         return;
     }
-    F::mul_into(RawDispatch, dst, coeff.repr(RawDispatch), src);
+    F::mul_row::<false>(RawDispatch, dst, coeff.repr(RawDispatch), src);
 }
 
 /// `dst *= coeff`, in place.
@@ -264,7 +264,7 @@ pub fn mul_assign_with<F: FieldBuffer>(dst: &mut [u8], coeff: &impl PreparedCoef
 pub fn mul_elementwise_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
     check_pair::<F>("mul_elementwise_into", "dst", dst.len(), "a", a.len());
     check_pair::<F>("mul_elementwise_into", "dst", dst.len(), "b", b.len());
-    F::mul_elementwise(RawDispatch, dst, a, b);
+    F::mul_elementwise_into(RawDispatch, dst, a, b);
 }
 
 /// In-place elementwise product: `dst[i] *= src[i]`.
@@ -293,7 +293,7 @@ pub fn mul_elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
 #[inline]
 pub fn add_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     check_width::<F>("add_assign_scalar", "dst", dst.len());
-    F::add_assign_scalar(RawDispatch, dst, &F::prepare(RawDispatch, value));
+    F::add_scalar::<false>(RawDispatch, dst, &F::prepare(RawDispatch, value));
 }
 
 /// `dst[i] -= value`, one field element broadcast across every lane.
@@ -307,5 +307,46 @@ pub fn add_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
 #[inline]
 pub fn sub_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
     check_width::<F>("sub_assign_scalar", "dst", dst.len());
-    F::sub_assign_scalar(RawDispatch, dst, &F::prepare(RawDispatch, value));
+    F::add_scalar::<true>(RawDispatch, dst, &F::prepare(RawDispatch, value));
+}
+
+/// Fused lane-parallel Horner evaluation: evaluates the polynomial with packed
+/// little-endian coefficients `coeffs` (low-degree first,
+/// `c_0 + c_1*x + ... + c_{d}*x^d`) at every packed point in `points`, writing
+/// the canonical results into `dst`.
+///
+/// Equivalent to repeated `dst = dst * points + c_i` from high degree to low
+/// degree, fused so point vectors and accumulators remain register-resident
+/// across Horner steps. An empty `coeffs` slice writes canonical zero lanes;
+/// empty `dst`/`points` slices are a no-op.
+///
+/// ```
+/// use fgf::{binary::Aes8, ops};
+///
+/// // P(x) = 1 + 2*x over GF(2^8) evaluated at x = [0, 1, 3].
+/// let coeffs = [0x01u8, 0x02];
+/// let points = [0x00u8, 0x01, 0x03];
+/// let mut dst = [0u8; 3];
+///
+/// ops::horner_lanes_into::<Aes8>(&mut dst, &points, &coeffs);
+/// assert_eq!(dst, [0x01, 0x03, 0x07]);
+/// ```
+///
+/// # Panics
+/// Panics unless `dst` and `points` have equal whole-element byte lengths and
+/// `coeffs` has a whole-element byte length.
+#[inline]
+pub fn horner_lanes_into<F: FieldBuffer>(dst: &mut [u8], points: &[u8], coeffs: &[u8]) {
+    check_pair::<F>(
+        "horner_lanes_into",
+        "dst",
+        dst.len(),
+        "points",
+        points.len(),
+    );
+    check_width::<F>("horner_lanes_into", "coeffs", coeffs.len());
+    if dst.is_empty() {
+        return;
+    }
+    F::horner_lanes_into(RawDispatch, dst, points, coeffs);
 }

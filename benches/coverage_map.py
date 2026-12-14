@@ -1659,8 +1659,8 @@ def _resolve_entry_call(
         mod_parts = caller_module.split("::") if caller_module else []
         for keep in range(len(mod_parts), 0, -1):
             candidate_prefixes.append([*mod_parts[:keep], *segments[:-1]])
-        if "x86" in segments[:-1]:
-            idx = segments.index("x86")
+        if "x86_64" in segments[:-1]:
+            idx = segments.index("x86_64")
             candidate_prefixes.append(["fgf", "kernel", *segments[idx:-1]])
 
     for prefix in candidate_prefixes:
@@ -1770,8 +1770,8 @@ def discover_call_sites(
             line, column = scan_line_column(model.source, start)
             sites[resolved].append((relative, line, column))
         for relative, segments, site in macro_calls.get(name, ()):
-            if "x86" in segments:
-                macro_prefix = ["fgf", "kernel", *segments[segments.index("x86") : -1]]
+            if "x86_64" in segments:
+                macro_prefix = ["fgf", "kernel", *segments[segments.index("x86_64") : -1]]
                 matched = [
                     path for path, parts in candidates
                     if _entry_matches_prefix(parts, macro_prefix)

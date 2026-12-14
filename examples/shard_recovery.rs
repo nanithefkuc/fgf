@@ -1,4 +1,4 @@
-//! Encode parity shards and recover erased data in the Reed–Solomon byte field.
+//! Encode parity shards and recover erased data in the Reed-Solomon byte field.
 //!
 //! Run with `just example shard_recovery`. The example supplies a fixed linear
 //! code; fgf applies coefficients but does not construct or invert coding
@@ -7,15 +7,12 @@
 
 #![forbid(unsafe_code)]
 
-use fgf::binary::Polynomial;
-use fgf::binary::RS;
-use fgf::{Elem, FiniteField, backend_for, ops};
+use fgf::binary::Rs8;
+use fgf::{Elem, Field, FieldElem, backend_for, elem, ops};
 
 const ROW_LEN: usize = 32;
-const TWO: Elem<FiniteField<2, 8, Polynomial<RS>>> =
-    Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(2);
-const THREE: Elem<FiniteField<2, 8, Polynomial<RS>>> =
-    Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE.add(TWO);
+const TWO: Elem<Rs8> = elem!(Rs8, 2);
+const THREE: Elem<Rs8> = Elem::<Rs8>::ONE.add(TWO);
 
 fn main() {
     let a = *b"The first data shard has bytes!!";
@@ -25,15 +22,10 @@ fn main() {
 
     // p = a + b, q = a + 2*b, independently at every byte position.
     // Source-major order: [a->p, a->q, b->p, b->q].
-    let encoding = ops::CoeffMatrix::<FiniteField<2, 8, Polynomial<RS>>>::from_source_major(
+    let encoding = ops::CoeffMatrix::<Rs8>::from_source_major(
         2,
         2,
-        &[
-            Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-            Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-            Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-            TWO,
-        ],
+        &[Elem::<Rs8>::ONE, Elem::<Rs8>::ONE, Elem::<Rs8>::ONE, TWO],
     );
     let mut parity = [0xa5; 2 * ROW_LEN];
     ops::mul_into_matrix_with(&mut parity, ROW_LEN, &encoding, &[&a, &b]);
@@ -42,23 +34,16 @@ fn main() {
     for (i, (&ai, &bi)) in a.iter().zip(&b).enumerate() {
         assert_eq!(
             p[i],
-            (Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(ai)
-                + Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(bi))
-            .to_raw()
+            (Elem::<Rs8>::from_raw(ai) + Elem::<Rs8>::from_raw(bi)).to_raw()
         );
         assert_eq!(
             q[i],
-            (Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(ai)
-                + TWO * Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(bi))
-            .to_raw()
+            (Elem::<Rs8>::from_raw(ai) + TWO * Elem::<Rs8>::from_raw(bi)).to_raw()
         );
     }
 
     // If only b is lost, b = p + a in characteristic two.
-    let single = ops::CoeffVec::<FiniteField<2, 8, Polynomial<RS>>>::new(&[
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-    ]);
+    let single = ops::CoeffVec::<Rs8>::new(&[Elem::<Rs8>::ONE, Elem::<Rs8>::ONE]);
     let mut recovered_b = [0xa5; ROW_LEN];
     ops::mul_into_gather_with(&mut recovered_b, single.as_ref(), &[p, &a]);
     assert_eq!(recovered_b, b);
@@ -66,9 +51,9 @@ fn main() {
     // If both data shards are lost, subtracting the equations gives
     // b = (p + q)/3, then a = (2*p + q)/3. Here '+' is field XOR, and
     // 3 is the field element 1 + 2, not integer addition modulo 256.
-    assert_ne!(THREE, Elem::<FiniteField<2, 8, Polynomial<RS>>>::ZERO);
+    assert_ne!(THREE, Elem::<Rs8>::ZERO);
     let inverse = THREE.inv();
-    let recovery = ops::CoeffMatrix::<FiniteField<2, 8, Polynomial<RS>>>::from_source_major(
+    let recovery = ops::CoeffMatrix::<Rs8>::from_source_major(
         2,
         2,
         &[TWO * inverse, inverse, inverse, inverse],
@@ -78,10 +63,7 @@ fn main() {
     assert_eq!(&recovered[..ROW_LEN], &a);
     assert_eq!(&recovered[ROW_LEN..], &b);
 
-    println!(
-        "FiniteField<2, 8, Polynomial<RS>> backend: {:?}",
-        backend_for::<FiniteField<2, 8, Polynomial<RS>>>()
-    );
+    println!("{} backend: {:?}", Rs8::NAME, backend_for::<Rs8>());
     println!("Parity p: {p:02x?}");
     println!("Parity q: {q:02x?}");
     println!(

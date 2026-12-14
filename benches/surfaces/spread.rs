@@ -14,7 +14,7 @@
 use std::hint::black_box;
 
 use fgf::ops::{CoeffMatrix, CoeffVec};
-use fgf::{Elem, FieldBuffer, ops};
+use fgf::{Elem, FieldBuffer, Nat, ops};
 use fgf::{Field, FieldElem};
 
 use crate::fields::{self, for_each_bulk_field};
@@ -111,7 +111,7 @@ fn coeffs<F: Field>(label: &str, count: usize) -> Vec<Elem<F>> {
     let mut out = Vec::with_capacity(count);
     while out.len() < count {
         let candidate = fixture::element::<F>(&mut seed);
-        if !candidate.is_zero() && (F::ORDER == 2 || !candidate.is_one()) {
+        if !candidate.is_zero() && (F::ORDER == Nat::from_u64(2) || !candidate.is_one()) {
             out.push(candidate);
         }
     }

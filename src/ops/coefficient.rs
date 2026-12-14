@@ -321,20 +321,81 @@ impl<'a, F: FieldBuffer> CoeffVecRef<'a, F> {
     }
 
     /// Borrows a contiguous sub-range of the prepared coefficients, or
-    /// `None` when the range is out of bounds.
+    /// `None` when the range is out of bounds or inverted.
     ///
-    /// The result is the same view shape the whole vector carries, so a
+    /// Accepts any standard [`RangeBounds`](core::ops::RangeBounds) (`a..b`,
+    /// `a..=b`, `..b`, `a..`, `..=b`, `..`). The returned view retains the
+    /// original borrow lifetime `'a` (not tied to a temporary binding), so a
     /// stage operation can consume one window of a larger prepared table —
     /// for example one NTT stage's twiddles out of the whole ladder —
-    /// without copying or re-preparing anything.
+    /// without copying, reallocating, or re-preparing anything.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fgf::{Elem, binary::Aes8, ops::CoeffVec};
+    ///
+    /// let coeffs = [
+    ///     Elem::<Aes8>::from_raw(1),
+    ///     Elem::<Aes8>::from_raw(2),
+    ///     Elem::<Aes8>::from_raw(4),
+    ///     Elem::<Aes8>::from_raw(8),
+    /// ];
+    /// let table = CoeffVec::<Aes8>::new(&coeffs);
+    /// let window = table.as_ref().slice(1..=2).expect("in-bounds slice");
+    /// assert_eq!(window.values().collect::<Vec<_>>(), coeffs[1..=2]);
+    /// assert!(table.as_ref().slice(3..1).is_none());
+    /// assert!(table.as_ref().slice(0..=4).is_none());
+    /// ```
     #[inline]
     #[must_use]
-    pub fn slice(self, range: core::ops::Range<usize>) -> Option<Self> {
+    pub fn slice(self, range: impl core::ops::RangeBounds<usize>) -> Option<Self> {
+        use core::ops::Bound;
+
+        let len = self.prepared.len();
+        let start = match range.start_bound() {
+            Bound::Included(&start) => start,
+            Bound::Excluded(&start) => start.checked_add(1)?,
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(&end) => end.checked_add(1)?,
+            Bound::Excluded(&end) => end,
+            Bound::Unbounded => len,
+        };
         Some(Self {
-            prepared: self.prepared.get(range.start..range.end)?,
-            values: self.values.get(range.start..range.end)?,
+            prepared: self.prepared.get(start..end)?,
+            values: self.values.get(start..end)?,
             field: self.field,
         })
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<F: FieldBuffer> crate::field::dispatch::Coeffs<F> for CoeffVecRef<'_, F> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.prepared.len()
+    }
+
+    #[inline]
+    fn value(&self, index: usize) -> Elem<F> {
+        self.values[index]
+    }
+
+    #[inline]
+    fn prepared(&self, index: usize) -> Option<&<F as KernelDispatch>::Prepared> {
+        Some(&self.prepared[index])
+    }
+
+    #[inline]
+    fn as_prepared_slice(&self) -> Option<&[<F as KernelDispatch>::Prepared]> {
+        Some(self.prepared)
+    }
+
+    #[inline]
+    fn as_value_slice(&self) -> Option<&[Elem<F>]> {
+        Some(self.values)
     }
 }
 
@@ -507,18 +568,14 @@ fn prepare_all<F: FieldBuffer>(
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::field::binary::Polynomial;
-    use crate::field::binary::poly::AES;
-    use crate::field::{Elem as E8, FiniteField};
+    use crate::field::Elem as E8;
+    use crate::ops::test_fields::AesField;
     use alloc::vec::Vec;
 
     #[test]
     fn matrix_source_lookup_is_total() {
-        let matrix = CoeffMatrix::<FiniteField<2, 8, Polynomial<AES>>>::from_source_major(
-            3,
-            2,
-            &[E8::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1); 6],
-        );
+        let matrix =
+            CoeffMatrix::<AesField>::from_source_major(3, 2, &[E8::<AesField>::from_raw(1); 6]);
         assert!(matrix.source(0).is_some());
         assert!(matrix.source(2).is_some());
         assert!(matrix.source(3).is_none());
@@ -526,7 +583,7 @@ mod tests {
         assert_eq!(matrix.source(1).map(CoeffVecRef::len), Some(2));
 
         // Zero-output matrices: every source exists and is empty.
-        let empty = CoeffMatrix::<FiniteField<2, 8, Polynomial<AES>>>::from_source_major(3, 0, &[]);
+        let empty = CoeffMatrix::<AesField>::from_source_major(3, 0, &[]);
         assert_eq!(empty.source_count(), 3);
         assert_eq!(empty.output_count(), 0);
         assert_eq!(empty.source(0).map(CoeffVecRef::len), Some(0));
@@ -542,11 +599,9 @@ mod tests {
 
     #[test]
     fn coeff_matrix_is_source_major() {
-        let values: Vec<E8<FiniteField<2, 8, Polynomial<AES>>>> = (0u8..6)
-            .map(|i| E8::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(i * 37))
-            .collect();
-        let matrix =
-            CoeffMatrix::<FiniteField<2, 8, Polynomial<AES>>>::from_source_major(2, 3, &values);
+        let values: Vec<E8<AesField>> =
+            (0u8..6).map(|i| E8::<AesField>::from_raw(i * 37)).collect();
+        let matrix = CoeffMatrix::<AesField>::from_source_major(2, 3, &values);
         for source in 0..2 {
             for output in 0..3 {
                 let at = matrix
@@ -556,7 +611,7 @@ mod tests {
                 assert_eq!(at, values[source * 3 + output]);
             }
         }
-        let row_one: Vec<E8<FiniteField<2, 8, Polynomial<AES>>>> = matrix
+        let row_one: Vec<E8<AesField>> = matrix
             .source(1)
             .unwrap()
             .into_coeffs()

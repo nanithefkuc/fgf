@@ -43,7 +43,7 @@ pub fn mul_add_scatter<F: FieldBuffer>(
     if row_len == 0 || coeffs.is_empty() || coeffs.iter().all(|c| c.is_zero()) {
         return;
     }
-    F::mul_add_scatter(RawDispatch, &mut rows[..used], row_len, coeffs, src);
+    F::scatter::<true, _>(RawDispatch, &mut rows[..used], row_len, &coeffs, src);
 }
 
 /// Overwrites many rows from one source: `rows[j] = coeffs[j] * src`.
@@ -81,7 +81,7 @@ pub fn mul_into_scatter<F: FieldBuffer>(
     if row_len == 0 || coeffs.is_empty() {
         return;
     }
-    F::mul_into_scatter(RawDispatch, &mut rows[..used], row_len, coeffs, src);
+    F::scatter::<false, _>(RawDispatch, &mut rows[..used], row_len, &coeffs, src);
 }
 
 /// Fans one source out to many rows using prepared coefficients.
@@ -115,30 +115,22 @@ pub fn mul_add_scatter_with<F: FieldBuffer>(
     if row_len == 0 || coeffs.values().all(FieldElem::is_zero) {
         return;
     }
-    F::mul_add_scatter_plan(
-        RawDispatch,
-        &mut rows[..used],
-        row_len,
-        coeffs.values,
-        coeffs.prepared,
-        src,
-    );
+    F::scatter::<true, _>(RawDispatch, &mut rows[..used], row_len, &coeffs, src);
 }
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::field::binary::Polynomial;
-    use crate::field::binary::poly::AES;
-    use crate::field::{Elem as E8, FiniteField};
+    use crate::field::Elem as E8;
+    use crate::ops::test_fields::AesField;
 
     /// Zero-work shapes still validate structure: a non-empty source with a
     /// zero row length is a geometry error, not a silent skip.
     #[test]
     #[should_panic(expected = "mul_add_scatter")]
     fn zero_row_length_still_checks_pairing() {
-        let coeffs = [E8::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x07); 3];
+        let coeffs = [E8::<AesField>::from_raw(0x07); 3];
         let mut rows = [0u8; 8];
-        mul_add_scatter::<FiniteField<2, 8, Polynomial<AES>>>(&mut rows, 0, &coeffs, &[1, 2, 3]);
+        mul_add_scatter::<AesField>(&mut rows, 0, &coeffs, &[1, 2, 3]);
     }
 }

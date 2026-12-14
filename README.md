@@ -5,139 +5,161 @@
 # fgf — Faster Galois Fields
 
 `fgf` provides finite-field arithmetic and fast bulk operations over packed
-byte buffers. It is the arithmetic layer beneath erasure codes, proof systems,
-and other workloads that repeatedly scale, combine, and reconstruct rows of
-field elements. It is not a codec: it does not build coding matrices, manage
-shards, or implement a recovery protocol.
+byte buffers and bit-packed GF(2) vectors. It is the arithmetic layer beneath
+erasure codes, proof systems, and other workloads that repeatedly scale,
+combine, butterfly, and reconstruct rows of field elements. It is not a codec:
+it does not build coding matrices, manage shards, or implement a recovery
+protocol.
 
 ## One model for every field
 
-`FiniteField<P, N, Representation>` selects a field's characteristic, extension
-degree, and coordinates. `Elem<F>` holds its values through one scalar API.
-Fields with byte-lane storage also share the packed-operation API.
+Every finite field `F` implements `Field` and uses one scalar element type,
+`Elem<F>`. Shipped nominal fields and user-declared fields (via `fgf::field!`)
+share the same trait model and bulk byte-lane operations (`FieldBuffer` and
+`ops`):
 
-| Presentation | Covers |
+| Module | Covers |
 | --- | --- |
-| `Residue` (default) | Prime fields `FiniteField<P, 1>` for any `u64` prime |
-| `Polynomial<POLY>` | Binary polynomial bases, including AES and Reed–Solomon conventions |
-| `Normal<POLY, E>`, `Cantor<POLY, SEED>` | Ordered binary bases |
-| `Extension<Spec, D>` | Extensions over supported bases, with a chosen relation and storage representation |
-
-`Mersenne31` and `Goldilocks` select specialized prime representations;
-`QuadMersenne31` selects a quadratic extension. They use the same model, not
-separate element systems. Shipped binary towers reach GF(2^64); custom
-extensions use `ExtensionSpec`. [The wiki](https://github.com/nanithefkuc/fgf/wiki)
-explains supported degrees, relations, storage choices, and embeddings.
+| `fgf::prime` | Odd-prime fields `Prime<S, W>` up to 1024 bits; shipped `Mersenne31`, `Goldilocks` |
+| `fgf::binary` | Characteristic-two fields `Polynomial`, `Normal`, `Cantor`, bit-level `Gf1`, byte fields `Aes8` (`0x11B`) and `Rs8` (`0x11D`), `Rijndael{16,32,64}`, `FanPaar{2,4,8,16,32,64}` |
+| `fgf::extension` | Algebraic extensions `Extension<S, D>` up to absolute degree 64 and order `2^4096`; shipped `QuadMersenne31` |
+| `fgf::maps` | Embeddings, isomorphisms, and composition (`Embedding`, `Isomorphism`, `Compose`) between compatible-characteristic fields |
 
 ## Usage
 
 ```toml
 [dependencies]
-fgf = "4.3.0"
+fgf = "5.0.0-alpha.0"
 ```
 
-Choose the field, then construct its elements. Shipped scalar arithmetic is
-`const`; operators follow field arithmetic, not ordinary integer arithmetic.
+Declare custom fields with `fgf::field!` or import shipped nominal fields, then
+construct validated elements with `fgf::elem!` or `Elem::<F>::from_raw`:
 
 ```rust
-use fgf::{Elem, FiniteField, binary::{AES, Polynomial}};
+use fgf::{Elem, FieldElem, binary::Aes8, elem, field};
 
-type Prime = FiniteField<17, 1>;
-type Binary = FiniteField<2, 8, Polynomial<AES>>;
+field! {
+    /// Prime field GF(17) and quadratic extension GF(17)[t]/(t^2 + 3).
+    pub F17 = prime(17, generator = 3);
+    pub F17_2 = extension(F17, [3, 0]);
+}
 
-const X: Elem<Prime> = Elem::<Prime>::from_raw(7);
-assert_eq!(X.mul(X).to_raw(), 15);
-assert_eq!(
-    Elem::<Binary>::from_raw(0x53) * Elem::<Binary>::from_raw(0xca),
-    Elem::<Binary>::ONE,
-);
+fn main() {
+    const X: Elem<F17> = elem!(F17, 7);
+    assert_eq!(X.mul(X).to_raw(), 15);
+    assert_eq!(elem!(Aes8, 0x53) * elem!(Aes8, 0xca), Elem::<Aes8>::ONE);
+
+    let a = elem!(F17_2, [2, 5]);
+    assert_eq!(a * a.inv(), Elem::<F17_2>::ONE);
+}
 ```
 
-`ops` scales and combines rows of packed elements, with prepared coefficients
-for repeated calls. Byte lanes are fixed-width and little-endian; their size
-depends on the field representation. Bit-packed GF(2) vectors use `ops::bits`.
+`ops` operates directly on packed little-endian byte buffers (`&[u8]` / `&mut [u8]`)
+or typed element-indexed views via `ops::FieldSlice<F>`, while `ops::bits`
+operates on bit-packed GF(2) buffers:
 
 ```rust
-use fgf::{FiniteField, Elem, binary::{AES, Polynomial}, ops};
+use fgf::{
+    binary::Aes8, elem,
+    ops::{self, FieldSlice},
+};
 
-type Gf2P8 = FiniteField<2, 8, Polynomial<AES>>;
+fn main() {
+    let src = [0x01u8, 0x02, 0x03, 0x04];
+    let mut dst = [0u8; 4];
 
-let src = [0x01u8, 0x02, 0x03, 0x04];
-let mut dst = [0u8; 4];
+    // Row AXPY over plain byte buffers: dst += 0x03 * src.
+    ops::mul_add::<Aes8>(&mut dst, elem!(Aes8, 0x03), &src);
+    assert_eq!(dst, [0x03, 0x06, 0x05, 0x0c]);
 
-// dst += 0x03 * src
-ops::mul_add::<Gf2P8>(&mut dst, Elem::<Gf2P8>::from_raw(0x03), &src);
-assert_eq!(dst, [0x03, 0x06, 0x05, 0x0c]);
+    // Typed element-indexed slice expression lowering to single-pass ops.
+    let s = FieldSlice::<Aes8>::from_bytes(&src);
+    let d = FieldSlice::<Aes8>::from_bytes_mut(&mut dst);
+    *d += elem!(Aes8, 0x03) * s;
+    assert_eq!(d.decode_at(0), elem!(Aes8, 0));
+}
 ```
+
+Beyond single-row arithmetic, `ops` also provides fused coefficient-slice
+evaluation (`horner_lanes_into`) and independent destination-row matrix
+multiplication (`mul_add_matrix_rows_with`, `mul_into_matrix_rows_with`).
 
 The [`examples/`](https://github.com/nanithefkuc/fgf/tree/main/examples)
-directory has self-contained programs covering field arithmetic, shard
+directory contains self-contained programs covering field arithmetic, shard
 recovery, streaming encoding, GF(2) syndromes, extension fields, embeddings,
-custom extensions and basis maps, prime-field vectors, and packed operations
-without an allocator:
+custom extensions and basis maps, prime-field vectors, and packed `no_std`
+operations:
 
 ```sh
 cargo run --example shard_recovery
 ```
 
-The API reference is on [docs.rs](https://docs.rs/fgf); guides and background
-are on the [wiki](https://github.com/nanithefkuc/fgf/wiki). Changes are in
-[`CHANGELOG.md`](https://github.com/nanithefkuc/fgf/blob/main/CHANGELOG.md);
-the [3.x migration guide](https://github.com/nanithefkuc/fgf/wiki/Migrating-from-3.x)
-collects every 4.0 break.
+The API reference is on [docs.rs](https://docs.rs/fgf); release history and
+4.x-to-5.0 migration notes live in
+[`CHANGELOG.md`](https://github.com/nanithefkuc/fgf/blob/main/CHANGELOG.md).
 
 ## Features
 
 | Feature | Default | Effect |
 | --- | --- | --- |
-| `std` | yes | runtime backend detection and shared lookup tables; implies `alloc` |
+| `std` | yes | runtime backend detection and lazily-built shared lookup tables; implies `alloc` |
 | `simd` | yes | runtime-dispatched SIMD kernels; implies `std` |
-| `alloc` | via `std` | prepared coefficient collections (`CoeffVec`, `CoeffMatrix`), the prepared scatter/gather/matrix `_with` forms, and `pack_to_vec` |
-| `simd512` | no | AVX-512 kernels; implies `simd` |
-| `internals` | no | direct access to kernels and tables; unstable, no compatibility guarantee |
+| `alloc` | via `std` | prepared coefficient collections (`CoeffVec`, `CoeffMatrix`), prepared `_with` row forms backed by heap collections, and `pack_to_vec` / `unpack_to_vec` |
+| `simd512` | no | AVX-512 kernels on x86-64 (`v4x`); implies `simd` |
+| `sve2` | no | **experimental, nightly-only** `AArch64` SVE2 / SVE2-AES kernels (outside the stable 5.0 API surface and `SemVer` guarantees); implies `simd` |
+| `internals` | no | direct access to internal kernels, tables, and backend proofs; unstable, no compatibility guarantee |
 
-With `default-features = false`, `fgf` is `no_std` and runs the portable
-implementation.
+With `default-features = false`, `fgf` is `no_std` (allocation-free) and runs
+the portable implementation.
 
 ## Platforms
 
-SIMD kernels are x86-64 only (`v2` SSSE3/SSE4.2, `v3` AVX2, `v3_gfni_crypto` GFNI, `v4x` AVX-512 with `simd512`); other targets, including 32-bit `x86`, compile and run the portable scalar bodies, including with default features.
+- **x86-64:** runtime-dispatched `v2` (SSSE3/SSE4.2), `v3` (AVX2),
+  `v3_gfni_crypto` (GFNI), and `v4x` (AVX-512 with `simd512`).
+- **`AArch64` (little-endian):** runtime-dispatched `neon` and `neon_aes`
+  (NEON-AES / PMULL) on stable Rust (MSRV 1.93), plus optional nightly-only
+  `sve2` / `sve2_aes` behind `--features sve2`. `AArch64` kernels are functionally
+  verified across NEON, NEON-AES, and QEMU SVE2 vector lengths (128, 256, and
+  512 bits); native `AArch64` hardware acceptance on Orange Pi 6 (CIX P1) is
+  required prior to publication or native performance claims.
+- **Other targets:** 32-bit x86, `wasm32`, and other targets compile and run
+  the portable scalar implementation, including with default features.
 
-The best available backend is selected once per process, with a portable
-fallback everywhere. `fgf::backend()` reports the selection, and setting
-`SIMD_BACKEND` (for example `SIMD_BACKEND=scalar`) at process start requests
-a weaker backend; requests the host cannot support are ignored.
-
-Which operations accelerate depends on the field, the operation, and the
-buffer geometry; `backend_for::<F>()` reports the backend implemented for a
-field. Release acceptance runs the per-tier differentials on dedicated Willow
-Cove (`v4x`) and Golden Cove (`v3_gfni_crypto`) hosts; GitHub-hosted runners
-only cover tiers they can prove. Routing notes are in the
-[deployment guide](https://github.com/nanithefkuc/fgf/wiki/Features-and-deployment).
+`fgf::backend()` reports the process-wide backend selection and
+`fgf::backend_for::<F>()` reports the resolved backend for field `F`. Setting
+`SIMD_BACKEND` (for example `SIMD_BACKEND=scalar`) at process startup requests
+a downgrade-only ceiling; unsupported requests are ignored.
 
 ## Safety
 
-- **Not constant-time.** Table lookups and data-dependent work leak timing.
-  Do not use `fgf` with secret elements, coefficients, or buffers without
-  your own audit.
-- The public API is safe Rust. Operations validate lengths and row geometry
-  before running and panic on invalid input.
-- Unsafe code is confined to SIMD kernels, with each use documented at its
-  site.
-- Inversion and division are total: `inv(0) == 0` and `x / 0 == 0`.
+- **Not constant-time.** Table lookups, conversions, map evaluation, and bulk
+  kernels are variable-time and leak timing. Do not use `fgf` with secret
+  elements, keys, nonces, or witness scalars.
+- **Checked geometry and total division.** Public operations validate buffer
+  lengths, offsets, coordinates, and disjointness before mutating destinations
+  and panic on precondition violations. Inversion and division are total
+  (`inv(0) == 0`, `x / 0 == 0`, `0^0 == 1`).
+- **Audited unsafe boundary.** The crate enforces `#![deny(unsafe_code)]`;
+  narrow item-scoped `#[allow(unsafe_code)]` sites carry `SINCE–THUS` safety
+  proofs limited to audited layout-transparent `FieldSlice` slice reborrows and
+  architecture SIMD kernels (enumerated in
+  [`UNSAFE.md`](https://github.com/nanithefkuc/fgf/blob/main/UNSAFE.md)).
 
 ## Building
 
-The minimum supported Rust version is 1.93.
+The minimum supported Rust version is **1.93** (`sve2` requires nightly Rust).
 
 ```sh
 cargo build
-cargo test --all-features
+cargo test --no-default-features --features alloc,std,simd,simd512
 ```
 
-The repository uses [`just`](https://github.com/casey/just) for its check
-suites: `just validate` runs the complete pull-request gate, and
-`just release-accept` runs the crate-specific release acceptance.
+The repository uses standalone [`just`](https://github.com/casey/just) tooling
+backed by `scripts/`: `just test` runs the host test suite, `just validate` runs
+lint, docs, doctests, workspace tests, dependency policy, and ≥95% line coverage
+(`just validate workspace`, `just validate miri`, `just validate msrv`,
+`just validate aarch64-neon`, and `just validate aarch64-sve2` run individual
+gates), and `just bench help` documents benchmark workflows.
 
 ## License
 

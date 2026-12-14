@@ -28,35 +28,387 @@ extern crate std;
 use std::vec;
 use std::vec::Vec;
 
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::field::FieldElem as _;
-use crate::field::binary::tower::{
-    FanPaar8Field, FanPaar16Field, FanPaar32Field, FanPaar64Field, Rijndael16Field,
-    Rijndael32Field, Rijndael64Field,
+#[allow(unused_imports)]
+use crate::binary::{
+    Aes8, BinaryField, FanPaar8, FanPaar16, FanPaar32, FanPaar64, Gf1, Rijndael16, Rijndael32,
+    Rijndael64, Rs8,
 };
-use crate::field::binary::{AES, Polynomial, RS};
-use crate::field::extension::{Packed, Relation};
-use crate::field::goldilocks::Goldilocks;
-use crate::field::{Elem, FiniteField};
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::kernel::gf8::Prepared;
-use crate::kernel::scalar;
-
-use crate::field::binary::byte::ScaleTable;
-use crate::field::dispatch::{KernelDispatch, RawDispatch};
-#[cfg(all(feature = "simd", target_arch = "x86_64"))]
-use crate::kernel::tables::{FpTowerTables, TowerCoeff};
-use crate::kernel::tables::{TowerTables, scale_table};
-
-// Names the ISA modules reach through `use super::*`: the tier gate and the
-// capability tokens its receipts are keyed on.
+use crate::extension::QuadMersenne31;
+#[allow(unused_imports)]
+use crate::field::dispatch::{
+    Coeffs, ContiguousRows, KernelDispatch, Matrix as DispatchMatrix, RawDispatch, UnpreparedTerms,
+};
+use crate::field::{Elem, FieldBuffer, FieldElem};
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 use crate::kernel::FGF_TIERS;
+#[allow(unused_imports)]
+use crate::kernel::fallback;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::kernel::matrix_provider::{FlatMatrix, Matrix};
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[allow(unused_imports)]
+use crate::kernel::tables::{
+    FpTowerTables, TowerCoeff, isomorphism_to_aes, isomorphism_to_aes_poly,
+};
+#[allow(unused_imports)]
+use crate::kernel::tables::{ScaleTable, TowerTables};
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::kernel::x86_64;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+use crate::kernel::x86_64::gf8::Prepared;
+#[allow(unused_imports)]
+use crate::prime::{Goldilocks, Mersenne31};
 #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
 use archmage::X64V4xToken;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 use archmage::{X64V1Token, X64V2Token, X64V3GfniCryptoToken, X64V3Token};
 use fixtures::noise_odd_seed as noise;
+
+const AES: u128 = 0x11B;
+const RS: u128 = 0x11D;
+
+#[allow(dead_code)]
+type Rijndael16Field = Rijndael16;
+#[allow(dead_code)]
+type Rijndael32Field = Rijndael32;
+#[allow(dead_code)]
+type Rijndael64Field = Rijndael64;
+#[allow(dead_code)]
+type FanPaar8Field = FanPaar8;
+#[allow(dead_code)]
+type FanPaar16Field = FanPaar16;
+#[allow(dead_code)]
+type FanPaar32Field = FanPaar32;
+#[allow(dead_code)]
+type FanPaar64Field = FanPaar64;
+
+#[allow(dead_code)]
+struct TestPreparedCoeffs<'a, F: KernelDispatch> {
+    values: &'a [Elem<F>],
+    prepared: &'a [F::Prepared],
+}
+
+impl<F: KernelDispatch> Coeffs<F> for TestPreparedCoeffs<'_, F> {
+    fn len(&self) -> usize {
+        self.prepared.len()
+    }
+
+    fn value(&self, index: usize) -> Elem<F> {
+        self.values[index]
+    }
+
+    fn prepared(&self, index: usize) -> Option<&F::Prepared> {
+        Some(&self.prepared[index])
+    }
+
+    fn as_prepared_slice(&self) -> Option<&[F::Prepared]> {
+        Some(self.prepared)
+    }
+
+    fn as_value_slice(&self) -> Option<&[Elem<F>]> {
+        Some(self.values)
+    }
+}
+
+#[allow(dead_code)]
+struct TestMatrixPlan<'a, F: KernelDispatch> {
+    values: &'a [Elem<F>],
+    prepared: &'a [F::Prepared],
+    nrows: usize,
+    srcs: &'a [&'a [u8]],
+}
+
+impl<F: FieldBuffer> DispatchMatrix<F> for TestMatrixPlan<'_, F> {
+    fn sources(&self) -> usize {
+        self.srcs.len()
+    }
+
+    fn outputs(&self) -> usize {
+        self.nrows
+    }
+
+    fn source_bytes(&self, source: usize) -> &[u8] {
+        self.srcs[source]
+    }
+
+    fn coeff_value(&self, source: usize, output: usize) -> Elem<F> {
+        self.values[source * self.nrows + output]
+    }
+
+    fn coeff_prepared(&self, source: usize, output: usize) -> Option<&F::Prepared> {
+        Some(&self.prepared[source * self.nrows + output])
+    }
+}
+
+mod custom_fields {
+    #![allow(dead_code, unused_imports)]
+    crate::internal_field! {
+        pub Poly12D = binary(0x12D);
+        pub Poly187 = binary(0x187);
+        pub Norm8 = binary(0x11B, basis = normal(0x20));
+        pub RsExtField = extension(crate::binary::Rs8, [0x80, 0x02], storage = packed);
+        pub AesExtField = extension(crate::binary::Aes8, [0x01, 0x02], storage = packed);
+        pub OverNormalExt = extension(Norm8, [0x20, 0x01], storage = packed);
+    }
+}
+#[allow(unused_imports)]
+use custom_fields::{AesExtField, Norm8, OverNormalExt, Poly12D, Poly187, RsExtField};
+
+#[allow(dead_code)]
+const fn gf8_mul_const(poly: u128, mut a: u8, mut b: u8) -> u8 {
+    let red = (poly & 0xFF) as u8;
+    let mut acc = 0u8;
+    let mut i = 0;
+    while i < 8 {
+        if (b & 1) != 0 {
+            acc ^= a;
+        }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 {
+            a ^= red;
+        }
+        b >>= 1;
+        i += 1;
+    }
+    acc
+}
+
+#[allow(dead_code, clippy::cast_possible_truncation)]
+const fn build_gf8_scale_bank(poly: u128) -> [ScaleTable; 256] {
+    let mut bank = [ScaleTable {
+        coeff: 0,
+        lo: [0; 16],
+        hi: [0; 16],
+    }; 256];
+    let mut c = 0usize;
+    while c < 256 {
+        let cb = c as u8;
+        let mut lo = [0u8; 16];
+        let mut hi = [0u8; 16];
+        let mut i = 0usize;
+        while i < 16 {
+            lo[i] = gf8_mul_const(poly, cb, i as u8);
+            hi[i] = gf8_mul_const(poly, cb, (i as u8) << 4);
+            i += 1;
+        }
+        bank[c] = ScaleTable { coeff: cb, lo, hi };
+        c += 1;
+    }
+    bank
+}
+
+#[allow(dead_code, clippy::cast_possible_truncation)]
+const fn build_gf8_affine_bank(poly: u128) -> [u64; 256] {
+    let mut bank = [0u64; 256];
+    let mut c = 0usize;
+    while c < 256 {
+        let cb = c as u8;
+        let mut cols = [0u8; 8];
+        let mut k = 0;
+        while k < 8 {
+            cols[k] = gf8_mul_const(poly, cb, 1u8 << k);
+            k += 1;
+        }
+        let mut map = 0u64;
+        let mut r = 0;
+        while r < 8 {
+            let mut row = 0u8;
+            let mut k = 0;
+            while k < 8 {
+                row |= ((cols[k] >> (7 - r)) & 1) << k;
+                k += 1;
+            }
+            map |= (row as u64) << (8 * r);
+            r += 1;
+        }
+        bank[c] = map;
+        c += 1;
+    }
+    bank
+}
+
+#[allow(dead_code)]
+static AES_SCALE_BANK: [ScaleTable; 256] = build_gf8_scale_bank(AES);
+#[allow(dead_code)]
+static AES_AFFINE_BANK: [u64; 256] = build_gf8_affine_bank(AES);
+#[allow(dead_code)]
+static RS_SCALE_BANK: [ScaleTable; 256] = build_gf8_scale_bank(RS);
+#[allow(dead_code)]
+static RS_AFFINE_BANK: [u64; 256] = build_gf8_affine_bank(RS);
+#[allow(dead_code)]
+static POLY12D_SCALE_BANK: [ScaleTable; 256] = build_gf8_scale_bank(0x12D);
+#[allow(dead_code)]
+static POLY12D_AFFINE_BANK: [u64; 256] = build_gf8_affine_bank(0x12D);
+#[allow(dead_code)]
+static POLY187_SCALE_BANK: [ScaleTable; 256] = build_gf8_scale_bank(0x187);
+#[allow(dead_code)]
+static POLY187_AFFINE_BANK: [u64; 256] = build_gf8_affine_bank(0x187);
+
+#[allow(dead_code)]
+trait TestGf8Poly: BinaryField<Raw = u8> + FieldBuffer {
+    const POLY: u128;
+    const REDUCTION_LOW: u8;
+    const SCALE_BANK: &'static [ScaleTable; 256];
+    const AFFINE_BANK: &'static [u64; 256];
+}
+
+impl TestGf8Poly for Aes8 {
+    const POLY: u128 = AES;
+    const REDUCTION_LOW: u8 = (AES & 0xFF) as u8;
+    const SCALE_BANK: &'static [ScaleTable; 256] = &AES_SCALE_BANK;
+    const AFFINE_BANK: &'static [u64; 256] = &AES_AFFINE_BANK;
+}
+
+impl TestGf8Poly for Rs8 {
+    const POLY: u128 = RS;
+    const REDUCTION_LOW: u8 = (RS & 0xFF) as u8;
+    const SCALE_BANK: &'static [ScaleTable; 256] = &RS_SCALE_BANK;
+    const AFFINE_BANK: &'static [u64; 256] = &RS_AFFINE_BANK;
+}
+
+impl TestGf8Poly for Poly12D {
+    const POLY: u128 = 0x12D;
+    const REDUCTION_LOW: u8 = 0x2D;
+    const SCALE_BANK: &'static [ScaleTable; 256] = &POLY12D_SCALE_BANK;
+    const AFFINE_BANK: &'static [u64; 256] = &POLY12D_AFFINE_BANK;
+}
+
+impl TestGf8Poly for Poly187 {
+    const POLY: u128 = 0x187;
+    const REDUCTION_LOW: u8 = 0x87;
+    const SCALE_BANK: &'static [ScaleTable; 256] = &POLY187_SCALE_BANK;
+    const AFFINE_BANK: &'static [u64; 256] = &POLY187_AFFINE_BANK;
+}
+
+#[allow(dead_code)]
+struct PolyTag<const POLY: u128>;
+
+#[allow(dead_code)]
+trait Gf8PolyTag<const POLY: u128> {
+    type Field: TestGf8Poly;
+}
+
+impl Gf8PolyTag<0x11B> for PolyTag<0x11B> {
+    type Field = Aes8;
+}
+
+impl Gf8PolyTag<0x11D> for PolyTag<0x11D> {
+    type Field = Rs8;
+}
+
+impl Gf8PolyTag<0x12D> for PolyTag<0x12D> {
+    type Field = Poly12D;
+}
+
+impl Gf8PolyTag<0x187> for PolyTag<0x187> {
+    type Field = Poly187;
+}
+
+#[allow(dead_code)]
+type Gf8Field<const POLY: u128> = <PolyTag<POLY> as Gf8PolyTag<POLY>>::Field;
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[allow(dead_code)]
+fn prepare_gf8<F: TestGf8Poly>(coeff: Elem<F>) -> Prepared {
+    let idx = coeff.to_raw() as usize;
+    Prepared::from_raw(&F::SCALE_BANK[idx], F::AFFINE_BANK[idx])
+}
+
+#[allow(dead_code)]
+fn scale_table<F: TestGf8Poly>(coeff: Elem<F>) -> &'static ScaleTable {
+    &F::SCALE_BANK[coeff.to_raw() as usize]
+}
+
+#[allow(dead_code)]
+mod scalar {
+    use crate::field::{Elem, FieldBuffer};
+    use crate::kernel::{bytes, fallback};
+
+    pub(super) fn xor(dst: &mut [u8], src: &[u8]) {
+        bytes::xor(dst, src);
+    }
+
+    pub(super) fn mul_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+        fallback::mul_row::<F, true>(dst, coeff, src);
+    }
+
+    pub(super) fn mul_into<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+        fallback::mul_row::<F, false>(dst, coeff, src);
+    }
+
+    pub(super) fn mul_assign<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>) {
+        fallback::mul_assign::<F>(dst, coeff);
+    }
+
+    pub(super) fn mul_elementwise<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+        fallback::mul_elementwise_into::<F>(dst, a, b);
+    }
+
+    pub(super) fn mul_elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+        fallback::mul_elementwise_assign::<F>(dst, src);
+    }
+}
+
+#[allow(dead_code)]
+mod prime {
+    use crate::field::{Elem, FieldBuffer};
+    use crate::kernel::fallback;
+
+    pub(super) fn add_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+        fallback::add_assign::<F>(dst, src);
+    }
+
+    pub(super) fn sub_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+        fallback::sub_assign::<F>(dst, src);
+    }
+
+    pub(super) fn mul_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+        fallback::mul_row::<F, true>(dst, coeff, src);
+    }
+
+    pub(super) fn mul_into<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
+        fallback::mul_row::<F, false>(dst, coeff, src);
+    }
+
+    pub(super) fn mul_assign<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>) {
+        fallback::mul_assign::<F>(dst, coeff);
+    }
+
+    pub(super) fn mul_elementwise<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+        fallback::mul_elementwise_into::<F>(dst, a, b);
+    }
+
+    pub(super) fn add_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
+        fallback::add_scalar::<F, false>(dst, value);
+    }
+
+    pub(super) fn sub_assign_scalar<F: FieldBuffer>(dst: &mut [u8], value: Elem<F>) {
+        fallback::add_scalar::<F, true>(dst, value);
+    }
+}
+
+/// Independent Fan–Paar tower multiplication recurrence for oracle checks.
+#[allow(dead_code)]
+const fn fp_multiply(a: u64, b: u64, bits: u32) -> u64 {
+    if bits == 1 {
+        return (a & 1) & (b & 1);
+    }
+    let h = bits / 2;
+    let mask = (1u64 << h) - 1;
+    let a0 = a & mask;
+    let a1 = (a >> h) & mask;
+    let b0 = b & mask;
+    let b1 = (b >> h) & mask;
+    let c1 = 1u64 << (h / 2);
+    let p00 = fp_multiply(a0, b0, h);
+    let p11 = fp_multiply(a1, b1, h);
+    let ps = fp_multiply(a0 ^ a1, b0 ^ b1, h);
+    let mid = ps ^ p00 ^ p11;
+    let lo = p00 ^ p11;
+    let hi = mid ^ fp_multiply(p11, c1, h);
+    lo | (hi << h)
+}
 
 /// Resolve raw GF(2^8) terms into the prepared coefficient pairs the
 /// blocked matrix entries take; the sets stay alive across the body.
@@ -131,7 +483,7 @@ macro_rules! check_prepared_prefetch {
 /// Prefetch-boundary differential for the GFNI matrix row-group bodies.
 ///
 /// Row lengths sit just below, at, and just above
-/// [`MATRIX_PREFETCH_MIN`](crate::kernel::x86::gf8::MATRIX_PREFETCH_MIN),
+/// [`MATRIX_PREFETCH_MIN`](crate::kernel::x86_64::gf8::MATRIX_PREFETCH_MIN),
 /// so every case runs both the prefetching and the non-prefetching body
 /// across each row-group shape and term count. The accumulate and
 /// overwrite forms share each case against per-term scalar AXPY.
@@ -145,7 +497,7 @@ fn check_gfni_matrix_prefetch<E: Copy, F>(
 ) where
     F: Fn(&mut [u8], E, &[u8]),
 {
-    let floor = crate::kernel::x86::gf8::MATRIX_PREFETCH_MIN;
+    let floor = crate::kernel::x86_64::gf8::MATRIX_PREFETCH_MIN;
     for &row_len in &[floor - 32, floor, floor + 33] {
         for &nrows in &[1usize, 2, 3, 4, 6] {
             for nterms in [1usize, 4, 10] {
@@ -203,6 +555,8 @@ mod quad_mersenne31;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod tier_gate;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+mod v5_entries;
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 mod x86;
 
 /// Lengths covering: empty, sub-lane, exact lanes, lane+1, several unroll
@@ -215,21 +569,26 @@ const XOR_LENGTHS: &[usize] = fixtures::XOR_LENGTHS;
 
 /// GF(2^8) coefficients worth testing: the two short-circuits, the extremes,
 /// and a spread through the field.
-fn gf8_aes_coeffs() -> Vec<Elem<FiniteField<2, 8, Polynomial<AES>>>> {
+#[allow(dead_code)]
+fn gf8_aes_coeffs() -> Vec<Elem<Aes8>> {
     gf8_coeffs_of::<AES>()
 }
 
 /// The Reed–Solomon field coefficients, same byte spread under `0x11D`.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn gf8_rs_coeffs() -> Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>> {
+fn gf8_rs_coeffs() -> Vec<Elem<Rs8>> {
     gf8_coeffs_of::<RS>()
 }
 
-fn gf8_coeffs_of<const POLY: u128>() -> Vec<Elem<FiniteField<2, 8, Polynomial<POLY>>>> {
+#[allow(dead_code)]
+fn gf8_coeffs_of<const POLY: u128>() -> Vec<Elem<Gf8Field<POLY>>>
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     fixtures::GF8_DIFFERENTIAL_COEFFICIENTS
         .iter()
         .copied()
-        .map(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw)
+        .map(Elem::<Gf8Field<POLY>>::from_raw)
         .collect()
 }
 
@@ -238,48 +597,18 @@ fn gf8_coeffs_of<const POLY: u128>() -> Vec<Elem<FiniteField<2, 8, Polynomial<PO
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 const DELTA_BYTE: u8 = 0x20;
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[allow(dead_code)]
 fn delta_table() -> &'static ScaleTable {
-    scale_table(Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x20))
+    scale_table(Elem::<Aes8>::from_raw(0x20))
 }
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-const AES_REDUCTION: u8 = Polynomial::<AES>::REDUCTION_LOW;
-
-/// A custom degree-16 extension over the Reed-Solomon base: the relation
-/// `t^2 + 2*t + 0x80` (the absolute trace of `0x80 / 2^2` is one). It is
-/// not a pinned presentation, so every bulk operation routes through the
-/// typed scalar fallback and `backend_for` reports `Scalar`.
-#[derive(Clone, Copy)]
-pub(crate) struct RsExtension;
-
-impl crate::field::ExtensionSpec<2> for RsExtension {
-    type Base = FiniteField<2, 8, Polynomial<RS>>;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "GF(2^16)/0x11D";
-    const RELATION: Relation = Relation::from_binary_words::<Self::Base>(&[0x80, 2]);
-}
-
-pub(crate) type RsExtField = FiniteField<2, 16, crate::field::extension::Extension<RsExtension, 2>>;
-#[allow(dead_code)]
-pub(crate) type RsExtElem = Elem<RsExtField>;
-
-/// A custom degree-16 extension over the AES base with a non-unit linear
-/// coefficient: `t^2 + 2*t + 0x01`.
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-pub(crate) struct AesExtension;
-
-impl crate::field::ExtensionSpec<2> for AesExtension {
-    type Base = FiniteField<2, 8, Polynomial<AES>>;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "GF(2^16)/0x11B/A2";
-    const RELATION: Relation = Relation::from_binary_words::<Self::Base>(&[0x01, 2]);
-}
+const AES_REDUCTION: u8 = Aes8::REDUCTION_LOW;
 
 #[allow(dead_code)]
-pub(crate) type AesExtField =
-    FiniteField<2, 16, crate::field::extension::Extension<AesExtension, 2>>;
+type RsExtElem = Elem<RsExtField>;
+
 #[allow(dead_code)]
-pub(crate) type AesExtElem = Elem<AesExtField>;
+type AesExtElem = Elem<AesExtField>;
 
 /// GF(2^16) coefficients: pure base-field, pure extension, and mixed. The
 /// extension kernels have distinct code paths for the `same` and `cross` factors,
@@ -310,9 +639,10 @@ const GATHER_LENGTHS: &[usize] = fixtures::GATHER_LENGTHS;
 
 /// Compare a GF(2^8) `mul_add` kernel against the reference at every length
 /// and coefficient.
-fn check_gf8_mul_add<const POLY: u128>(
+#[allow(dead_code)]
+fn check_gf8_mul_add<F: TestGf8Poly>(
     name: &str,
-    coeffs: &[Elem<FiniteField<2, 8, Polynomial<POLY>>>],
+    coeffs: &[Elem<F>],
     kernel: impl Fn(&mut [u8], &ScaleTable, &[u8]),
 ) {
     for &len in LENGTHS {
@@ -321,15 +651,16 @@ fn check_gf8_mul_add<const POLY: u128>(
             let mut got = noise(len, 0x62);
             let mut want = got.clone();
             kernel(&mut got, scale_table(coeff), &src);
-            scalar::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, coeff, &src);
+            scalar::mul_add::<F>(&mut want, coeff, &src);
             assert_eq!(got, want, "{name}: len {len}, coeff {coeff:?}");
         }
     }
 }
 
-fn check_gf8_mul_assign<const POLY: u128>(
+#[allow(dead_code)]
+fn check_gf8_mul_assign<F: TestGf8Poly>(
     name: &str,
-    coeffs: &[Elem<FiniteField<2, 8, Polynomial<POLY>>>],
+    coeffs: &[Elem<F>],
     kernel: impl Fn(&mut [u8], &ScaleTable),
 ) {
     for &len in LENGTHS {
@@ -337,7 +668,7 @@ fn check_gf8_mul_assign<const POLY: u128>(
             let mut got = noise(len, 0x73);
             let mut want = got.clone();
             kernel(&mut got, scale_table(coeff));
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, coeff);
+            scalar::mul_assign::<F>(&mut want, coeff);
             assert_eq!(got, want, "{name}: len {len}, coeff {coeff:?}");
         }
     }
@@ -371,9 +702,9 @@ fn check_gf16_mul_assign_tables(name: &str, kernel: impl Fn(&mut [u8], &TowerTab
 }
 
 #[allow(dead_code)]
-fn check_gf8_mul_into<const POLY: u128>(
+fn check_gf8_mul_into<F: TestGf8Poly>(
     name: &str,
-    coeffs: &[Elem<FiniteField<2, 8, Polynomial<POLY>>>],
+    coeffs: &[Elem<F>],
     kernel: impl Fn(&mut [u8], &ScaleTable, &[u8]),
 ) {
     for &len in LENGTHS {
@@ -384,7 +715,7 @@ fn check_gf8_mul_into<const POLY: u128>(
             let mut got = noise(len, 0x147);
             let mut want = src.clone();
             kernel(&mut got, scale_table(coeff), &src);
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, coeff);
+            scalar::mul_assign::<F>(&mut want, coeff);
             assert_eq!(got, want, "{name}: len {len}, coeff {coeff:?}");
         }
     }
@@ -568,58 +899,50 @@ fn check_gather_aligned<E: Copy, F>(
 /// between the two sweeps the blocked kernels below see all 65 536 products
 /// outright.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn for_each_gf8_coeff<const POLY: u128>(
-    case: impl FnMut(Elem<FiniteField<2, 8, Polynomial<POLY>>>, &[u8]),
-) {
+fn for_each_gf8_coeff<F: TestGf8Poly>(case: impl FnMut(Elem<F>, &[u8])) {
     let mut case = case;
     for &len in LENGTHS {
         let src = noise(len, 0x51);
         for c in 0..=u8::MAX {
-            case(
-                Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(c),
-                &src,
-            );
+            case(Elem::<F>::from_raw(c), &src);
         }
     }
     let every_byte: Vec<u8> = (0..=u8::MAX).collect();
     for c in 0..=u8::MAX {
-        case(
-            Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(c),
-            &every_byte,
-        );
+        case(Elem::<F>::from_raw(c), &every_byte);
     }
 }
 
 /// Exhaustive `mul_add` sweep through `prepare`'s coefficient form — the raw
-/// element for the blocked single-buffer entries, [`Prepared`](crate::kernel::gf8::Prepared)
+/// element for the blocked single-buffer entries, [`Prepared`](crate::kernel::x86_64::gf8::Prepared)
 /// for the form dispatch hands them.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn check_gf8_exhaustive_mul_add<C: Copy + core::fmt::Debug, const POLY: u128>(
+fn check_gf8_exhaustive_mul_add<C: Copy + core::fmt::Debug, F: TestGf8Poly>(
     name: &str,
-    prepare: impl Fn(Elem<FiniteField<2, 8, Polynomial<POLY>>>) -> C,
+    prepare: impl Fn(Elem<F>) -> C,
     kernel: impl Fn(&mut [u8], C, &[u8]),
 ) {
     for_each_gf8_coeff(|coeff, src| {
         let mut got = noise(src.len(), 0x62);
         let mut want = got.clone();
         kernel(&mut got, prepare(coeff), src);
-        scalar::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, coeff, src);
+        scalar::mul_add::<F>(&mut want, coeff, src);
         assert_eq!(got, want, "{name}: len {}, coeff {coeff:?}", src.len());
     });
 }
 
 /// Exhaustive `mul_assign` sweep through `prepare`'s coefficient form.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn check_gf8_exhaustive_mul_assign<C: Copy + core::fmt::Debug, const POLY: u128>(
+fn check_gf8_exhaustive_mul_assign<C: Copy + core::fmt::Debug, F: TestGf8Poly>(
     name: &str,
-    prepare: impl Fn(Elem<FiniteField<2, 8, Polynomial<POLY>>>) -> C,
+    prepare: impl Fn(Elem<F>) -> C,
     kernel: impl Fn(&mut [u8], C),
 ) {
     for_each_gf8_coeff(|coeff, src| {
         let mut got = noise(src.len(), 0x73);
         let mut want = got.clone();
         kernel(&mut got, prepare(coeff));
-        scalar::mul_assign::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, coeff);
+        scalar::mul_assign::<F>(&mut want, coeff);
         assert_eq!(got, want, "{name}: len {}, coeff {coeff:?}", src.len());
     });
 }
@@ -627,28 +950,31 @@ fn check_gf8_exhaustive_mul_assign<C: Copy + core::fmt::Debug, const POLY: u128>
 /// Exhaustive `mul_into` sweep through `prepare`'s coefficient form: the
 /// destination carries noise the fused kernel must overwrite.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn check_gf8_exhaustive_mul_into<C: Copy + core::fmt::Debug, const POLY: u128>(
+fn check_gf8_exhaustive_mul_into<C: Copy + core::fmt::Debug, F: TestGf8Poly>(
     name: &str,
-    prepare: impl Fn(Elem<FiniteField<2, 8, Polynomial<POLY>>>) -> C,
+    prepare: impl Fn(Elem<F>) -> C,
     kernel: impl Fn(&mut [u8], C, &[u8]),
 ) {
     for_each_gf8_coeff(|coeff, src| {
         let mut got = noise(src.len(), 0x147);
         let mut want = src.to_vec();
         kernel(&mut got, prepare(coeff), src);
-        scalar::mul_assign::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, coeff);
+        scalar::mul_assign::<F>(&mut want, coeff);
         assert_eq!(got, want, "{name}: len {}, coeff {coeff:?}", src.len());
     });
 }
 #[allow(dead_code)]
-fn check_gf8_elementwise<const POLY: u128>(name: &str, kernel: impl Fn(&mut [u8], &[u8], &[u8])) {
+fn check_gf8_elementwise<const POLY: u128>(name: &str, kernel: impl Fn(&mut [u8], &[u8], &[u8]))
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     for &len in LENGTHS {
         let a = noise(len, 0xf2);
         let b = noise(len, 0x103);
         let mut got = vec![0; len];
         let mut want = vec![0; len];
         kernel(&mut got, &a, &b);
-        scalar::mul_elementwise::<FiniteField<2, 8, Polynomial<POLY>>>(&mut want, &a, &b);
+        scalar::mul_elementwise::<Gf8Field<POLY>>(&mut want, &a, &b);
         assert_eq!(got, want, "{name}: len {len}");
     }
 }
@@ -752,19 +1078,22 @@ fn check_tower_mul_into<E: Copy + core::fmt::Debug>(
 
 #[allow(dead_code)]
 #[allow(clippy::cast_possible_truncation)]
-fn gf8_coeff_at<const POLY: u128>(j: usize) -> Elem<FiniteField<2, 8, Polynomial<POLY>>> {
+fn gf8_coeff_at<const POLY: u128>(j: usize) -> Elem<Gf8Field<POLY>>
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     // Includes 0 and 1 as j sweeps, which is what we want: the blocked
     // kernels must handle degenerate coefficients per row, not per call.
-    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw((j as u8).wrapping_mul(29))
+    Elem::<Gf8Field<POLY>>::from_raw((j as u8).wrapping_mul(29))
 }
 
 #[allow(dead_code)]
 #[allow(clippy::cast_possible_truncation)]
-fn gf8_coeff_at2<const POLY: u128>(
-    t: usize,
-    j: usize,
-) -> Elem<FiniteField<2, 8, Polynomial<POLY>>> {
-    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(((t * 31 + j * 29) % 256) as u8)
+fn gf8_coeff_at2<const POLY: u128>(t: usize, j: usize) -> Elem<Gf8Field<POLY>>
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
+    Elem::<Gf8Field<POLY>>::from_raw(((t * 31 + j * 29) % 256) as u8)
 }
 
 #[allow(dead_code)]
@@ -780,12 +1109,11 @@ fn gf16_coeff_at2(t: usize, j: usize) -> Elem<Rijndael16Field> {
 }
 
 #[allow(dead_code)]
-fn gf8_reference<const POLY: u128>(
-    dst: &mut [u8],
-    coeff: Elem<FiniteField<2, 8, Polynomial<POLY>>>,
-    src: &[u8],
-) {
-    scalar::mul_add::<FiniteField<2, 8, Polynomial<POLY>>>(dst, coeff, src);
+fn gf8_reference<const POLY: u128>(dst: &mut [u8], coeff: Elem<Gf8Field<POLY>>, src: &[u8])
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
+    scalar::mul_add::<Gf8Field<POLY>>(dst, coeff, src);
 }
 
 #[allow(dead_code)]
@@ -835,8 +1163,7 @@ fn fp_mul_add(dst: &mut [u8], coeff: u64, src: &[u8], bits: u32) {
     for (d, s) in dst.chunks_exact_mut(width).zip(src.chunks_exact(width)) {
         let mut word = [0u8; 8];
         word[..width].copy_from_slice(s);
-        let product =
-            crate::field::binary::tower::fp_multiply(u64::from_le_bytes(word), coeff, bits);
+        let product = fp_multiply(u64::from_le_bytes(word), coeff, bits);
         let mut acc = [0u8; 8];
         acc[..width].copy_from_slice(d);
         let summed = u64::from_le_bytes(acc) ^ product;
@@ -851,8 +1178,7 @@ fn fp_mul_assign(dst: &mut [u8], coeff: u64, bits: u32) {
     for d in dst.chunks_exact_mut(width) {
         let mut word = [0u8; 8];
         word[..width].copy_from_slice(d);
-        let scaled =
-            crate::field::binary::tower::fp_multiply(u64::from_le_bytes(word), coeff, bits);
+        let scaled = fp_multiply(u64::from_le_bytes(word), coeff, bits);
         d.copy_from_slice(&scaled.to_le_bytes()[..width]);
     }
 }
@@ -1086,20 +1412,29 @@ fn gf64_into_reference(dst: &mut [u8], coeff: Elem<Rijndael64Field>, src: &[u8])
 
 #[test]
 fn scalar_nibble_paths_match_the_generic_reference() {
-    check_gf8_mul_add("gf8 nibble", &gf8_aes_coeffs(), |dst, table, src| {
-        super::gf8::mul_add_nibble(dst, table, src);
-    });
-    check_gf8_mul_assign(
-        "gf8 nibble",
-        &gf8_aes_coeffs(),
-        super::gf8::mul_assign_nibble,
-    );
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    {
+        check_gf8_mul_add("gf8 nibble", &gf8_aes_coeffs(), |dst, table, src| {
+            x86_64::gf8::mul_add_nibble(dst, table, src);
+        });
+        check_gf8_mul_assign(
+            "gf8 nibble",
+            &gf8_aes_coeffs(),
+            x86_64::gf8::mul_assign_nibble,
+        );
+    }
     for &len in LENGTHS {
         let src = noise(len, 0xea);
         for coeff in gf16_coeffs() {
             let mut got = noise(len, 0xfb);
             let mut want = got.clone();
-            super::gf16::mul_add_scalar(&mut got, &TowerTables::new(coeff), &src);
+            let prep = <Rijndael16Field as KernelDispatch>::prepare(RawDispatch, coeff);
+            <Rijndael16Field as KernelDispatch>::mul_row::<true>(
+                RawDispatch,
+                &mut got,
+                &prep,
+                &src,
+            );
             scalar::mul_add::<Rijndael16Field>(&mut want, coeff, &src);
             assert_eq!(got, want, "gf16 scalar: len {len}, coeff {coeff:?}");
         }
@@ -1110,25 +1445,23 @@ fn scalar_nibble_paths_match_the_generic_reference() {
 /// entries take.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[allow(dead_code)]
-fn prepared_coeffs<const POLY: u128>(
-    coeffs: &[Elem<FiniteField<2, 8, Polynomial<POLY>>>],
-) -> Vec<Prepared> {
-    coeffs.iter().map(|&c| Prepared::new(c)).collect()
+fn prepared_coeffs<F: TestGf8Poly>(coeffs: &[Elem<F>]) -> Vec<Prepared> {
+    coeffs.iter().map(|&c| prepare_gf8(c)).collect()
 }
 
-/// A [`Matrix`](crate::kernel::Matrix) of prepared coefficients over raw
+/// A [`Matrix`](crate::kernel::matrix_provider::Matrix) of prepared coefficients over raw
 /// element terms, resolving each coefficient on construction: the provider
 /// shape the dispatch layer hands the blocked matrix entries.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[allow(dead_code)]
-struct PreparedMatrix<'a, const POLY: u128> {
+struct PreparedMatrix<'a> {
     sets: Vec<Vec<Prepared>>,
     srcs: Vec<&'a [u8]>,
 }
 
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[allow(dead_code)]
-impl<const POLY: u128> crate::kernel::Matrix<Prepared> for PreparedMatrix<'_, POLY> {
+impl Matrix<Prepared> for PreparedMatrix<'_> {
     fn len(&self) -> usize {
         self.srcs.len()
     }
@@ -1146,9 +1479,7 @@ impl<const POLY: u128> crate::kernel::Matrix<Prepared> for PreparedMatrix<'_, PO
 #[allow(dead_code)]
 // Term geometry nests the unified element spelling; the slices stay slices.
 #[allow(clippy::type_complexity)]
-fn prepared_matrix<'a, const POLY: u128>(
-    terms: &[(&'a [Elem<FiniteField<2, 8, Polynomial<POLY>>>], &'a [u8])],
-) -> PreparedMatrix<'a, POLY> {
+fn prepared_matrix<'a, F: TestGf8Poly>(terms: &[(&'a [Elem<F>], &'a [u8])]) -> PreparedMatrix<'a> {
     PreparedMatrix {
         sets: terms
             .iter()
@@ -1163,10 +1494,10 @@ fn prepared_matrix<'a, const POLY: u128>(
 /// both sides start from the canonical bytes the kernels are contracted
 /// to produce.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn prime_fixtures<F: crate::field::FieldBuffer>(len: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+fn prime_fixtures<F: FieldBuffer>(len: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let canon = |buf: &mut Vec<u8>| {
         let z = vec![0u8; buf.len()];
-        crate::kernel::prime::add_assign::<F>(buf, &z);
+        fallback::add_assign::<F>(buf, &z);
     };
     let mut src = noise(len, 0xa1);
     canon(&mut src);
@@ -1180,7 +1511,7 @@ fn prime_fixtures<F: crate::field::FieldBuffer>(len: usize) -> (Vec<u8>, Vec<u8>
 /// Runs one prime entry's differential at every length: the entry writes
 /// `got`, the portable reference writes `want`, both starting from `base`.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-fn drive_prime_len<F: crate::field::FieldBuffer>(
+fn drive_prime_len<F: FieldBuffer>(
     lens: &[usize],
     mut check: impl FnMut(&mut Vec<u8>, &mut Vec<u8>, &[u8], &[u8], &[u8]),
     label: &str,
@@ -1228,13 +1559,19 @@ fn default_gather_kernels_zero_the_destination_on_empty_terms() {
     // the defaulted prepared `mul_into_gather_with` empty arm (the scalar
     // and Fan-Paar fields) does the same.
     let mut dst = noise(16, 0x5a);
-    <Goldilocks as KernelDispatch>::mul_into_gather(RawDispatch, &mut dst, &[], &[]);
+    let empty_gld: &[Elem<Goldilocks>] = &[];
+    <Goldilocks as KernelDispatch>::gather::<false, _>(RawDispatch, &mut dst, &empty_gld, &[]);
     assert!(dst.iter().all(|&b| b == 0), "empty terms must zero dst");
     let mut dst = noise(16, 0x5b);
-    <FanPaar32Field as KernelDispatch>::mul_into_gather(RawDispatch, &mut dst, &[], &[]);
+    let empty_fp32: &[Elem<FanPaar32Field>] = &[];
+    <FanPaar32Field as KernelDispatch>::gather::<false, _>(RawDispatch, &mut dst, &empty_fp32, &[]);
     assert!(dst.iter().all(|&b| b == 0), "empty terms must zero dst");
     let mut dst = noise(16, 0x66);
-    <FanPaar8Field as KernelDispatch>::mul_into_gather_with(RawDispatch, &mut dst, &[], &[]);
+    let empty_fp8 = TestPreparedCoeffs::<FanPaar8Field> {
+        values: &[],
+        prepared: &[],
+    };
+    <FanPaar8Field as KernelDispatch>::gather::<false, _>(RawDispatch, &mut dst, &empty_fp8, &[]);
     assert!(dst.iter().all(|&b| b == 0), "empty terms must zero dst");
 }
 
@@ -1257,10 +1594,10 @@ fn check_binary_broadcast_dispatch<F: crate::field::FieldBuffer>(values: &[Elem<
             }
             let prepared = F::prepare(RawDispatch, v);
             let mut got = base.clone();
-            <F as KernelDispatch>::add_assign_scalar(RawDispatch, &mut got, &prepared);
+            <F as KernelDispatch>::add_scalar::<false>(RawDispatch, &mut got, &prepared);
             assert_eq!(got, want, "{} add_assign_scalar broadcast", F::NAME);
             let mut got = base.clone();
-            <F as KernelDispatch>::sub_assign_scalar(RawDispatch, &mut got, &prepared);
+            <F as KernelDispatch>::add_scalar::<true>(RawDispatch, &mut got, &prepared);
             assert_eq!(got, want, "{} sub_assign_scalar broadcast", F::NAME);
         }
     }
@@ -1277,15 +1614,15 @@ fn binary_broadcast_dispatch_matches_reference_and_reports_backend() {
         "binary broadcast dispatch backend: {:?}",
         crate::kernel::backend()
     );
-    check_binary_broadcast_dispatch::<FiniteField<2, 8, Polynomial<AES>>>(&[
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0),
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(1),
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53),
+    check_binary_broadcast_dispatch::<Aes8>(&[
+        Elem::<Aes8>::from_raw(0),
+        Elem::<Aes8>::from_raw(1),
+        Elem::<Aes8>::from_raw(0x53),
     ]);
-    check_binary_broadcast_dispatch::<FiniteField<2, 8, Polynomial<RS>>>(&[
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0),
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(1),
-        Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0x53),
+    check_binary_broadcast_dispatch::<Rs8>(&[
+        Elem::<Rs8>::from_raw(0),
+        Elem::<Rs8>::from_raw(1),
+        Elem::<Rs8>::from_raw(0x53),
     ]);
     check_binary_broadcast_dispatch::<Rijndael16Field>(&[
         Elem::<Rijndael16Field>::from_raw(0),

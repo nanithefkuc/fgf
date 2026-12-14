@@ -1,0 +1,18 @@
+[package]
+name = "fgf-macros"
+version = "5.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.93"
+description = "Internal procedural macros for fgf; no public stability guarantee"
+license = "MIT"
+repository = "https://github.com/nanithefkuc/fgf"
+include = ["src/**", "/Cargo.toml"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+fgf-core = { version = "=5.0.0-alpha.0", path = "../fgf-core" }
+proc-macro2 = "1"
+syn = { version = "2", features = ["full"] }
+quote = "1"

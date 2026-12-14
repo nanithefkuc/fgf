@@ -1,36 +1,44 @@
-//! The radix-2 DIT butterfly stage surface: unprepared and prepared stages
-//! over the binary, prime, and packed-extension presentations the stage
-//! route serves, plus the prepared coefficient window borrow.
-//!
-//! Oracles are independent per-lane `Elem` arithmetic on small fixtures
-//! outside every timed region; steady bodies operate on preallocated packed
-//! buffers whose lanes stay canonical across repeated calls. Prepared-form
-//! cases build their `CoeffVec` outside the timed body.
+//! The fused radix-2 DIT and DIF butterfly surface (paired-row and
+//! row-batched, unprepared and prepared) plus the prepared coefficient
+//! window borrow.
 
 use std::hint::black_box;
 
-use fgf::{Elem, FieldBuffer, FieldElem, ops};
+use fgf::{Elem, FieldBuffer, FieldElem, Nat, ops};
 
 use crate::fields::{self, for_each_field};
 use crate::fixture;
 use crate::registry::{self, Case, Scope};
 use crate::scalar::seed_for;
 
-const API_BUTTERFLY: &[&str] = &["fgf::ops::butterfly_dit_stage"];
-const API_BUTTERFLY_PREPARED: &[&str] = &[
-    "fgf::ops::butterfly_dit_stage_with",
+const API_DIT_ASSIGN: &[&str] = &["fgf::ops::butterfly_dit_assign"];
+const API_DIT_ASSIGN_WITH: &[&str] = &[
+    "fgf::ops::butterfly_dit_assign_with",
+    "fgf::ops::Coeff::new",
+];
+const API_DIF_ASSIGN: &[&str] = &["fgf::ops::butterfly_dif_assign"];
+const API_DIF_ASSIGN_WITH: &[&str] = &[
+    "fgf::ops::butterfly_dif_assign_with",
+    "fgf::ops::Coeff::new",
+];
+const API_DIT_ROWS: &[&str] = &["fgf::ops::butterfly_dit_assign_rows"];
+const API_DIT_ROWS_WITH: &[&str] = &[
+    "fgf::ops::butterfly_dit_assign_rows_with",
+    "fgf::ops::CoeffVec::new",
+];
+const API_DIF_ROWS: &[&str] = &["fgf::ops::butterfly_dif_assign_rows"];
+const API_DIF_ROWS_WITH: &[&str] = &[
+    "fgf::ops::butterfly_dif_assign_rows_with",
     "fgf::ops::CoeffVec::new",
 ];
 const API_SLICE: &[&str] = &["fgf::ops::CoeffVecRef::slice", "fgf::ops::CoeffVec::new"];
 
-/// Twiddle count: eight pairs per block, one block per stage call.
+/// Twiddle count for row-batched butterfly cases.
 const HALF: usize = 8;
 
-/// Deterministic twiddle elements excluding the shortcut values.
+/// Deterministic twiddle elements excluding the shortcut values where possible.
 fn twiddles<F: FieldBuffer>(label: &str) -> Vec<Elem<F>> {
-    if F::ORDER == 2 {
-        // The two-element field has no non-shortcut value; the unit
-        // twiddle folds, which is the route this panel measures there.
+    if F::ORDER == Nat::from_u64(2) {
         return vec![<Elem<F> as FieldElem>::ONE; HALF];
     }
     let mut seed = seed_for(label);
@@ -46,131 +54,336 @@ fn twiddles<F: FieldBuffer>(label: &str) -> Vec<Elem<F>> {
         .collect()
 }
 
-/// Stage geometry: `HALF` low and `HALF` high rows of `row_bytes` each.
-fn stage_bytes(row_bytes: usize) -> usize {
-    2 * HALF * row_bytes
-}
-
-/// Independent butterfly expectation over decoded elements.
-fn expectation<F: FieldBuffer>(rows: &[u8], twiddles: &[Elem<F>], row_bytes: usize) -> Vec<u8> {
-    let mut want = rows.to_vec();
-    for block in want.chunks_exact_mut(stage_bytes(row_bytes)) {
-        let (lows, highs) = block.split_at_mut(stage_bytes(row_bytes) / 2);
-        for ((low, high), &t) in lows
-            .chunks_exact_mut(row_bytes)
-            .zip(highs.chunks_exact_mut(row_bytes))
-            .zip(twiddles)
-        {
-            for (l, h) in low
+fn pair_expectation<F: FieldBuffer>(
+    lo: &[u8],
+    hi: &[u8],
+    t: Elem<F>,
+    dit: bool,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut want_lo = vec![0u8; lo.len()];
+    let mut want_hi = vec![0u8; hi.len()];
+    for ((l_in, h_in), (l_out, h_out)) in lo
+        .chunks_exact(F::BYTES)
+        .zip(hi.chunks_exact(F::BYTES))
+        .zip(
+            want_lo
                 .chunks_exact_mut(F::BYTES)
-                .zip(high.chunks_exact_mut(F::BYTES))
-            {
-                let u = <F as FieldBuffer>::decode(l);
-                let v = <F as FieldBuffer>::decode(h);
-                let w = v.mul(t);
-                <F as FieldBuffer>::encode(l, u.add(w));
-                <F as FieldBuffer>::encode(h, u.sub(w));
-            }
+                .zip(want_hi.chunks_exact_mut(F::BYTES)),
+        )
+    {
+        let u = <F as FieldBuffer>::decode(l_in);
+        let v = <F as FieldBuffer>::decode(h_in);
+        if dit {
+            let w = v * t;
+            <F as FieldBuffer>::encode(l_out, u + w);
+            <F as FieldBuffer>::encode(h_out, u - w);
+        } else {
+            <F as FieldBuffer>::encode(l_out, u + v);
+            <F as FieldBuffer>::encode(h_out, t * (u - v));
         }
     }
-    want
+    (want_lo, want_hi)
+}
+
+fn rows_expectation<F: FieldBuffer>(
+    lo: &[u8],
+    hi: &[u8],
+    twiddles: &[Elem<F>],
+    row_bytes: usize,
+    dit: bool,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut want_lo = vec![0u8; lo.len()];
+    let mut want_hi = vec![0u8; hi.len()];
+    for ((l_row, h_row), ((wl_row, wh_row), &t)) in lo
+        .chunks_exact(row_bytes)
+        .zip(hi.chunks_exact(row_bytes))
+        .zip(
+            want_lo
+                .chunks_exact_mut(row_bytes)
+                .zip(want_hi.chunks_exact_mut(row_bytes))
+                .zip(twiddles),
+        )
+    {
+        let (el, eh) = pair_expectation::<F>(l_row, h_row, t, dit);
+        wl_row.copy_from_slice(&el);
+        wh_row.copy_from_slice(&eh);
+    }
+    (want_lo, want_hi)
 }
 
 macro_rules! butterfly_panel {
     ($label:literal, $F:ty, $row_bytes:literal) => {{
         const FIELD: &str = $label;
         const ELEM_BYTES: usize = <$F as FieldBuffer>::BYTES;
-        // Presentations whose lane width cannot tile the 64-byte row run no
-        // stage panel; the bulk panel covers their portable surface.
         const TILE: bool = matches!(ELEM_BYTES, 1 | 2 | 4 | 8);
-        const SAMPLE_LANES: usize = 2 * HALF * (ROW_BYTES / ELEM_BYTES);
         const ROW_BYTES: usize = $row_bytes;
-        let panel_lanes = stage_bytes(ROW_BYTES) / ELEM_BYTES;
-        if !TILE {
-            // The bulk panel covers a non-tiling presentation's surface.
-        } else {
-            let panel_twiddles = twiddles::<$F>(FIELD);
-            let panel_vector = ops::CoeffVec::<$F>::new(&panel_twiddles);
-            let panel_view = panel_vector.as_ref();
-            {
-                let sample = fixture::packed::<$F>(SAMPLE_LANES, seed_for(FIELD));
-                let want = expectation::<$F>(&sample, &panel_twiddles, ROW_BYTES);
-                let mut got = sample;
-                ops::butterfly_dit_stage::<$F>(&mut got, ROW_BYTES, &panel_twiddles);
-                fixture::assert_bytes_equal(concat!("butterfly-stage/", $label), &got, &want);
-                let mut got_prepared = fixture::packed::<$F>(SAMPLE_LANES, seed_for(FIELD));
-                ops::butterfly_dit_stage_with::<$F>(&mut got_prepared, ROW_BYTES, panel_view);
-                fixture::assert_bytes_equal(
-                    concat!("butterfly-stage-prepared/", $label),
-                    &got_prepared,
-                    &want,
-                );
-            }
+        const ROW_LANES: usize = ROW_BYTES / ELEM_BYTES;
+        const PAIR_BYTES: usize = 2 * HALF * ROW_BYTES;
+        const TOTAL_ROW_LANES: usize = HALF * ROW_LANES;
+        if TILE {
+            let pair_lanes = 2 * ROW_LANES;
 
+            // Paired-row DIT (unprepared + prepared)
             registry::add(Case {
-                case: format!("butterfly-stage/{FIELD}"),
-                api: API_BUTTERFLY,
+                case: format!("butterfly-dit-assign/{FIELD}"),
+                api: API_DIT_ASSIGN,
                 field: FIELD.to_string(),
-                operation: "butterfly-dit-stage".to_string(),
+                operation: "butterfly-dit-assign".to_string(),
                 scope: Scope::Steady,
-                bytes: stage_bytes(ROW_BYTES),
-                lanes: panel_lanes,
+                bytes: 2 * ROW_BYTES,
+                lanes: pair_lanes,
                 sources: 0,
-                destinations: 1,
+                destinations: 2,
                 control: false,
                 phase: None,
                 run: |case, ctx| {
-                    let lanes = case.lanes;
-                    let mut rows = fixture::packed::<$F>(lanes, seed_for(&case.case));
-                    let twiddles = twiddles::<$F>(FIELD);
-                    {
-                        let sample = fixture::packed::<$F>(SAMPLE_LANES, seed_for(&case.case));
-                        let want = expectation::<$F>(&sample, &twiddles, ROW_BYTES);
-                        let mut got = sample;
-                        ops::butterfly_dit_stage::<$F>(&mut got, ROW_BYTES, &twiddles);
-                        fixture::assert_bytes_equal(&case.case, &got, &want);
-                    }
+                    let t = twiddles::<$F>(FIELD)[0];
+                    let mut lo = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) = pair_expectation::<$F>(&lo, &hi, t, true);
+                    ops::butterfly_dit_assign::<$F>(&mut lo, &mut hi, t);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
                     let backend = fields::backend_name::<$F>();
                     registry::time(case, ctx, &backend, || {
-                        ops::butterfly_dit_stage::<$F>(
-                            black_box(&mut rows),
-                            ROW_BYTES,
-                            black_box(&twiddles),
-                        );
-                        fixture::observe(rows.len());
+                        ops::butterfly_dit_assign::<$F>(black_box(&mut lo), black_box(&mut hi), t);
+                        fixture::observe(lo.len() + hi.len());
                     });
                 },
             });
 
             registry::add(Case {
-                case: format!("butterfly-stage-prepared/{FIELD}"),
-                api: API_BUTTERFLY_PREPARED,
+                case: format!("butterfly-dit-assign-prepared/{FIELD}"),
+                api: API_DIT_ASSIGN_WITH,
                 field: FIELD.to_string(),
-                operation: "butterfly-dit-stage-prepared".to_string(),
+                operation: "butterfly-dit-assign-prepared".to_string(),
                 scope: Scope::Steady,
-                bytes: stage_bytes(ROW_BYTES),
-                lanes: panel_lanes,
+                bytes: 2 * ROW_BYTES,
+                lanes: pair_lanes,
                 sources: 0,
-                destinations: 1,
+                destinations: 2,
                 control: false,
                 phase: None,
                 run: |case, ctx| {
-                    let lanes = case.lanes;
-                    let mut rows = fixture::packed::<$F>(lanes, seed_for(&case.case));
-                    let twiddles = twiddles::<$F>(FIELD);
-                    let vector = ops::CoeffVec::<$F>::new(&twiddles);
-                    let view = vector.as_ref();
-                    {
-                        let sample = fixture::packed::<$F>(SAMPLE_LANES, seed_for(&case.case));
-                        let want = expectation::<$F>(&sample, &twiddles, ROW_BYTES);
-                        let mut got = sample;
-                        ops::butterfly_dit_stage_with::<$F>(&mut got, ROW_BYTES, view);
-                        fixture::assert_bytes_equal(&case.case, &got, &want);
-                    }
+                    let t = twiddles::<$F>(FIELD)[0];
+                    let prep = ops::Coeff::<$F>::new(t);
+                    let mut lo = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) = pair_expectation::<$F>(&lo, &hi, t, true);
+                    ops::butterfly_dit_assign_with::<$F>(&mut lo, &mut hi, &prep);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
                     let backend = fields::backend_name::<$F>();
                     registry::time(case, ctx, &backend, || {
-                        ops::butterfly_dit_stage_with::<$F>(black_box(&mut rows), ROW_BYTES, view);
-                        fixture::observe(rows.len());
+                        ops::butterfly_dit_assign_with::<$F>(
+                            black_box(&mut lo),
+                            black_box(&mut hi),
+                            &prep,
+                        );
+                        fixture::observe(lo.len() + hi.len());
+                    });
+                },
+            });
+
+            // Paired-row DIF (unprepared + prepared)
+            registry::add(Case {
+                case: format!("butterfly-dif-assign/{FIELD}"),
+                api: API_DIF_ASSIGN,
+                field: FIELD.to_string(),
+                operation: "butterfly-dif-assign".to_string(),
+                scope: Scope::Steady,
+                bytes: 2 * ROW_BYTES,
+                lanes: pair_lanes,
+                sources: 0,
+                destinations: 2,
+                control: false,
+                phase: None,
+                run: |case, ctx| {
+                    let t = twiddles::<$F>(FIELD)[0];
+                    let mut lo = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) = pair_expectation::<$F>(&lo, &hi, t, false);
+                    ops::butterfly_dif_assign::<$F>(&mut lo, &mut hi, t);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
+                    let backend = fields::backend_name::<$F>();
+                    registry::time(case, ctx, &backend, || {
+                        ops::butterfly_dif_assign::<$F>(black_box(&mut lo), black_box(&mut hi), t);
+                        fixture::observe(lo.len() + hi.len());
+                    });
+                },
+            });
+
+            registry::add(Case {
+                case: format!("butterfly-dif-assign-prepared/{FIELD}"),
+                api: API_DIF_ASSIGN_WITH,
+                field: FIELD.to_string(),
+                operation: "butterfly-dif-assign-prepared".to_string(),
+                scope: Scope::Steady,
+                bytes: 2 * ROW_BYTES,
+                lanes: pair_lanes,
+                sources: 0,
+                destinations: 2,
+                control: false,
+                phase: None,
+                run: |case, ctx| {
+                    let t = twiddles::<$F>(FIELD)[0];
+                    let prep = ops::Coeff::<$F>::new(t);
+                    let mut lo = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) = pair_expectation::<$F>(&lo, &hi, t, false);
+                    ops::butterfly_dif_assign_with::<$F>(&mut lo, &mut hi, &prep);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
+                    let backend = fields::backend_name::<$F>();
+                    registry::time(case, ctx, &backend, || {
+                        ops::butterfly_dif_assign_with::<$F>(
+                            black_box(&mut lo),
+                            black_box(&mut hi),
+                            &prep,
+                        );
+                        fixture::observe(lo.len() + hi.len());
+                    });
+                },
+            });
+
+            // Row-batched DIT & DIF (unprepared + prepared)
+            registry::add(Case {
+                case: format!("butterfly-dit-rows/{FIELD}"),
+                api: API_DIT_ROWS,
+                field: FIELD.to_string(),
+                operation: "butterfly-dit-assign-rows".to_string(),
+                scope: Scope::Steady,
+                bytes: PAIR_BYTES,
+                lanes: 2 * TOTAL_ROW_LANES,
+                sources: 0,
+                destinations: 2,
+                control: false,
+                phase: None,
+                run: |case, ctx| {
+                    let tws = twiddles::<$F>(FIELD);
+                    let mut lo = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) =
+                        rows_expectation::<$F>(&lo, &hi, &tws, ROW_BYTES, true);
+                    ops::butterfly_dit_assign_rows::<$F>(&mut lo, &mut hi, ROW_BYTES, &tws);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
+                    let backend = fields::backend_name::<$F>();
+                    registry::time(case, ctx, &backend, || {
+                        ops::butterfly_dit_assign_rows::<$F>(
+                            black_box(&mut lo),
+                            black_box(&mut hi),
+                            ROW_BYTES,
+                            black_box(&tws),
+                        );
+                        fixture::observe(lo.len() + hi.len());
+                    });
+                },
+            });
+
+            registry::add(Case {
+                case: format!("butterfly-dit-rows-prepared/{FIELD}"),
+                api: API_DIT_ROWS_WITH,
+                field: FIELD.to_string(),
+                operation: "butterfly-dit-assign-rows-prepared".to_string(),
+                scope: Scope::Steady,
+                bytes: PAIR_BYTES,
+                lanes: 2 * TOTAL_ROW_LANES,
+                sources: 0,
+                destinations: 2,
+                control: false,
+                phase: None,
+                run: |case, ctx| {
+                    let tws = twiddles::<$F>(FIELD);
+                    let vector = ops::CoeffVec::<$F>::new(&tws);
+                    let view = vector.as_ref();
+                    let mut lo = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) =
+                        rows_expectation::<$F>(&lo, &hi, &tws, ROW_BYTES, true);
+                    ops::butterfly_dit_assign_rows_with::<$F>(&mut lo, &mut hi, ROW_BYTES, view);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
+                    let backend = fields::backend_name::<$F>();
+                    registry::time(case, ctx, &backend, || {
+                        ops::butterfly_dit_assign_rows_with::<$F>(
+                            black_box(&mut lo),
+                            black_box(&mut hi),
+                            ROW_BYTES,
+                            view,
+                        );
+                        fixture::observe(lo.len() + hi.len());
+                    });
+                },
+            });
+
+            registry::add(Case {
+                case: format!("butterfly-dif-rows/{FIELD}"),
+                api: API_DIF_ROWS,
+                field: FIELD.to_string(),
+                operation: "butterfly-dif-assign-rows".to_string(),
+                scope: Scope::Steady,
+                bytes: PAIR_BYTES,
+                lanes: 2 * TOTAL_ROW_LANES,
+                sources: 0,
+                destinations: 2,
+                control: false,
+                phase: None,
+                run: |case, ctx| {
+                    let tws = twiddles::<$F>(FIELD);
+                    let mut lo = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) =
+                        rows_expectation::<$F>(&lo, &hi, &tws, ROW_BYTES, false);
+                    ops::butterfly_dif_assign_rows::<$F>(&mut lo, &mut hi, ROW_BYTES, &tws);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
+                    let backend = fields::backend_name::<$F>();
+                    registry::time(case, ctx, &backend, || {
+                        ops::butterfly_dif_assign_rows::<$F>(
+                            black_box(&mut lo),
+                            black_box(&mut hi),
+                            ROW_BYTES,
+                            black_box(&tws),
+                        );
+                        fixture::observe(lo.len() + hi.len());
+                    });
+                },
+            });
+
+            registry::add(Case {
+                case: format!("butterfly-dif-rows-prepared/{FIELD}"),
+                api: API_DIF_ROWS_WITH,
+                field: FIELD.to_string(),
+                operation: "butterfly-dif-assign-rows-prepared".to_string(),
+                scope: Scope::Steady,
+                bytes: PAIR_BYTES,
+                lanes: 2 * TOTAL_ROW_LANES,
+                sources: 0,
+                destinations: 2,
+                control: false,
+                phase: None,
+                run: |case, ctx| {
+                    let tws = twiddles::<$F>(FIELD);
+                    let vector = ops::CoeffVec::<$F>::new(&tws);
+                    let view = vector.as_ref();
+                    let mut lo = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case));
+                    let mut hi = fixture::packed::<$F>(TOTAL_ROW_LANES, seed_for(&case.case) ^ 1);
+                    let (want_lo, want_hi) =
+                        rows_expectation::<$F>(&lo, &hi, &tws, ROW_BYTES, false);
+                    ops::butterfly_dif_assign_rows_with::<$F>(&mut lo, &mut hi, ROW_BYTES, view);
+                    fixture::assert_bytes_equal(&case.case, &lo, &want_lo);
+                    fixture::assert_bytes_equal(&case.case, &hi, &want_hi);
+                    let backend = fields::backend_name::<$F>();
+                    registry::time(case, ctx, &backend, || {
+                        ops::butterfly_dif_assign_rows_with::<$F>(
+                            black_box(&mut lo),
+                            black_box(&mut hi),
+                            ROW_BYTES,
+                            view,
+                        );
+                        fixture::observe(lo.len() + hi.len());
                     });
                 },
             });
@@ -228,18 +441,14 @@ fn register_slice() {
     });
 }
 
-/// Register the butterfly stage panel.
+/// Register the butterfly panel.
 pub fn register() {
     macro_rules! walk {
         ($label:literal, $F:ty) => {
-            // The default 64-byte row: at or above the widest vector lane
-            // and a whole number of every lane width.
             butterfly_panel!($label, $F, 64);
         };
     }
     for_each_field!(walk);
-    // The AVX-512 stage route's 128-byte NTT row: one four-byte prime whose
-    // row width the wide stage kernel serves, beside the 64-byte default.
     butterfly_panel!("gfff00001-128", crate::fields::GfFff00001, 128);
     register_slice();
 }

@@ -3,7 +3,15 @@
 //! Element storage is canonical, so packed bytes are canonical lanes and
 //! buffers produced here satisfy the packed-operation input contract
 //! directly.
+//!
+//! Non-canonical inputs (prime-field lane words `>= CHARACTERISTIC` or
+//! nonzero high padding bits above [`FieldBuffer::STORAGE_BITS`] in sub-word
+//! binary or bit-packed [`Gf1`](crate::binary::Gf1) component lanes) are
+//! accepted by value-based decoding and normalized explicitly by
+//! [`canonicalize_assign`] and [`canonicalize_into`].
 
+#[cfg(feature = "alloc")]
+use crate::field::FieldElem;
 use crate::field::{Elem, FieldBuffer, Validate};
 
 use super::geometry::{check_pair, check_width};
@@ -84,7 +92,7 @@ pub fn pack<F: FieldBuffer>(dst: &mut [u8], elems: &[Elem<F>]) {
 /// Decodes packed little-endian bytes into field elements.
 ///
 /// Every lane is accepted and canonicalized as
-/// [`FieldBuffer::decode`](crate::FieldBuffer::decode) specifies.
+/// [`FieldBuffer::decode`] specifies.
 ///
 /// # Panics
 /// Panics unless `src.len() == dst.len() * F::BYTES`.
@@ -129,7 +137,7 @@ pub fn pack_to_vec<F: FieldBuffer>(elems: &[Elem<F>]) -> alloc::vec::Vec<u8> {
 /// Decodes packed little-endian bytes into a newly allocated element vector.
 ///
 /// Every lane is accepted and canonicalized as
-/// [`FieldBuffer::decode`](crate::FieldBuffer::decode) specifies.
+/// [`FieldBuffer::decode`] specifies.
 /// Buffers produced by [`pack`] or [`pack_to_vec`] round-trip exactly.
 ///
 /// # Panics

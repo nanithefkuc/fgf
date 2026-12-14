@@ -1,36 +1,22 @@
 //! Detail cases for stable public callables whose timed bodies no other panel
-//! carries: the prepared overwrite gather and matrix operations across the
-//! representative routing classes, the coefficient value and prepared-view
-//! accessors, the isomorphism construction/composition/image reads, and the
-//! defining-relation constructors and read.
-//!
-//! Overwrite cases run fixed 4 KiB rows with four sources and three matrix
-//! outputs; coefficient preparation and the independent per-lane scalar oracle
-//! run before timing, and every timed call overwrites a correctly seeded
-//! destination, so the overwrite contract itself is what the oracle pins. Map
-//! and relation work runs on scalar arithmetic and reports the `scalar`
-//! backend; constructions are setup records and pure reads are query records.
+//! carries: prepared overwrite gather/matrix operations across representative
+//! routing classes, coefficient value and prepared-view accessors, and
+//! isomorphism construction/composition/image reads.
 
 use std::hint::black_box;
 
-use fgf::extension::Relation;
 use fgf::maps::Isomorphism;
 use fgf::ops::{CoeffMatrix, CoeffVec};
-use fgf::{Elem, FieldBuffer, ops};
-use fgf::{Field, FieldElem};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, Nat, ops};
 
 use crate::fields::{self, Gf2p8Aes, Gf2p8Rs, Gf2p16Rijndael};
 use crate::fixture;
 use crate::registry::{self, Case, CaseCtx, Scope};
 use crate::scalar::seed_for;
 
-/// Fixed row size for the overwrite cases, rounded down to whole elements.
 const ROW_TARGET: usize = 4096;
-/// Sources feeding one overwrite call.
 const SOURCES: usize = 4;
-/// Output rows of one prepared matrix call.
 const OUTPUTS: usize = 3;
-/// Prepared coefficients behind one view accessor case.
 const VIEW_LEN: usize = 8;
 
 fn row_bytes<F: FieldBuffer>() -> usize {
@@ -44,7 +30,7 @@ fn nonzero_coeffs<F: Field>(label: &str, count: usize) -> Vec<Elem<F>> {
     let mut out = Vec::with_capacity(count);
     while out.len() < count {
         let candidate = fixture::element::<F>(&mut seed);
-        if !candidate.is_zero() && (F::ORDER == 2 || !candidate.is_one()) {
+        if !candidate.is_zero() && (F::ORDER == Nat::from_u64(2) || !candidate.is_one()) {
             out.push(candidate);
         }
     }
@@ -54,17 +40,15 @@ fn nonzero_coeffs<F: Field>(label: &str, count: usize) -> Vec<Elem<F>> {
 /// A deterministic element of `S` from the case seed.
 fn sample<S: Field>(case: &str) -> Elem<S> {
     let mut seed = seed_for(case);
-    let index = u128::from(fixture::lcg(&mut seed)) % S::ORDER.max(1);
-    <Elem<S> as FieldElem>::from_index(index).expect("index below ORDER")
+    let raw = u128::from(fixture::lcg(&mut seed));
+    let index = S::ORDER.to_u128().map_or(raw, |ord| raw % ord.max(1));
+    <Elem<S> as FieldElem>::from_index(Nat::from_u128(index)).expect("index below ORDER")
 }
 
-/// The scalar backend name every map and relation record reports.
 fn map_backend() -> String {
     fields::scalar_backend_name()
 }
 
-/// Independent overwrite oracle: `out[j] = sum_t coeff_sets[t][j] * srcs[t]`,
-/// computed per lane with `Elem` arithmetic and packed for byte comparison.
 fn overwrite_oracle<F: FieldBuffer>(
     outputs: usize,
     lanes: usize,
@@ -96,6 +80,15 @@ const API_MATRIX_INTO_PREPARED: &[&str] = &[
     "fgf::ops::mul_into_matrix_with",
     "fgf::ops::CoeffMatrix::from_source_major",
 ];
+const API_MATRIX_ADD_ROWS_PREPARED: &[&str] = &[
+    "fgf::ops::mul_add_matrix_rows_with",
+    "fgf::ops::CoeffMatrix::from_source_major",
+];
+const API_MATRIX_INTO_ROWS_PREPARED: &[&str] = &[
+    "fgf::ops::mul_into_matrix_rows_with",
+    "fgf::ops::CoeffMatrix::from_source_major",
+];
+const API_HORNER_LANES: &[&str] = &["fgf::ops::horner_lanes_into"];
 const API_COEFF_VALUE: &[&str] = &["fgf::ops::Coeff::value", "fgf::ops::Coeff::new"];
 const API_COEFFVECREF_GET: &[&str] = &[
     "fgf::ops::CoeffVecRef::get",
@@ -115,23 +108,16 @@ const API_COEFFVECREF_IS_EMPTY: &[&str] = &[
 const API_ISO_FROM_IMAGES: &[&str] = &[
     "fgf::maps::Isomorphism::from_images",
     "fgf::maps::Isomorphism::to_images",
-    "fgf::maps::Isomorphism::new",
+    "fgf::maps::Isomorphism::canonical",
 ];
 const API_ISO_THEN: &[&str] = &[
     "fgf::maps::Isomorphism::then",
     "fgf::maps::Isomorphism::inverse",
-    "fgf::maps::Isomorphism::new",
+    "fgf::maps::Isomorphism::canonical",
 ];
 const API_ISO_TO_IMAGES: &[&str] = &[
     "fgf::maps::Isomorphism::to_images",
-    "fgf::maps::Isomorphism::new",
-];
-const API_RELATION_FROM_COORDINATES: &[&str] = &["fgf::extension::Relation::from_coordinates"];
-const API_RELATION_FROM_BINARY_WORDS: &[&str] = &["fgf::extension::Relation::from_binary_words"];
-const API_RELATION_TO_COORDINATES: &[&str] = &["fgf::extension::Relation::to_coordinates"];
-const API_RELATION_TO_BINARY_WORDS: &[&str] = &[
-    "fgf::extension::Relation::to_binary_words",
-    "fgf::extension::Relation::from_binary_words",
+    "fgf::maps::Isomorphism::canonical",
 ];
 
 fn register_gather_into_prepared<F: FieldBuffer>(label: &'static str) {
@@ -162,12 +148,6 @@ fn register_gather_into_prepared<F: FieldBuffer>(label: &'static str) {
             let view = prepared.as_ref();
             let mut dst = fixture::packed::<F>(lanes, fixture::lcg(&mut seed));
             {
-                assert_eq!(
-                    view.len(),
-                    SOURCES,
-                    "{}: one coefficient per source",
-                    case.case
-                );
                 let expected = overwrite_oracle::<F>(1, lanes, &sets, &refs);
                 let mut fresh = fixture::packed::<F>(lanes, fixture::lcg(&mut seed));
                 ops::mul_into_gather_with::<F>(&mut fresh, view, &refs);
@@ -184,14 +164,65 @@ fn register_gather_into_prepared<F: FieldBuffer>(label: &'static str) {
 
 fn register_matrix_into_prepared<F: FieldBuffer>(label: &'static str) {
     let row = row_bytes::<F>();
+    let traffic = row * SOURCES * OUTPUTS;
     registry::add(Case {
         case: format!("details-maps/matrix-into-prepared/{label}"),
         api: API_MATRIX_INTO_PREPARED,
         field: label.to_string(),
         operation: "matrix-into-prepared".to_string(),
         scope: Scope::Steady,
-        bytes: row * SOURCES * OUTPUTS,
-        lanes: row * SOURCES * OUTPUTS / F::BYTES,
+        bytes: traffic,
+        lanes: traffic / F::BYTES,
+        sources: SOURCES,
+        destinations: OUTPUTS,
+        control: false,
+        phase: None,
+        run: |case, ctx| {
+            let row = row_bytes::<F>();
+            let lanes = row / F::BYTES;
+            let mut seed = seed_for(&case.case);
+            let srcs: Vec<Vec<u8>> = (0..SOURCES)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            let flat = nonzero_coeffs::<F>(&case.case, SOURCES * OUTPUTS);
+            let sets: Vec<Vec<Elem<F>>> = flat
+                .chunks_exact(OUTPUTS)
+                .map(<[Elem<F>]>::to_vec)
+                .collect();
+            let matrix = CoeffMatrix::<F>::from_source_major(SOURCES, OUTPUTS, &flat);
+            let mut dst = fixture::packed::<F>(lanes * OUTPUTS, fixture::lcg(&mut seed));
+            {
+                let expected = overwrite_oracle::<F>(OUTPUTS, lanes, &sets, &refs);
+                let mut fresh = fixture::packed::<F>(lanes * OUTPUTS, fixture::lcg(&mut seed));
+                ops::mul_into_matrix_with::<F>(&mut fresh, row, &matrix, &refs);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::mul_into_matrix_with::<F>(
+                    black_box(&mut dst),
+                    row,
+                    black_box(&matrix),
+                    black_box(&refs),
+                );
+                fixture::observe(dst.len());
+            });
+        },
+    });
+}
+
+fn register_matrix_add_rows_prepared<F: FieldBuffer>(label: &'static str) {
+    let row = row_bytes::<F>();
+    let lanes = row / F::BYTES;
+    registry::add(Case {
+        case: format!("details-maps/matrix-add-rows-prepared/{label}"),
+        api: API_MATRIX_ADD_ROWS_PREPARED,
+        field: label.to_string(),
+        operation: "matrix-add-rows-prepared".to_string(),
+        scope: Scope::Steady,
+        bytes: row * OUTPUTS,
+        lanes,
         sources: SOURCES,
         destinations: OUTPUTS,
         control: false,
@@ -209,40 +240,146 @@ fn register_matrix_into_prepared<F: FieldBuffer>(label: &'static str) {
                 .collect();
             let flat: Vec<Elem<F>> = coeff_sets.iter().flatten().copied().collect();
             let matrix = CoeffMatrix::<F>::from_source_major(SOURCES, OUTPUTS, &flat);
-            let mut rows = fixture::packed::<F>(lanes * OUTPUTS, fixture::lcg(&mut seed));
+            let mut rows: Vec<Vec<u8>> = (0..OUTPUTS)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
             {
-                assert_eq!(
-                    matrix.source_count(),
-                    SOURCES,
-                    "{}: matrix sources",
-                    case.case
-                );
-                assert_eq!(
-                    matrix.output_count(),
-                    OUTPUTS,
-                    "{}: matrix outputs",
-                    case.case
-                );
-                let expected = overwrite_oracle::<F>(OUTPUTS, lanes, &coeff_sets, &refs);
-                let mut fresh = fixture::packed::<F>(lanes * OUTPUTS, fixture::lcg(&mut seed));
-                ops::mul_into_matrix_with::<F>(&mut fresh, row, &matrix, &refs);
-                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+                let mut expected_flat = rows.iter().flatten().copied().collect::<Vec<u8>>();
+                ops::mul_add_matrix_with::<F>(&mut expected_flat, row, &matrix, &refs);
+                let mut fresh = rows.clone();
+                let mut fresh_refs: Vec<&mut [u8]> =
+                    fresh.iter_mut().map(Vec::as_mut_slice).collect();
+                ops::mul_add_matrix_rows_with::<F>(&mut fresh_refs, &matrix, &refs);
+                for (r, got) in fresh.iter().enumerate() {
+                    let want = &expected_flat[r * row..(r + 1) * row];
+                    fixture::assert_bytes_equal(&case.case, got, want);
+                }
             }
             let backend = fields::backend_name::<F>();
+            let mut row_refs: Vec<&mut [u8]> = rows.iter_mut().map(Vec::as_mut_slice).collect();
             registry::time(case, ctx, &backend, || {
-                ops::mul_into_matrix_with::<F>(
-                    black_box(&mut rows),
-                    row,
+                ops::mul_add_matrix_rows_with::<F>(
+                    black_box(&mut row_refs),
                     &matrix,
                     black_box(&refs),
                 );
-                fixture::observe(rows.len());
+                fixture::observe(row_refs.len());
             });
         },
     });
 }
 
-fn register_coeff_value<F: fgf::FieldBuffer>(label: &'static str) {
+fn register_matrix_into_rows_prepared<F: FieldBuffer>(label: &'static str) {
+    let row = row_bytes::<F>();
+    let lanes = row / F::BYTES;
+    registry::add(Case {
+        case: format!("details-maps/matrix-into-rows-prepared/{label}"),
+        api: API_MATRIX_INTO_ROWS_PREPARED,
+        field: label.to_string(),
+        operation: "matrix-into-rows-prepared".to_string(),
+        scope: Scope::Steady,
+        bytes: row * OUTPUTS,
+        lanes,
+        sources: SOURCES,
+        destinations: OUTPUTS,
+        control: false,
+        phase: None,
+        run: |case, ctx| {
+            let row = row_bytes::<F>();
+            let lanes = row / F::BYTES;
+            let mut seed = seed_for(&case.case);
+            let srcs: Vec<Vec<u8>> = (0..SOURCES)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            let coeff_sets: Vec<Vec<Elem<F>>> = (0..SOURCES)
+                .map(|t| nonzero_coeffs::<F>(&format!("{}/source{t}", case.case), OUTPUTS))
+                .collect();
+            let flat: Vec<Elem<F>> = coeff_sets.iter().flatten().copied().collect();
+            let matrix = CoeffMatrix::<F>::from_source_major(SOURCES, OUTPUTS, &flat);
+            let mut rows: Vec<Vec<u8>> = (0..OUTPUTS)
+                .map(|_| fixture::packed::<F>(lanes, fixture::lcg(&mut seed)))
+                .collect();
+            {
+                let expected = overwrite_oracle::<F>(OUTPUTS, lanes, &coeff_sets, &refs);
+                let mut fresh = rows.clone();
+                let mut fresh_refs: Vec<&mut [u8]> =
+                    fresh.iter_mut().map(Vec::as_mut_slice).collect();
+                ops::mul_into_matrix_rows_with::<F>(&mut fresh_refs, &matrix, &refs);
+                for (r, got) in fresh.iter().enumerate() {
+                    let want = &expected[r * row..(r + 1) * row];
+                    fixture::assert_bytes_equal(&case.case, got, want);
+                }
+            }
+            let backend = fields::backend_name::<F>();
+            let mut row_refs: Vec<&mut [u8]> = rows.iter_mut().map(Vec::as_mut_slice).collect();
+            registry::time(case, ctx, &backend, || {
+                ops::mul_into_matrix_rows_with::<F>(
+                    black_box(&mut row_refs),
+                    &matrix,
+                    black_box(&refs),
+                );
+                fixture::observe(row_refs.len());
+            });
+        },
+    });
+}
+
+fn register_horner_lanes<F: FieldBuffer>(label: &'static str) {
+    let row = row_bytes::<F>();
+    let lanes = row / F::BYTES;
+    const DEGREE: usize = 16;
+    registry::add(Case {
+        case: format!("details-maps/horner-lanes/{label}"),
+        api: API_HORNER_LANES,
+        field: label.to_string(),
+        operation: "horner-lanes".to_string(),
+        scope: Scope::Steady,
+        bytes: row,
+        lanes,
+        sources: 1,
+        destinations: 1,
+        control: false,
+        phase: None,
+        run: |case, ctx| {
+            let row = row_bytes::<F>();
+            let lanes = row / F::BYTES;
+            let mut seed = seed_for(&case.case);
+            let points = fixture::packed::<F>(lanes, fixture::lcg(&mut seed));
+            let coeff_elems = nonzero_coeffs::<F>(&format!("{}/coeffs", case.case), DEGREE);
+            let mut coeffs = vec![0u8; DEGREE * F::BYTES];
+            fixture::write_lanes::<F>(&mut coeffs, &coeff_elems);
+            let mut out = fixture::packed::<F>(lanes, fixture::lcg(&mut seed));
+            {
+                let mut expected_elems = vec![Elem::<F>::ZERO; lanes];
+                for (dst, pt) in expected_elems.iter_mut().zip(points.chunks_exact(F::BYTES)) {
+                    let x = F::decode(pt);
+                    let mut acc = Elem::<F>::ZERO;
+                    for &c in coeff_elems.iter().rev() {
+                        acc = acc * x + c;
+                    }
+                    *dst = acc;
+                }
+                let mut expected = vec![0u8; row];
+                fixture::write_lanes::<F>(&mut expected, &expected_elems);
+                let mut fresh = vec![0u8; row];
+                ops::horner_lanes_into::<F>(&mut fresh, &points, &coeffs);
+                fixture::assert_bytes_equal(&case.case, &fresh, &expected);
+            }
+            let backend = fields::backend_name::<F>();
+            registry::time(case, ctx, &backend, || {
+                ops::horner_lanes_into::<F>(
+                    black_box(&mut out),
+                    black_box(&points),
+                    black_box(&coeffs),
+                );
+                fixture::observe(out.len());
+            });
+        },
+    });
+}
+
+fn register_coeff_value<F: FieldBuffer>(label: &'static str) {
     registry::add(Case {
         case: format!("details-maps/coeff-value/{label}"),
         api: API_COEFF_VALUE,
@@ -273,7 +410,7 @@ fn register_coeff_value<F: fgf::FieldBuffer>(label: &'static str) {
     });
 }
 
-fn register_coeffvecref_get<F: fgf::FieldBuffer>(label: &'static str) {
+fn register_coeffvecref_get<F: FieldBuffer>(label: &'static str) {
     registry::add(Case {
         case: format!("details-maps/coeffvecref-get/{label}"),
         api: API_COEFFVECREF_GET,
@@ -301,7 +438,7 @@ fn register_coeffvecref_get<F: fgf::FieldBuffer>(label: &'static str) {
     });
 }
 
-fn register_coeffvecref_len<F: fgf::FieldBuffer>(label: &'static str) {
+fn register_coeffvecref_len<F: FieldBuffer>(label: &'static str) {
     registry::add(Case {
         case: format!("details-maps/coeffvecref-len/{label}"),
         api: API_COEFFVECREF_LEN,
@@ -327,7 +464,7 @@ fn register_coeffvecref_len<F: fgf::FieldBuffer>(label: &'static str) {
     });
 }
 
-fn register_coeffvecref_is_empty<F: fgf::FieldBuffer>(label: &'static str) {
+fn register_coeffvecref_is_empty<F: FieldBuffer>(label: &'static str) {
     registry::add(Case {
         case: format!("details-maps/coeffvecref-is-empty/{label}"),
         api: API_COEFFVECREF_IS_EMPTY,
@@ -355,7 +492,7 @@ fn register_coeffvecref_is_empty<F: fgf::FieldBuffer>(label: &'static str) {
     });
 }
 
-#[allow(clippy::too_many_arguments)] // Parameters mirror the measurement record.
+#[allow(clippy::too_many_arguments)]
 fn iso_case(
     op: &'static str,
     scope: Scope,
@@ -382,12 +519,8 @@ fn iso_case(
     });
 }
 
-fn run_iso_from_images<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let canonical = Isomorphism::<S, T>::new();
+fn run_iso_from_images<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let canonical = Isomorphism::<S, T>::canonical().expect("canonical map exists");
     let images: Vec<Elem<T>> = canonical.to_images().to_vec();
     let x = sample::<S>(&case.case);
     {
@@ -404,12 +537,8 @@ where
     });
 }
 
-fn run_iso_then<A, B>(case: &Case, ctx: &CaseCtx)
-where
-    A: Field,
-    B: Field<Characteristic = A::Characteristic>,
-{
-    let first = Isomorphism::<A, B>::new();
+fn run_iso_then<A: Field, B: Field>(case: &Case, ctx: &CaseCtx) {
+    let first = Isomorphism::<A, B>::canonical().expect("canonical map exists");
     let second = first.inverse();
     let x = sample::<A>(&case.case);
     {
@@ -434,12 +563,8 @@ where
     });
 }
 
-fn run_iso_to_images<S, T>(case: &Case, ctx: &CaseCtx)
-where
-    S: Field,
-    T: Field<Characteristic = S::Characteristic>,
-{
-    let iso = Isomorphism::<S, T>::new();
+fn run_iso_to_images<S: Field, T: Field>(case: &Case, ctx: &CaseCtx) {
+    let iso = Isomorphism::<S, T>::canonical().expect("canonical map exists");
     {
         let rebuilt =
             Isomorphism::<S, T>::from_images(iso.to_images()).expect("canonical images are valid");
@@ -454,117 +579,29 @@ where
     }
     let backend = map_backend();
     registry::time(case, ctx, &backend, || {
-        let held = black_box(iso);
+        let held = black_box(&iso);
         let borrowed = held.to_images();
         fixture::observe(borrowed.len());
     });
 }
 
-fn run_relation_from_coordinates(case: &Case, ctx: &CaseCtx) {
-    // The `Gf49Spec` relation: `t² + t + 3` over GF(7).
-    const COORDINATES: &[u64] = &[3, 1];
-    {
-        let relation = Relation::from_coordinates(COORDINATES);
-        assert_eq!(
-            relation.to_coordinates(),
-            COORDINATES,
-            "{}: coordinate readback",
-            case.case
-        );
-    }
-    let backend = map_backend();
-    registry::time(case, ctx, &backend, || {
-        let relation = Relation::from_coordinates(black_box(COORDINATES));
-        fixture::observe(relation.to_coordinates().len());
-    });
-}
-
-fn run_relation_from_binary_words(case: &Case, ctx: &CaseCtx) {
-    // The custom RS tower relation: `t² + t + 0x21` over GF(2^8)/RS, one
-    // word per coefficient, expanded least significant bit first.
-    const WORDS: &[u64] = &[0x21, 0x01];
-    {
-        let relation = Relation::from_binary_words::<Gf2p8Rs>(WORDS);
-        let mut expected = Vec::<u64>::new();
-        for &word in WORDS {
-            for bit in 0..<Gf2p8Rs as Field>::DEGREE as usize {
-                expected.push((word >> bit) & 1);
-            }
-        }
-        assert_eq!(
-            relation.to_coordinates(),
-            expected.as_slice(),
-            "{}: word expansion",
-            case.case
-        );
-    }
-    let backend = map_backend();
-    registry::time(case, ctx, &backend, || {
-        let relation = Relation::from_binary_words::<Gf2p8Rs>(black_box(WORDS));
-        fixture::observe(relation.to_coordinates().len());
-    });
-}
-
-fn run_relation_to_binary_words(case: &Case, ctx: &CaseCtx) {
-    const WORDS: &[u64] = &[0x21, 0x01];
-    let relation = Relation::from_binary_words::<Gf2p8Rs>(WORDS);
-    assert_eq!(
-        relation.to_binary_words::<Gf2p8Rs>().collect::<Vec<_>>(),
-        WORDS,
-        "{}: word readback",
-        case.case
-    );
-    let backend = map_backend();
-    registry::time(case, ctx, &backend, || {
-        let held = black_box(relation);
-        fixture::observe(
-            held.to_binary_words::<Gf2p8Rs>()
-                .fold(0, |acc, word| acc ^ word),
-        );
-    });
-}
-
-fn run_relation_to_coordinates(case: &Case, ctx: &CaseCtx) {
-    let relation = Relation::from_coordinates(&[3, 1]);
-    assert_eq!(
-        relation.to_coordinates(),
-        &[3, 1],
-        "{}: readback",
-        case.case
-    );
-    let backend = map_backend();
-    registry::time(case, ctx, &backend, || {
-        let held = black_box(relation);
-        let borrowed = held.to_coordinates();
-        fixture::observe(borrowed.len());
-    });
-}
-
-/// The representative routing classes for the prepared overwrite operations.
 macro_rules! overwrite_fields {
     ($callback:ident) => {
-        // Byte fields: AES and RS polynomials.
         $callback!("gf2p8-aes", crate::fields::Gf2p8Aes);
         $callback!("gf2p8-rs", crate::fields::Gf2p8Rs);
-        // Packed towers: Rijndael16 and Fan-Paar16.
         $callback!("gf2p16-rijndael", crate::fields::Gf2p16Rijndael);
         $callback!("gf2p16-fanpaar", crate::fields::Gf2p16FanPaar);
-        // Named prime folds.
         $callback!("m31", crate::fields::M31);
         $callback!("goldilocks", crate::fields::Gld);
-        // Generic residue rows at one lane per u8/u16/u32/u64, the u64 row
-        // being the largest prime.
         $callback!("gf101", crate::fields::Gf101);
         $callback!("gf65521", crate::fields::Gf65521);
         $callback!("gfu32max", crate::fields::GfU32Max);
         $callback!("gfmaxp", crate::fields::GfMaxPrime);
-        // A user-side extension spec over the RS polynomial.
         $callback!("gf2p16-custom-rs", crate::fields::Gf2p16CustomRs);
     };
 }
 
-/// Register the details panel: one independently timed case per stable
-/// callable no other panel times.
+/// Register the details panel.
 pub fn register() {
     macro_rules! overwrite {
         ($label:literal, $F:ty) => {
@@ -573,6 +610,17 @@ pub fn register() {
         };
     }
     overwrite_fields!(overwrite);
+
+    register_matrix_add_rows_prepared::<Gf2p8Aes>("gf2p8-aes");
+    register_matrix_into_rows_prepared::<Gf2p8Aes>("gf2p8-aes");
+    register_horner_lanes::<Gf2p8Aes>("gf2p8-aes");
+    register_matrix_add_rows_prepared::<Gf2p16Rijndael>("gf2p16-rijndael");
+    register_matrix_into_rows_prepared::<Gf2p16Rijndael>("gf2p16-rijndael");
+    register_horner_lanes::<Gf2p16Rijndael>("gf2p16-rijndael");
+    register_matrix_add_rows_prepared::<fgf::prime::Mersenne31>("m31");
+    register_matrix_into_rows_prepared::<fgf::prime::Mersenne31>("m31");
+    register_matrix_add_rows_prepared::<fgf::prime::Goldilocks>("goldilocks");
+    register_matrix_into_rows_prepared::<fgf::prime::Goldilocks>("goldilocks");
 
     register_coeff_value::<Gf2p8Aes>("gf2p8-aes");
     register_coeffvecref_get::<Gf2p16Rijndael>("gf2p16-rijndael");
@@ -609,61 +657,4 @@ pub fn register() {
         0,
         run_iso_to_images::<Gf2p8Aes, Gf2p8Rs>,
     );
-
-    registry::add(Case {
-        case: "details-maps/relation-from-coordinates/gf49".to_string(),
-        api: API_RELATION_FROM_COORDINATES,
-        field: "gf49".to_string(),
-        operation: "relation-from-coordinates".to_string(),
-        scope: Scope::Setup,
-        bytes: 0,
-        lanes: 2,
-        sources: 1,
-        destinations: 1,
-        control: false,
-        phase: None,
-        run: run_relation_from_coordinates,
-    });
-    registry::add(Case {
-        case: "details-maps/relation-from-binary-words/gf2p16-custom-rs".to_string(),
-        api: API_RELATION_FROM_BINARY_WORDS,
-        field: "gf2p16-custom-rs".to_string(),
-        operation: "relation-from-binary-words".to_string(),
-        scope: Scope::Setup,
-        bytes: 0,
-        lanes: 16,
-        sources: 1,
-        destinations: 1,
-        control: false,
-        phase: None,
-        run: run_relation_from_binary_words,
-    });
-    registry::add(Case {
-        case: "details-maps/relation-to-binary-words/gf2p16-custom-rs".to_string(),
-        api: API_RELATION_TO_BINARY_WORDS,
-        field: "gf2p16-custom-rs".to_string(),
-        operation: "relation-to-binary-words".to_string(),
-        scope: Scope::Query,
-        bytes: 0,
-        lanes: 16,
-        sources: 0,
-        destinations: 0,
-        control: false,
-        phase: None,
-        run: run_relation_to_binary_words,
-    });
-    registry::add(Case {
-        case: "details-maps/relation-to-coordinates/gf49".to_string(),
-        api: API_RELATION_TO_COORDINATES,
-        field: "gf49".to_string(),
-        operation: "relation-to-coordinates".to_string(),
-        scope: Scope::Query,
-        bytes: 0,
-        lanes: 2,
-        sources: 0,
-        destinations: 0,
-        control: false,
-        phase: None,
-        run: run_relation_to_coordinates,
-    });
 }

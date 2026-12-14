@@ -4,13 +4,52 @@
 //! one coefficient per `(source, row)` pair — contiguous rows for staging,
 //! offset-addressed rows for writes straight into a codeword buffer.
 
-use crate::field::dispatch::RawDispatch;
+use crate::field::dispatch::{ContiguousRows, RawDispatch, ScatteredRows, UnpreparedTerms};
 use crate::field::{Elem, FieldBuffer, FieldElem};
 
 use super::geometry::check_width;
 
 #[cfg(feature = "alloc")]
 use super::CoeffMatrix;
+#[cfg(feature = "alloc")]
+use crate::field::dispatch::Matrix;
+
+#[cfg(feature = "alloc")]
+struct PreparedMatrix<'a, F: FieldBuffer>(&'a CoeffMatrix<F>, &'a [&'a [u8]]);
+
+#[cfg(feature = "alloc")]
+impl<F: FieldBuffer> Matrix<F> for PreparedMatrix<'_, F> {
+    #[inline]
+    fn sources(&self) -> usize {
+        self.0.source_count()
+    }
+
+    #[inline]
+    fn outputs(&self) -> usize {
+        self.0.output_count()
+    }
+
+    #[inline]
+    fn source_bytes(&self, source: usize) -> &[u8] {
+        self.1[source]
+    }
+
+    #[inline]
+    fn coeff_value(&self, source: usize, output: usize) -> Elem<F> {
+        let outputs = self.0.output_count();
+        self.0.values[source * outputs + output]
+    }
+
+    #[inline]
+    fn coeff_prepared(
+        &self,
+        source: usize,
+        output: usize,
+    ) -> Option<&<F as crate::field::dispatch::KernelDispatch>::Prepared> {
+        let outputs = self.0.output_count();
+        Some(&self.0.prepared[source * outputs + output])
+    }
+}
 
 /// Applies many sources to many rows: for each `(coeffs, src)` term,
 /// `rows[j] += coeffs[j] * src` for every `j` in `0..nrows`.
@@ -59,7 +98,16 @@ pub fn mul_add_matrix<F: FieldBuffer>(
     if nrows == 0 || row_len == 0 || terms.is_empty() || all_zero(terms) {
         return;
     }
-    F::mul_add_matrix(RawDispatch, &mut rows[..used], row_len, nrows, terms);
+    F::matrix::<true, _, _>(
+        RawDispatch,
+        &mut rows[..used],
+        row_len,
+        &ContiguousRows {
+            count: nrows,
+            row_len,
+        },
+        &UnpreparedTerms { terms },
+    );
 }
 
 /// Applies many sources to many rows using a prepared source-major coefficient
@@ -113,14 +161,15 @@ pub fn mul_add_matrix_with<F: FieldBuffer>(
     if nrows == 0 || row_len == 0 || srcs.is_empty() {
         return;
     }
-    F::mul_add_matrix_plan(
+    F::matrix::<true, _, _>(
         RawDispatch,
         &mut rows[..used],
         row_len,
-        nrows,
-        coeffs.values.as_ref(),
-        coeffs.prepared.as_ref(),
-        srcs,
+        &ContiguousRows {
+            count: nrows,
+            row_len,
+        },
+        &PreparedMatrix(coeffs, srcs),
     );
 }
 
@@ -170,7 +219,16 @@ pub fn mul_into_matrix<F: FieldBuffer>(
         rows[..used].fill(0);
         return;
     }
-    F::mul_into_matrix(RawDispatch, &mut rows[..used], row_len, nrows, terms);
+    F::matrix::<false, _, _>(
+        RawDispatch,
+        &mut rows[..used],
+        row_len,
+        &ContiguousRows {
+            count: nrows,
+            row_len,
+        },
+        &UnpreparedTerms { terms },
+    );
 }
 
 /// Overwrites many rows with field dot products using a prepared source-major
@@ -223,15 +281,165 @@ pub fn mul_into_matrix_with<F: FieldBuffer>(
         rows[..used].fill(0);
         return;
     }
-    F::mul_into_matrix_plan(
+    F::matrix::<false, _, _>(
         RawDispatch,
         &mut rows[..used],
         row_len,
-        nrows,
-        coeffs.values.as_ref(),
-        coeffs.prepared.as_ref(),
-        srcs,
+        &ContiguousRows {
+            count: nrows,
+            row_len,
+        },
+        &PreparedMatrix(coeffs, srcs),
     );
+}
+
+#[cfg(feature = "alloc")]
+fn check_matrix_rows_with<F: FieldBuffer>(
+    name: &str,
+    dsts: &[&mut [u8]],
+    coeffs: &CoeffMatrix<F>,
+    srcs: &[&[u8]],
+) -> (usize, usize) {
+    let nrows = coeffs.output_count();
+    assert_eq!(
+        dsts.len(),
+        nrows,
+        "{name}: matrix has {nrows} outputs but there are {} destinations",
+        dsts.len(),
+    );
+    assert_eq!(
+        coeffs.source_count(),
+        srcs.len(),
+        "{name}: matrix holds coefficients for {} sources but there are {}",
+        coeffs.source_count(),
+        srcs.len(),
+    );
+    let row_len = if let Some(first) = dsts.first() {
+        first.len()
+    } else if let Some(first) = srcs.first() {
+        first.len()
+    } else {
+        0
+    };
+    check_width::<F>(name, "row_len", row_len);
+    for (index, dst) in dsts.iter().enumerate() {
+        assert_eq!(
+            dst.len(),
+            row_len,
+            "{name}: destination {index} is {} bytes, expected {row_len}",
+            dst.len(),
+        );
+    }
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            src.len(),
+            row_len,
+            "{name}: source {index} is {} bytes, expected {row_len}",
+            src.len(),
+        );
+    }
+    (nrows, row_len)
+}
+
+/// Applies many sources to independent mutable destination row slices using a
+/// prepared source-major coefficient matrix:
+/// `dsts[j] += sum_t coeffs[t][j] * srcs[t]`.
+///
+/// Unlike [`mul_add_matrix_with`] (contiguous slab) and
+/// [`mul_add_matrix_at_with`] (offsets into one buffer), the borrow checker
+/// guarantees pairwise disjointness of `dsts`, so no runtime overlap check or
+/// staging buffer copy is required.
+///
+/// ```
+/// use fgf::{Elem, binary::Aes8, ops};
+///
+/// let matrix = ops::CoeffMatrix::<Aes8>::from_source_major(
+///     2,
+///     2,
+///     &[
+///         Elem::<Aes8>::from_raw(0x01),
+///         Elem::<Aes8>::from_raw(0x02),
+///         Elem::<Aes8>::from_raw(0x03),
+///         Elem::<Aes8>::from_raw(0x01),
+///     ],
+/// );
+/// let src0 = [0x10u8, 0x20];
+/// let src1 = [0x01u8, 0x02];
+/// let mut r0 = [0x01u8, 0x02];
+/// let mut r1 = [0x00u8, 0x00];
+/// let mut dsts: [&mut [u8]; 2] = [&mut r0, &mut r1];
+/// ops::mul_add_matrix_rows_with::<Aes8>(&mut dsts, &matrix, &[&src0, &src1]);
+/// assert_eq!(r0, [0x12, 0x24]);
+/// assert_eq!(r1, [0x21, 0x42]);
+/// ```
+///
+/// # Panics
+/// Panics unless `dsts.len() == coeffs.output_count()`,
+/// `coeffs.source_count() == srcs.len()`, and every destination and source slice
+/// shares the same whole-element byte length.
+#[cfg(feature = "alloc")]
+pub fn mul_add_matrix_rows_with<F: FieldBuffer>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &CoeffMatrix<F>,
+    srcs: &[&[u8]],
+) {
+    let (nrows, row_len) = check_matrix_rows_with("mul_add_matrix_rows_with", dsts, coeffs, srcs);
+    if nrows == 0 || row_len == 0 || srcs.is_empty() {
+        return;
+    }
+    F::matrix_rows_plan::<true>(RawDispatch, dsts, coeffs.prepared.as_ref(), srcs);
+}
+
+/// Overwrites independent mutable destination row slices with field dot
+/// products using a prepared source-major coefficient matrix:
+/// `dsts[j] = sum_t coeffs[t][j] * srcs[t]`.
+///
+/// The overwrite counterpart of [`mul_add_matrix_rows_with`].
+///
+/// ```
+/// use fgf::{Elem, binary::Aes8, ops};
+///
+/// let matrix = ops::CoeffMatrix::<Aes8>::from_source_major(
+///     2,
+///     2,
+///     &[
+///         Elem::<Aes8>::from_raw(0x01),
+///         Elem::<Aes8>::from_raw(0x02),
+///         Elem::<Aes8>::from_raw(0x03),
+///         Elem::<Aes8>::from_raw(0x01),
+///     ],
+/// );
+/// let src0 = [0x10u8, 0x20];
+/// let src1 = [0x01u8, 0x02];
+/// let mut r0 = [0xffu8; 2];
+/// let mut r1 = [0xffu8; 2];
+/// let mut dsts: [&mut [u8]; 2] = [&mut r0, &mut r1];
+/// ops::mul_into_matrix_rows_with::<Aes8>(&mut dsts, &matrix, &[&src0, &src1]);
+/// assert_eq!(r0, [0x13, 0x26]);
+/// assert_eq!(r1, [0x21, 0x42]);
+/// ```
+///
+/// # Panics
+/// Panics unless `dsts.len() == coeffs.output_count()`,
+/// `coeffs.source_count() == srcs.len()`, and every destination and source
+/// slice shares the same whole-element byte length.
+#[cfg(feature = "alloc")]
+pub fn mul_into_matrix_rows_with<F: FieldBuffer>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &CoeffMatrix<F>,
+    srcs: &[&[u8]],
+) {
+    let (nrows, row_len) = check_matrix_rows_with("mul_into_matrix_rows_with", dsts, coeffs, srcs);
+    if nrows == 0 || row_len == 0 {
+        return;
+    }
+    if srcs.is_empty() {
+        for dst in dsts.iter_mut() {
+            dst.fill(0);
+        }
+        return;
+    }
+    F::matrix_rows_plan::<false>(RawDispatch, dsts, coeffs.prepared.as_ref(), srcs);
 }
 
 /// Applies many sources to many disjoint rows scattered through `dst`: for each
@@ -284,7 +492,13 @@ pub fn mul_add_matrix_at<F: FieldBuffer>(
     if nrows == 0 || row_len == 0 || terms.is_empty() || all_zero(terms) {
         return;
     }
-    F::mul_add_matrix_at(RawDispatch, dst, row_len, row_starts, terms);
+    F::matrix::<true, _, _>(
+        RawDispatch,
+        dst,
+        row_len,
+        &ScatteredRows { starts: row_starts },
+        &UnpreparedTerms { terms },
+    );
 }
 
 /// Applies many sources to many disjoint rows scattered through `dst` using a
@@ -342,14 +556,12 @@ pub fn mul_add_matrix_at_with<F: FieldBuffer>(
     if row_starts.is_empty() || row_len == 0 || srcs.is_empty() {
         return;
     }
-    F::mul_add_matrix_at_plan(
+    F::matrix::<true, _, _>(
         RawDispatch,
         dst,
         row_len,
-        row_starts,
-        coeffs.values.as_ref(),
-        coeffs.prepared.as_ref(),
-        srcs,
+        &ScatteredRows { starts: row_starts },
+        &PreparedMatrix(coeffs, srcs),
     );
 }
 
@@ -403,7 +615,13 @@ pub fn mul_into_matrix_at<F: FieldBuffer>(
         }
         return;
     }
-    F::mul_into_matrix_at(RawDispatch, dst, row_len, row_starts, terms);
+    F::matrix::<false, _, _>(
+        RawDispatch,
+        dst,
+        row_len,
+        &ScatteredRows { starts: row_starts },
+        &UnpreparedTerms { terms },
+    );
 }
 
 /// Overwrites many disjoint rows scattered through `dst` with field dot
@@ -462,14 +680,12 @@ pub fn mul_into_matrix_at_with<F: FieldBuffer>(
         }
         return;
     }
-    F::mul_into_matrix_at_plan(
+    F::matrix::<false, _, _>(
         RawDispatch,
         dst,
         row_len,
-        row_starts,
-        coeffs.values.as_ref(),
-        coeffs.prepared.as_ref(),
-        srcs,
+        &ScatteredRows { starts: row_starts },
+        &PreparedMatrix(coeffs, srcs),
     );
 }
 
@@ -516,16 +732,15 @@ fn all_zero<F: FieldBuffer>(terms: &[(&[Elem<F>], &[u8])]) -> bool {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::field::binary::Polynomial;
-    use crate::field::binary::poly::AES;
-    use crate::field::{Elem as E8, FiniteField};
+    use crate::field::Elem as E8;
+    use crate::ops::test_fields::AesField;
 
     /// Term coefficient counts are still validated at zero row length.
     #[test]
     #[should_panic(expected = "term supplies")]
     fn zero_row_length_still_checks_term_counts() {
-        let coeffs = [E8::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x07); 2];
+        let coeffs = [E8::<AesField>::from_raw(0x07); 2];
         let mut rows = [0u8; 8];
-        mul_add_matrix::<FiniteField<2, 8, Polynomial<AES>>>(&mut rows, 0, 3, &[(&coeffs, &[])]);
+        mul_add_matrix::<AesField>(&mut rows, 0, 3, &[(&coeffs, &[])]);
     }
 }

@@ -1,9 +1,7 @@
 // expect: is private
+// expect-code: E0624
 use fgf::Field;
 
-// The coordinate hook sits in the crate-private supertrait: generic
-// downstream code bounded by `Field` cannot call it.
-fn hook<F: Field>(raw: F::Raw) {
-    let mut coordinates = [0u64; 8];
-    F::prime_coordinates_into(&mut coordinates, raw);
+fn probe<F: Field>(x: F::Storage) -> F::Storage {
+    F::frobenius_storage(x, 1)
 }

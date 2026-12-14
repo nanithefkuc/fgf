@@ -1,8 +1,7 @@
 // expect: is private
+// expect-code: E0624
 use fgf::Field;
 
-// The row hooks sit in a crate-private supertrait: generic downstream code
-// bounded by `Field` cannot read a row's descriptor.
-fn descriptor_degree<F: Field>() -> u32 {
-    F::DESCRIPTOR.degree()
+fn probe<F: Field>() -> F::Storage {
+    F::ZERO_STORAGE
 }

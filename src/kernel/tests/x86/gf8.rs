@@ -3,9 +3,8 @@
 //! ISA modules share.
 
 use super::*;
-use crate::kernel::tables::isomorphism_to_aes;
 use crate::kernel::tests::tier_gate;
-use crate::kernel::x86;
+use crate::kernel::x86_64 as x86;
 
 #[cfg(feature = "simd512")]
 mod avx512;
@@ -144,22 +143,24 @@ fn check_matrix_at_column_blocks<E: Copy>(
     }
 }
 
-/// Run `f` over a [`FlatMatrix`](crate::kernel::FlatMatrix) holding the
+/// Run `f` over a [`FlatMatrix`] holding the
 /// same terms as `terms`, so the `_with` forms see a provider other than
 /// the term slice.
 // Term geometry nests the unified element spelling; the slices stay slices.
 #[allow(clippy::type_complexity)]
 fn with_flat<const POLY: u128>(
-    terms: &[(&[Elem<FiniteField<2, 8, Polynomial<POLY>>>], &[u8])],
+    terms: &[(&[Elem<Gf8Field<POLY>>], &[u8])],
     nrows: usize,
-    f: impl FnOnce(&crate::kernel::FlatMatrix<'_, Prepared>),
-) {
+    f: impl FnOnce(&FlatMatrix<'_, Prepared>),
+) where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     let coefficients: Vec<Prepared> = terms
         .iter()
         .flat_map(|&(coeffs, _)| prepared_coeffs(coeffs))
         .collect();
     let sources: Vec<&[u8]> = terms.iter().map(|&(_, src)| src).collect();
-    f(&crate::kernel::FlatMatrix {
+    f(&FlatMatrix {
         coefficients: &coefficients,
         nrows,
         sources: &sources,
@@ -167,8 +168,8 @@ fn with_flat<const POLY: u128>(
 }
 
 /// Direct differentials for polynomials beyond the two named constants:
-/// Data Matrix `0x12D` and the CCSDS Reed–Solomon field `0x187`, exactly
-/// the shapes a caller spells as `FiniteField<2, 8, Polynomial<0x12D>>`. Each tier exercises the
+/// Data Matrix `0x12D` and the CCSDS Reed–Solomon field `0x187`, matching
+/// `Poly12D` and `Poly187`. Each tier exercises the
 /// single-buffer and elementwise kernels at lane/tail boundaries — raw
 /// coefficients everywhere, plus the dispatch-shaped `Prepared` form on
 /// the blocked backends — and skips through its token convention when
@@ -180,7 +181,10 @@ fn gf8_additional_polynomials_match_reference() {
 }
 
 #[allow(clippy::too_many_lines)]
-fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str) {
+fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str)
+where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     let coeffs = gf8_coeffs_of::<POLY>();
 
     // GFNI: the affine multiply folds any polynomial's coefficient in.
@@ -192,7 +196,7 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
             LENGTHS,
             &coeffs,
             gf8_reference::<POLY>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         );
     });
     tier_gate::run_entry(x86::gf8::mul_assign_gfni::<false>, |token, entry| {
@@ -200,8 +204,8 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
             &format!("{name} gfni mul_assign"),
             LENGTHS,
             &coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<POLY>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
+            scalar::mul_assign::<Gf8Field<POLY>>,
+            |dst, c| entry(token, dst, prepare_gf8(c)),
         );
     });
     tier_gate::run_entry(x86::gf8::mul_into_gfni::<false>, |token, entry| {
@@ -210,15 +214,15 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
             LENGTHS,
             &coeffs,
             gf8_reference::<POLY>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         );
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_gfni::<NATIVE>, |token, entry| {
         check_gf8_elementwise::<POLY>(&format!("{name} gfni elementwise"), |dst, a, b| {
             entry(
                 token,
-                isomorphism_to_aes::<POLY>(),
-                Polynomial::<POLY>::REDUCTION_LOW,
+                isomorphism_to_aes_poly(POLY),
+                Gf8Field::<POLY>::REDUCTION_LOW,
                 dst,
                 a,
                 b,
@@ -228,13 +232,13 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
     tier_gate::run_entry(
         x86::gf8::mul_elementwise_assign_gfni::<NATIVE>,
         |token, entry| {
-            check_elementwise_assign::<FiniteField<2, 8, Polynomial<POLY>>>(
+            check_elementwise_assign::<Gf8Field<POLY>>(
                 &format!("{name} gfni elementwise assign"),
                 |dst, src| {
                     entry(
                         token,
-                        isomorphism_to_aes::<POLY>(),
-                        Polynomial::<POLY>::REDUCTION_LOW,
+                        isomorphism_to_aes_poly(POLY),
+                        Gf8Field::<POLY>::REDUCTION_LOW,
                         dst,
                         src,
                     );
@@ -245,48 +249,48 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
 
     // AVX2 and SSSE3: nibble tables from the polynomial's own bank.
     tier_gate::run_entry(x86::gf8::mul_add_avx2, |token, entry| {
-        check_gf8_mul_add::<POLY>(&format!("{name} avx2"), &coeffs, |dst, table, src| {
+        check_gf8_mul_add(&format!("{name} avx2"), &coeffs, |dst, table, src| {
             entry(token, dst, table, src);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_assign_avx2, |token, entry| {
-        check_gf8_mul_assign::<POLY>(&format!("{name} avx2"), &coeffs, |dst, table| {
+        check_gf8_mul_assign(&format!("{name} avx2"), &coeffs, |dst, table| {
             entry(token, dst, table);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_avx2, |token, entry| {
         check_gf8_elementwise::<POLY>(&format!("{name} avx2 elementwise"), |dst, a, b| {
-            entry(token, Polynomial::<POLY>::REDUCTION_LOW, dst, a, b);
+            entry(token, Gf8Field::<POLY>::REDUCTION_LOW, dst, a, b);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_assign_avx2, |token, entry| {
-        check_elementwise_assign::<FiniteField<2, 8, Polynomial<POLY>>>(
+        check_elementwise_assign::<Gf8Field<POLY>>(
             &format!("{name} avx2 elementwise assign"),
             |dst, src| {
-                entry(token, Polynomial::<POLY>::REDUCTION_LOW, dst, src);
+                entry(token, Gf8Field::<POLY>::REDUCTION_LOW, dst, src);
             },
         );
     });
     tier_gate::run_entry(x86::gf8::mul_add_ssse3, |token, entry| {
-        check_gf8_mul_add::<POLY>(&format!("{name} ssse3"), &coeffs, |dst, table, src| {
+        check_gf8_mul_add(&format!("{name} ssse3"), &coeffs, |dst, table, src| {
             entry(token, dst, table, src);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_assign_ssse3, |token, entry| {
-        check_gf8_mul_assign::<POLY>(&format!("{name} ssse3"), &coeffs, |dst, table| {
+        check_gf8_mul_assign(&format!("{name} ssse3"), &coeffs, |dst, table| {
             entry(token, dst, table);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_ssse3, |token, entry| {
         check_gf8_elementwise::<POLY>(&format!("{name} ssse3 elementwise"), |dst, a, b| {
-            entry(token, Polynomial::<POLY>::REDUCTION_LOW, dst, a, b);
+            entry(token, Gf8Field::<POLY>::REDUCTION_LOW, dst, a, b);
         });
     });
     tier_gate::run_entry(x86::gf8::mul_elementwise_assign_ssse3, |token, entry| {
-        check_elementwise_assign::<FiniteField<2, 8, Polynomial<POLY>>>(
+        check_elementwise_assign::<Gf8Field<POLY>>(
             &format!("{name} ssse3 elementwise assign"),
             |dst, src| {
-                entry(token, Polynomial::<POLY>::REDUCTION_LOW, dst, src);
+                entry(token, Gf8Field::<POLY>::REDUCTION_LOW, dst, src);
             },
         );
     });
@@ -304,15 +308,17 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
 #[cfg(feature = "simd512")]
 fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
     name: &str,
-    coeffs: &[Elem<FiniteField<2, 8, Polynomial<POLY>>>],
-) {
+    coeffs: &[Elem<Gf8Field<POLY>>],
+) where
+    PolyTag<POLY>: Gf8PolyTag<POLY>,
+{
     tier_gate::run_entry(x86::gf8::mul_add_avx512, |token, entry| {
         check_tower_mul_add(
             &format!("{name} avx512 mul_add"),
             LENGTHS,
             coeffs,
             gf8_reference::<POLY>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         );
     });
     tier_gate::run_entry(x86::gf8::mul_assign_avx512, |token, entry| {
@@ -320,8 +326,8 @@ fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
             &format!("{name} avx512 mul_assign"),
             LENGTHS,
             coeffs,
-            scalar::mul_assign::<FiniteField<2, 8, Polynomial<POLY>>>,
-            |dst, c| entry(token, dst, Prepared::new(c)),
+            scalar::mul_assign::<Gf8Field<POLY>>,
+            |dst, c| entry(token, dst, prepare_gf8(c)),
         );
     });
     tier_gate::run_entry(x86::gf8::mul_into_avx512, |token, entry| {
@@ -330,7 +336,7 @@ fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
             LENGTHS,
             coeffs,
             gf8_reference::<POLY>,
-            |dst, c, src| entry(token, dst, Prepared::new(c), src),
+            |dst, c, src| entry(token, dst, prepare_gf8(c), src),
         );
     });
     tier_gate::run_entry(
@@ -339,8 +345,8 @@ fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
             check_gf8_elementwise::<POLY>(&format!("{name} avx512 elementwise"), |dst, a, b| {
                 entry(
                     token,
-                    isomorphism_to_aes::<POLY>(),
-                    Polynomial::<POLY>::REDUCTION_LOW,
+                    isomorphism_to_aes_poly(POLY),
+                    Gf8Field::<POLY>::REDUCTION_LOW,
                     dst,
                     a,
                     b,
@@ -351,18 +357,165 @@ fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
     tier_gate::run_entry(
         x86::gf8::mul_elementwise_assign_avx512::<NATIVE>,
         |token, entry| {
-            check_elementwise_assign::<FiniteField<2, 8, Polynomial<POLY>>>(
+            check_elementwise_assign::<Gf8Field<POLY>>(
                 &format!("{name} avx512 elementwise assign"),
                 |dst, src| {
                     entry(
                         token,
-                        isomorphism_to_aes::<POLY>(),
-                        Polynomial::<POLY>::REDUCTION_LOW,
+                        isomorphism_to_aes_poly(POLY),
+                        Gf8Field::<POLY>::REDUCTION_LOW,
                         dst,
                         src,
                     );
                 },
             );
+        },
+    );
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn gf8_gfni_horner_and_matrix_rows_match_reference() {
+    let row_len = 79usize;
+    let nrows = 3usize;
+    let nsrcs = 4usize;
+    let srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| noise(row_len, 0x910 + s as u64))
+        .collect();
+    let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+    let coeffs_elem: Vec<Elem<Aes8>> = (0..nsrcs * nrows)
+        .map(|i| Elem::<Aes8>::from_raw(((i * 37 + 11) & 0xff) as u8))
+        .collect();
+    let coeffs_prep: Vec<Prepared> = coeffs_elem.iter().copied().map(prepare_gf8).collect();
+    let matrix = FlatMatrix {
+        coefficients: &coeffs_prep,
+        nrows,
+        sources: &src_refs,
+    };
+
+    let init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| noise(row_len, 0x940 + r as u64))
+        .collect();
+    let mut want_add = init.clone();
+    let mut want_into = vec![vec![0u8; row_len]; nrows];
+    for (t, src) in srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = coeffs_elem[t * nrows + r];
+            gf8_reference::<0x11B>(&mut want_add[r], c, src);
+            gf8_reference::<0x11B>(&mut want_into[r], c, src);
+        }
+    }
+    let want_into_flat: Vec<u8> = want_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_gfni_with::<true, FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = noise(row_len * nrows, 0x950);
+            entry(token, &mut got, row_len, nrows, &matrix);
+            assert_eq!(got, want_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_add_matrix_rows_gfni_with::<true, FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_rows_gfni_with::<true, FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_into);
+        },
+    );
+    tier_gate::run_entry(x86::gf8::horner_lanes_gfni::<true>, |token, entry| {
+        let points = noise(row_len, 0x960);
+        let coeffs = noise(9, 0x961);
+        let mut want = vec![0u8; row_len];
+        for (dst, &x_raw) in want.iter_mut().zip(&points) {
+            let x = Elem::<Aes8>::from_raw(x_raw);
+            let mut acc = Elem::<Aes8>::ZERO;
+            for &c_raw in coeffs.iter().rev() {
+                acc = acc * x + Elem::<Aes8>::from_raw(c_raw);
+            }
+            *dst = acc.to_raw();
+        }
+        let mut got = noise(row_len, 0x962);
+        entry(
+            token,
+            isomorphism_to_aes_poly(0x11B),
+            &mut got,
+            &points,
+            &coeffs,
+        );
+        assert_eq!(got, want);
+    });
+}
+
+#[cfg(feature = "simd512")]
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn gf8_avx512_matrix_into_and_rows_match_reference() {
+    let row_len = 143usize;
+    let nrows = 3usize;
+    let nsrcs = 4usize;
+    let srcs: Vec<Vec<u8>> = (0..nsrcs)
+        .map(|s| noise(row_len, 0x970 + s as u64))
+        .collect();
+    let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+    let coeffs_elem: Vec<Elem<Aes8>> = (0..nsrcs * nrows)
+        .map(|i| Elem::<Aes8>::from_raw(((i * 41 + 7) & 0xff) as u8))
+        .collect();
+    let coeffs_prep: Vec<Prepared> = coeffs_elem.iter().copied().map(prepare_gf8).collect();
+    let matrix = FlatMatrix {
+        coefficients: &coeffs_prep,
+        nrows,
+        sources: &src_refs,
+    };
+
+    let init: Vec<Vec<u8>> = (0..nrows)
+        .map(|r| noise(row_len, 0x980 + r as u64))
+        .collect();
+    let mut want_add = init.clone();
+    let mut want_into = vec![vec![0u8; row_len]; nrows];
+    for (t, src) in srcs.iter().enumerate() {
+        for r in 0..nrows {
+            let c = coeffs_elem[t * nrows + r];
+            gf8_reference::<0x11B>(&mut want_add[r], c, src);
+            gf8_reference::<0x11B>(&mut want_into[r], c, src);
+        }
+    }
+    let want_into_flat: Vec<u8> = want_into.iter().flatten().copied().collect();
+
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_avx512_with::<FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = noise(row_len * nrows, 0x990);
+            entry(token, &mut got, row_len, nrows, &matrix);
+            assert_eq!(got, want_into_flat);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_add_matrix_rows_avx512_with::<FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_add);
+        },
+    );
+    tier_gate::run_entry(
+        x86::gf8::mul_into_matrix_rows_avx512_with::<FlatMatrix<'_, Prepared>>,
+        |token, entry| {
+            let mut got = init.clone();
+            let mut refs: Vec<&mut [u8]> = got.iter_mut().map(Vec::as_mut_slice).collect();
+            entry(token, &mut refs, &matrix);
+            assert_eq!(got, want_into);
         },
     );
 }

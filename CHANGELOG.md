@@ -6,6 +6,139 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [5.0.0] - Unreleased
+
+Major overhaul introducing macro-declared nominal fields (`fgf::field!`,
+`fgf::elem!`), 1024-bit odd primes and `2^4096` extension orders,
+element-indexed `FieldSlice<F>` lazy expressions, single-pass radix-2
+butterflies, AArch64 NEON / NEON-AES and optional nightly SVE2 kernels, and a
+three-crate workspace split (`fgf-core` -> `fgf-macros` -> `fgf`).
+
+### Added
+
+- **Macro-declared nominal field model (`fgf::field!`, `fgf::elem!`):**
+  - Procedural macros backed by `fgf-macros` and `fgf-core` validate primes
+    (deterministic Baillie-PSW / Lucas certificates up to 1024 bits), binary
+    irreducible polynomials (degree `2..=64`), normal and Cantor basis
+    bijectivity, algebraic extension relations, and declared generator /
+    two-adic root orders at compile time (Error Class **E0**).
+  - Nominal family wrappers: `fgf::prime::Prime<S, W>`,
+    `fgf::binary::{Gf1, Polynomial<S, W>, Normal<S, W>, Cantor<S, W>}`, and
+    `fgf::extension::Extension<S, D>`.
+- **Arbitrary-precision integer foundation (`Nat<'_>`, `Uint<L>`, `Integer`):**
+  - Supports prime moduli up to 1024 bits (`Uint<2>..=Uint<16>` via `zlimb`)
+    and algebraic field orders up to `2^4096` (up to `Uint<64>`).
+  - Crate-level re-exports `fgf::{Nat, Integer, Uint}`; non-exponentiation
+    binary extended GCD inversion across all scalar families.
+- **Two-adicity capability (`HasTwoAdicRoot`):**
+  - Verified primitive `2^TWO_ADICITY`-th roots of unity (`Elem::TWO_ADIC_ROOT`
+    and `Elem::two_adic_root(log_n)`).
+- **`FieldSlice<F>` and zero-allocation lazy expressions (`fgf::ops`):**
+  - `#[repr(transparent)]` borrowed view (`FieldSlice::{from_bytes,
+    from_bytes_mut, len, is_empty, decode_at, encode_at, split_at,
+    split_at_mut, copy_from, set, as_bytes, as_bytes_mut, chunks_exact,
+    chunks_exact_mut}`) with compound assignment (`+=`,
+    `-=`, `*=`, `/=`) and `Expr` / `Combination` / `CombineWith` / `Scaled` /
+    `PreparedScaled` / `NegSlice` / `ElementwiseMul` / `ElementwiseDiv` /
+    `Difference` lowering directly to single-pass kernels.
+- **Single-pass radix-2 & additive butterflies and bulk arithmetic (`fgf::ops`):**
+  - Twelve butterfly functions across `butterfly_dit_assign[_with]`,
+    `butterfly_dit_assign_rows[_with]`, `butterfly_dif_assign[_with]`,
+    `butterfly_dif_assign_rows[_with]`, `butterfly_additive_forward_assign[_with]`,
+    and `butterfly_additive_inverse_assign[_with]`, writing canonical lanes on
+    every accepted input (including `0` and `1` twiddles) without temporary row
+    buffers.
+  - Added `add_assign_rows`, `sub_assign_rows`, `add_gather_offsets`,
+    `dot_product`, `is_zero`, `is_equal`, `canonicalize_assign`,
+    `canonicalize_into`, `mul_elementwise_assign`, `mul_elementwise_into`,
+    `div_elementwise_assign`, `div_elementwise_into`, `inv_assign`,
+    `inv_into`, `inv_assign_scratch`, fused Horner evaluation
+    `horner_lanes_into`, and independent-row matrix multiplication
+    `mul_add_matrix_rows_with` / `mul_into_matrix_rows_with` (plus dedicated
+    AVX2 prime gather/matrix kernels and Wave B GFNI/AVX-512 row-pointer
+    dispatch).
+- **Map composition (`fgf::maps::Compose`):**
+  - Composes arbitrary compatible `Embedding` / `Isomorphism` steps with
+    unified `ImageError` handling.
+- **AArch64 SIMD kernels (`src/kernel/aarch64/`):**
+  - Stable MSRV 1.93 `neon` and `neon_aes` (PMULL) kernels across bytes, binary
+    polynomial/normal/Cantor/tower fields, packed and component extensions,
+    primes (`Residue`, `Mersenne31`, `Goldilocks`), `QuadMersenne31`, and
+    butterflies.
+  - Optional, off-default, nightly-only `--features sve2` exposing experimental
+    `sve2` and `sve2_aes` scalable-vector kernels (explicitly outside the
+    stable 5.0 API surface and SemVer guarantees; native hardware acceptance on
+    Orange Pi 6 / CIX P1 remains required prior to native performance claims or
+    release acceptance).
+- **Workspace split & publish order:**
+  - Workspace divided into `crates/fgf-core` (`fgf-core`, `#![no_std]` E0
+    validation and reference oracles), `crates/fgf-macros` (`fgf-macros`
+    procedural macros), and root `fgf`.
+  - Required topological publish order: `fgf-core` -> `fgf-macros` -> `fgf`.
+  - Consolidated integration suite (`tests/integration/main.rs`) and standalone
+    `justfile` + `scripts/*.sh` tooling (`just validate workspace`,
+    `just validate miri`, `just validate aarch64-neon`,
+    `just validate aarch64-sve2`), plus `UNSAFE.md` and `benches/README.md`.
+
+### Changed (Migrating from 4.x to 5.0)
+
+- **Breaking (Locked Decision A1 — Type model cutover):**
+  - Const-generic `FiniteField<P, N, R>`, `FiniteFieldRepr`, `Residue`,
+    `MersenneFold`, `GoldilocksFold`, `AES`, `RS`, `BinaryRepr`, `BinaryDegree`,
+    `ExtensionSpec`, `ExtensionStorage`, `Components`, `Packed`, `PackedPadded`,
+    `PackedWord`, and `Relation` are replaced by `fgf::field!`, `fgf::elem!`,
+    nominal types `Prime<S, W>`, `Gf1`, `Polynomial<S, W>`, `Normal<S, W>`,
+    `Cantor<S, W>`, and `Extension<S, D>`, and shipped nominal fields
+    `binary::{Gf1, Aes8, Rs8, Rijndael16, Rijndael32, Rijndael64, FanPaar2,
+    FanPaar4, FanPaar8, FanPaar16, FanPaar32, FanPaar64}`,
+    `prime::{Mersenne31, Goldilocks}`, and `extension::QuadMersenne31`.
+- **Breaking (Locked Decision A2/A3 — Integer-backed field metadata & `const_pow`):**
+  - `Field::CHARACTERISTIC` and `Field::ORDER` are `Nat<'static>`;
+    `Field::GROUP_ORDER` is `F::Int`. `FieldElem::from_index`, `to_index`, and
+    `pow` operate over `F::Int` / `Nat<'_>`.
+  - Leaf `Elem<F>` exposes `const fn const_pow(self, exponent: Nat<'_>)`
+    (no concrete `pow(u128)` method shadowing `FieldElem::pow`).
+- **Breaking (Locked Decision A4 — Basis literal convention):**
+  - In `fgf::field!` and `fgf::elem!`, `normal(E)`, `cantor(SEED)`, `generator`,
+    extension `relation` coefficients, and binary element literals use
+    **polynomial-basis coordinate words** over `GF(2)[x]/(P(x))`; `Elem::from_raw`
+    and `Elem::to_raw` continue to read and write the field's own basis words.
+- **Breaking (Locked Decision A5 — Physical geometry vs `STORAGE_BITS` & `Gf1` wire width):**
+  - Physical byte widths (`FieldBuffer::BYTES`), lane alignments, and slice
+    bounds derive strictly from library-owned family types;
+    `FieldBuffer::STORAGE_BITS` is validated mathematical metadata only.
+  - `Gf1` `storage = components` extensions pack bits LSB-first into
+    `1/2/4/8`-byte `FieldBuffer` lanes (`D <= 8 -> 1`, `9..=16 -> 2`,
+    `17..=32 -> 4`, `33..=64 -> 8`, or `D.div_ceil(8)` above 64).
+- **Breaking — Maps, butterflies, batch inversion, and characteristic-2 sqrt:**
+  - `maps::Postcompose` is replaced by `maps::Compose`.
+  - `ops::butterfly_dit_stage` and `ops::butterfly_dit_stage_with` are replaced
+    by `ops::butterfly_dit_assign[_with]` and `ops::butterfly_dit_assign_rows[_with]`
+    (alongside `butterfly_dif_assign*`).
+  - `ops::batch_invert_assign_scratch` and `ops::batch_invert_into_scratch` are
+    replaced by `ops::inv_assign`, `ops::inv_into`, and `ops::inv_assign_scratch`.
+  - Characteristic-two `BinaryField::sqrt` is removed; compute square roots via
+    `x.frobenius(F::DEGREE - 1)`.
+  - Unstable internals path `fgf::internals::kernel::x86` moved to
+    `fgf::internals::kernel::x86_64` (alongside `aarch64` on AArch64 targets).
+- **Security & unsafe audit:**
+  - Enforces crate-wide `#![deny(unsafe_code)]`; external traits cannot bypass
+    sealed invariants. Item-scoped `#[allow(unsafe_code)]` residue is limited
+    to audited class **T** layout-transparent slice reborrows (`FieldSlice`) and
+    architecture SIMD kernels.
+  - Every scalar, map, conversion, and bulk operation is explicitly documented
+    as variable-time and unsuitable for secret data.
+
+### Removed
+
+- `fgf::{FiniteField, FiniteFieldRepr}`
+- `fgf::prime::{Residue, MersenneFold, GoldilocksFold, PrimeIdentity, PrimeCharacteristic, is_prime}`
+- `fgf::binary::{AES, RS, BinaryRepr, BinaryDegree, BinaryField::sqrt}` (and
+  const-generic `Polynomial<POLY>`, `Normal<POLY, E>`, `Cantor<POLY, SEED>`)
+- `fgf::extension::{ExtensionSpec, ExtensionStorage, Relation, Components, Packed, PackedPadded, PackedWord, ComplexMersenne31}`
+- `fgf::maps::Postcompose`
+- `fgf::ops::{butterfly_dit_stage, butterfly_dit_stage_with, batch_invert_assign_scratch, batch_invert_into_scratch}`
+
 ## [4.3.1] - 2026-12-06
 
 ### Fixed

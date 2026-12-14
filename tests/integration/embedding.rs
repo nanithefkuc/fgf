@@ -1,0 +1,794 @@
+//! Embedding acceptance tests: frozen ladder fixtures, mutual inverses,
+//! commuting triangles, membership, trace and norm, against independent
+//! shift-reduce oracles computed inside this file.
+
+use fgf::binary::{
+    Aes8, BinaryField, FanPaar8, FanPaar16, FanPaar32, FanPaar64, Gf1, Rijndael16, Rijndael32,
+    Rijndael64, Rs8,
+};
+use fgf::maps::{Embedding, Isomorphism};
+use fgf::{Elem, Field, FieldElem, Integer};
+
+fgf::field! {
+    /// Reference GF(4) of the ladder.
+    pub Ref2 = binary(0x7);
+    /// Reference GF(16) of the ladder.
+    pub Ref4 = binary(0x13);
+    /// Custom degree-32 extension over `Rijndael16`, distinct from every shipped
+    /// description.
+    pub Custom32 = extension(
+        Rijndael16,
+        [[0x01, 0x20], [0x01, 0x00]],
+        storage = packed,
+        name = "custom degree-32 extension",
+    );
+    /// Custom degree-16 extension structurally identical to `Rijndael16`.
+    pub Custom16 = extension(
+        Aes8,
+        [0x20, 0x01],
+        storage = packed,
+        name = "rijndael-shaped custom extension",
+    );
+    /// Byte field presented over a normal basis.
+    pub Normal8 = binary(0x11B, basis = normal(0x20));
+    /// Byte field presented over a Cantor basis.
+    pub Cantor8 = binary(0x11B, basis = cantor(0x20));
+    /// Alternative byte polynomials for frozen convention checks.
+    pub Poly12D = binary(0x12D);
+    pub Poly187 = binary(0x187);
+    /// Wide flat binary degrees for prime-subfield and non-ladder tests.
+    pub Flat12 = binary(0x1009);
+    pub Flat13 = binary(0x201B);
+    pub Flat24 = binary(0x1_00001B);
+}
+
+/// Reference GF(8) of the ladder: the AES field.
+type Ref8 = Aes8;
+type Gf16 = Rijndael16;
+type Gf32 = Rijndael32;
+type Gf64 = Rijndael64;
+type FanPaar8Field = FanPaar8;
+type FanPaar16Field = FanPaar16;
+type FanPaar32Field = FanPaar32;
+type FanPaar64Field = FanPaar64;
+
+fn to_idx_u64<F: Field>(e: Elem<F>) -> u64 {
+    e.to_index().as_nat().limb(0)
+}
+
+/// Independent shift-reduce product in GF(2)[x] reduced by `field`.
+fn oracle_mul(field: u128, n: u32, x: u64, y: u64) -> u64 {
+    let mut acc: u128 = 0;
+    for k in 0..n {
+        if (y >> k) & 1 == 1 {
+            acc ^= u128::from(x) << k;
+        }
+    }
+    let mut k = 2 * n;
+    while k > n {
+        k -= 1;
+        if (acc >> k) & 1 == 1 {
+            acc ^= field << (k - n);
+        }
+    }
+    acc as u64
+}
+
+/// Independent Horner evaluation of `poly` at `r` in GF(2^m) under `field`.
+fn oracle_eval(poly: u128, degree: u32, field: u128, m: u32, r: u64) -> u64 {
+    let mut acc = 0;
+    let mut bit = degree;
+    loop {
+        acc = oracle_mul(field, m, acc, r);
+        if (poly >> bit) & 1 == 1 {
+            acc ^= 1;
+        }
+        if bit == 0 {
+            break;
+        }
+        bit -= 1;
+    }
+    acc
+}
+
+/// Independent smallest nonzero root of the degree-`n` polynomial `poly`
+/// in GF(2^m) under `field`.
+fn oracle_root(poly: u128, n: u32, field: u128, m: u32) -> u64 {
+    for candidate in 1..(1u64 << m) {
+        if oracle_eval(poly, n, field, m, candidate) == 0 {
+            return candidate;
+        }
+    }
+    panic!("the oracle found no root");
+}
+
+/// Independent image of `x` under the power basis of `r`.
+fn oracle_powers(field: u128, m: u32, r: u64, x: u64) -> u64 {
+    let mut acc = 0;
+    let mut power = 1;
+    for i in 0..m {
+        if (x >> i) & 1 == 1 {
+            acc ^= power;
+        }
+        power = oracle_mul(field, m, power, r);
+    }
+    acc
+}
+
+/// Deterministic sample words for a degree: boundaries plus noise, masked
+/// to the degree.
+fn samples(degree: u32, extra: u64) -> Vec<u64> {
+    let full = if degree >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << degree) - 1
+    };
+    let mut values = vec![0, 1, 2, 7]
+        .into_iter()
+        .map(|word| word & full)
+        .collect::<Vec<_>>();
+    values.push(full);
+    values.push(full ^ 1);
+    values.push(1u64 << (degree - 1));
+    let mut state = 0x0123_4567_89ab_cdefu64 ^ extra;
+    for _ in 0..16 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        values.push(state & full);
+    }
+    values
+}
+
+/// Asserts that `map` embeds the source element of index `word` to the
+/// target index `expected`.
+fn embed_image_is<S: BinaryField, T: BinaryField>(map: &Embedding<S, T>, word: u64, expected: u64) {
+    let x = Elem::<S>::from_index(word).unwrap();
+    assert_eq!(to_idx_u64(map.embed(x)), expected, "image of {word}");
+}
+
+/// Every source element's image equals `expected(word)`.
+fn images_match<S: BinaryField, T: BinaryField>(
+    map: &Embedding<S, T>,
+    expected: impl Fn(u64) -> u64,
+) {
+    for word in 0..(1u64 << <S as Field>::DEGREE) {
+        embed_image_is(map, word, expected(word));
+    }
+}
+
+#[test]
+fn frozen_ladder_fixtures_recompute_by_brute_force() {
+    // The host fixtures: independent oracle roots.
+    assert_eq!(oracle_root(0x7, 2, 0x13, 4), 0x6);
+    assert_eq!(oracle_root(0x13, 4, 0x11B, 8), 0x5C);
+
+    // The consecutive 1->2 inclusion is the identity on GF(2).
+    let one_two = Embedding::<Gf1, Ref2>::canonical().unwrap();
+    for word in 0..2u64 {
+        embed_image_is(&one_two, word, word);
+    }
+
+    // The consecutive inclusions map the source indeterminate to the
+    // frozen roots and every element to its brute-force power-basis
+    // image; the composite 2->8 image is the frozen 0xBC — compositions,
+    // never separately minimized roots.
+    images_match(&Embedding::<Ref2, Ref4>::canonical().unwrap(), |word| {
+        oracle_powers(0x13, 4, 0x6, word)
+    });
+    images_match(&Embedding::<Ref4, Ref8>::canonical().unwrap(), |word| {
+        oracle_powers(0x11B, 8, 0x5C, word)
+    });
+    images_match(&Embedding::<Ref2, Ref8>::canonical().unwrap(), |word| {
+        oracle_powers(0x11B, 8, 0x5C, oracle_powers(0x13, 4, 0x6, word))
+    });
+    assert_eq!(
+        oracle_powers(0x11B, 8, 0x5C, oracle_powers(0x13, 4, 0x6, 2)),
+        0xBC
+    );
+}
+
+#[test]
+fn consecutive_inclusions_above_the_byte_field() {
+    // The tower-chain inclusions are the low component, element by element.
+    let eight_sixteen = Embedding::<Ref8, Gf16>::canonical().unwrap();
+    for byte in 0..=u8::MAX {
+        embed_image_is(&eight_sixteen, u64::from(byte), u64::from(byte));
+    }
+    let sixteen_thirtytwo = Embedding::<Gf16, Gf32>::canonical().unwrap();
+    for word in 0..=u16::MAX {
+        embed_image_is(&sixteen_thirtytwo, u64::from(word), u64::from(word));
+    }
+    let thirtytwo_sixtyfour = Embedding::<Gf32, Gf64>::canonical().unwrap();
+    for &word in &samples(32, 0x33) {
+        embed_image_is(
+            &thirtytwo_sixtyfour,
+            u64::from(word as u32),
+            u64::from(word as u32),
+        );
+    }
+
+    // Defining-relation images: the target indeterminate satisfies the
+    // transported relation of each consecutive step.
+    macro_rules! relation_holds {
+        ($map:expr, $target:ty, $t_raw:expr, $source:ty, $base_raw:expr) => {{
+            let t = Elem::<$target>::from_raw($t_raw);
+            let base = $map.embed(Elem::<$source>::from_raw($base_raw));
+            assert_eq!(t.square() + t + base, Elem::<$target>::ZERO);
+        }};
+    }
+    relation_holds!(eight_sixteen, Gf16, 0x0100u16, Ref8, 0x20u8);
+    relation_holds!(sixteen_thirtytwo, Gf32, 0x0001_0000u32, Gf16, 0x2000u16);
+    relation_holds!(
+        thirtytwo_sixtyfour,
+        Gf64,
+        0x1_0000_0000u64,
+        Gf32,
+        0x2000_0000u32
+    );
+
+    // The inclusions are ring homomorphisms on sampled pairs.
+    for &a in &samples(8, 0x44) {
+        for &b in &samples(8, 0x45) {
+            let (x, y) = (
+                Elem::<Ref8>::from_raw(a as u8),
+                Elem::<Ref8>::from_raw(b as u8),
+            );
+            assert_eq!(
+                eight_sixteen.embed(x * y),
+                eight_sixteen.embed(x) * eight_sixteen.embed(y)
+            );
+        }
+    }
+}
+
+/// Check that an equal-degree pair of isomorphisms are mutual inverses and
+/// ring isomorphisms on sampled coordinate words.
+fn check_mutual_isomorphism<S, T>(
+    forward: &Isomorphism<S, T>,
+    backward: &Isomorphism<T, S>,
+    degree: u32,
+) where
+    S: BinaryField,
+    T: BinaryField,
+{
+    for &word in &samples(degree, 0x50) {
+        let x = Elem::<S>::from_index(word).unwrap();
+        let image = forward.apply(x);
+        assert_eq!(backward.apply(image), x, "round trip failed at {word}");
+        assert_eq!(forward.unapply(image), x);
+    }
+    for &word in &samples(degree, 0x51) {
+        let y = Elem::<T>::from_index(word).unwrap();
+        assert_eq!(forward.apply(backward.apply(y)), y);
+        assert_eq!(backward.unapply(backward.apply(y)), y);
+    }
+    for &a in &samples(degree, 0x52) {
+        for &b in &samples(degree, 0x53) {
+            let (x, y) = (
+                Elem::<S>::from_index(a).unwrap(),
+                Elem::<S>::from_index(b).unwrap(),
+            );
+            assert_eq!(
+                forward.apply(x + y),
+                forward.apply(x) + forward.apply(y),
+                "addition at {a} + {b}"
+            );
+            assert_eq!(
+                forward.apply(x * y),
+                forward.apply(x) * forward.apply(y),
+                "multiplication at {a} * {b}"
+            );
+        }
+    }
+    assert_eq!(forward.apply(Elem::<S>::ONE), Elem::<T>::ONE);
+}
+
+/// Checks that the two isomorphism directions between `$a` and `$b` are
+/// mutual inverses at the sample degree.
+macro_rules! mutual {
+    ($a:ty, $b:ty, $degree:expr) => {
+        check_mutual_isomorphism(
+            &Isomorphism::<$a, $b>::canonical().unwrap(),
+            &Isomorphism::<$b, $a>::canonical().unwrap(),
+            $degree,
+        );
+    };
+}
+
+#[test]
+fn equal_degree_presentations_are_mutual_isomorphisms() {
+    mutual!(Aes8, Rs8, 8);
+    mutual!(Aes8, Normal8, 8);
+    mutual!(Aes8, Cantor8, 8);
+    mutual!(FanPaar8Field, Aes8, 8);
+    mutual!(FanPaar16Field, Gf16, 16);
+    mutual!(FanPaar32Field, Gf32, 32);
+    mutual!(FanPaar64Field, Gf64, 64);
+    mutual!(Custom32, Gf32, 32);
+}
+
+#[test]
+fn equal_descriptions_embed_identically() {
+    let identity16 = Isomorphism::<Gf16, Gf16>::canonical().unwrap();
+    // A custom spec structurally identical to a shipped one maps as the
+    // identity: descriptions, not Rust types, select the map.
+    let structural = Isomorphism::<Custom16, Gf16>::canonical().unwrap();
+    let back = Isomorphism::<Gf16, Custom16>::canonical().unwrap();
+    for &word in &samples(16, 0x60) {
+        let word = word as u16;
+        let x = Elem::<Gf16>::from_raw(word);
+        assert_eq!(to_idx_u64(identity16.apply(x)), u64::from(word));
+        assert_eq!(identity16.unapply(x), x);
+        assert_eq!(
+            to_idx_u64(structural.apply(Elem::<Custom16>::from_raw(word))),
+            u64::from(word)
+        );
+        assert_eq!(back.apply(x).to_raw(), word);
+    }
+}
+
+/// Check `embed_BC . embed_AB == embed_AC` on sampled coordinate words.
+fn check_triangle<A, B, C>(
+    ab: &Embedding<A, B>,
+    bc: &Embedding<B, C>,
+    ac: &Embedding<A, C>,
+    degree: u32,
+) where
+    A: BinaryField,
+    B: BinaryField,
+    C: BinaryField,
+{
+    for &word in &samples(degree, 0x70) {
+        let x = Elem::<A>::from_index(word).unwrap();
+        assert_eq!(
+            bc.embed(ab.embed(x)).to_index(),
+            ac.embed(x).to_index(),
+            "triangle failed at {word}"
+        );
+    }
+}
+
+#[test]
+fn inclusion_triangles_commute() {
+    let one_two = Embedding::<Gf1, Ref2>::canonical().unwrap();
+    let two_four = Embedding::<Ref2, Ref4>::canonical().unwrap();
+    let four_eight = Embedding::<Ref4, Ref8>::canonical().unwrap();
+    let eight_sixteen = Embedding::<Ref8, Gf16>::canonical().unwrap();
+    let sixteen_thirtytwo = Embedding::<Gf16, Gf32>::canonical().unwrap();
+    let thirtytwo_sixtyfour = Embedding::<Gf32, Gf64>::canonical().unwrap();
+    let one_four = Embedding::<Gf1, Ref4>::canonical().unwrap();
+    let two_eight = Embedding::<Ref2, Ref8>::canonical().unwrap();
+    let one_eight = Embedding::<Gf1, Ref8>::canonical().unwrap();
+    let eight_thirtytwo = Embedding::<Ref8, Gf32>::canonical().unwrap();
+    let sixteen_sixtyfour = Embedding::<Gf16, Gf64>::canonical().unwrap();
+    let one_sixtyfour = Embedding::<Gf1, Gf64>::canonical().unwrap();
+    let two_sixteen = Embedding::<Ref2, Gf16>::canonical().unwrap();
+    let four_sixteen = Embedding::<Ref4, Gf16>::canonical().unwrap();
+
+    check_triangle(&one_two, &two_four, &one_four, 1);
+    check_triangle(&two_four, &four_eight, &two_eight, 2);
+    check_triangle(&four_eight, &eight_sixteen, &four_sixteen, 4);
+    check_triangle(&eight_sixteen, &sixteen_thirtytwo, &eight_thirtytwo, 8);
+    check_triangle(
+        &sixteen_thirtytwo,
+        &thirtytwo_sixtyfour,
+        &sixteen_sixtyfour,
+        16,
+    );
+    check_triangle(
+        &one_two,
+        &two_sixteen,
+        &Embedding::<Gf1, Gf16>::canonical().unwrap(),
+        1,
+    );
+    check_triangle(
+        &two_four,
+        &Embedding::<Ref4, Gf32>::canonical().unwrap(),
+        &Embedding::<Ref2, Gf32>::canonical().unwrap(),
+        2,
+    );
+    check_triangle(
+        &one_eight,
+        &eight_thirtytwo,
+        &Embedding::<Gf1, Gf32>::canonical().unwrap(),
+        1,
+    );
+    check_triangle(
+        &two_eight,
+        &Embedding::<Ref8, Gf64>::canonical().unwrap(),
+        &Embedding::<Ref2, Gf64>::canonical().unwrap(),
+        2,
+    );
+    check_triangle(
+        &one_four,
+        &four_sixteen,
+        &Embedding::<Gf1, Gf16>::canonical().unwrap(),
+        1,
+    );
+    for &word in &samples(1, 0x71) {
+        let x = Elem::<Gf1>::from_index(word).unwrap();
+        assert_eq!(
+            one_sixtyfour.embed(x).to_index(),
+            thirtytwo_sixtyfour
+                .embed(
+                    sixteen_thirtytwo.embed(
+                        eight_sixteen.embed(four_eight.embed(two_four.embed(one_two.embed(x))))
+                    )
+                )
+                .to_index()
+        );
+    }
+
+    // Mixed presentations: a flat source through a Fan-Paar middle into the
+    // Rijndael top.
+    let flat_fp = Embedding::<Ref4, FanPaar16Field>::canonical().unwrap();
+    let fp_top = Embedding::<FanPaar16Field, Gf64>::canonical().unwrap();
+    let flat_top = Embedding::<Ref4, Gf64>::canonical().unwrap();
+    check_triangle(&flat_fp, &fp_top, &flat_top, 4);
+    // A Fan-Paar byte field through the tower chain: the equal-degree
+    // byte map is an isomorphism, composed into the tower inclusion.
+    let fp8_aes = Isomorphism::<FanPaar8Field, Ref8>::canonical().unwrap();
+    let fp8_top = Embedding::<FanPaar8Field, Gf64>::canonical().unwrap();
+    let aes_top = Embedding::<Ref8, Gf64>::canonical().unwrap();
+    for &word in &samples(8, 0x72) {
+        let x = Elem::<FanPaar8Field>::from_index(word).unwrap();
+        assert_eq!(fp8_top.embed(x), aes_top.embed(fp8_aes.apply(x)));
+    }
+}
+
+#[test]
+fn membership_and_trace_norm_agree_with_oracles() {
+    macro_rules! membership {
+        ($source:ty, $target:ty, $degree:expr, $salt:expr) => {{
+            let embedding = Embedding::<$source, $target>::canonical().unwrap();
+            let m: u32 = <$source as Field>::DEGREE;
+            // contains/restrict agree with x^(2^m) == x.
+            for &word in &samples($degree, $salt) {
+                let y = Elem::<$target>::from_index(word).unwrap();
+                let frobenius_fixed = y.pow(1u64 << m) == y;
+                assert_eq!(embedding.contains(y), frobenius_fixed, "{word}");
+                assert_eq!(embedding.restrict(y).is_some(), frobenius_fixed, "{word}");
+            }
+            // restrict inverts embed.
+            for &word in &samples(m, $salt + 1) {
+                let x = Elem::<$source>::from_index(word).unwrap();
+                assert_eq!(embedding.restrict(embedding.embed(x)), Some(x));
+                assert!(embedding.contains(embedding.embed(x)));
+            }
+        }};
+    }
+    macro_rules! conjugates {
+        ($source:ty, $target:ty, $degree:expr, $salt:expr) => {{
+            let embedding = Embedding::<$source, $target>::canonical().unwrap();
+            let m: u32 = <$source as Field>::DEGREE;
+            let n: u32 = <$target as Field>::DEGREE;
+            for &word in &samples($degree, $salt) {
+                let y = Elem::<$target>::from_index(word).unwrap();
+                let mut sum = y;
+                let mut product = y;
+                let mut power = y;
+                for _ in 1..n / m {
+                    power = power.pow(1u64 << m);
+                    sum += power;
+                    product *= power;
+                }
+                let expected_sum = embedding.restrict(sum).unwrap();
+                let expected_product = embedding.restrict(product).unwrap();
+                assert_eq!(embedding.trace(y), expected_sum, "trace at {word}");
+                assert_eq!(embedding.norm(y), expected_product, "norm at {word}");
+            }
+        }};
+    }
+    membership!(Ref2, Ref8, 8, 0x80);
+    membership!(Ref4, Ref8, 8, 0x81);
+    membership!(Ref8, Gf16, 16, 0x82);
+    membership!(Ref8, Gf64, 64, 0x83);
+    membership!(Gf16, Gf64, 64, 0x84);
+    membership!(Gf32, Gf64, 64, 0x85);
+    membership!(FanPaar8Field, FanPaar16Field, 16, 0x86);
+    membership!(Rs8, Gf16, 16, 0x87);
+    membership!(Gf1, Gf64, 64, 0x88);
+    conjugates!(Ref4, Gf16, 16, 0x90);
+    conjugates!(Ref2, Gf16, 16, 0x91);
+    conjugates!(Ref8, Gf32, 32, 0x92);
+    conjugates!(Gf16, Gf64, 64, 0x93);
+    conjugates!(Rs8, Gf64, 64, 0x94);
+
+    // The absolute trace/norm through the GF(2) inclusion: the trace and
+    // the conjugate sum are zero or one, and the norm is one exactly when
+    // the element is nonzero.
+    absolute_check::<Gf16>(&Embedding::<Gf1, Gf16>::canonical().unwrap(), 16, 0xA0);
+    absolute_check::<Gf64>(&Embedding::<Gf1, Gf64>::canonical().unwrap(), 64, 0xA1);
+
+    // A concrete nonmember: the image of the 2->8 inclusion is four bytes,
+    // and the raw byte 2 is not one of them.
+    let two_eight = Embedding::<Ref2, Ref8>::canonical().unwrap();
+    let image: Vec<u64> = (0..4u64)
+        .map(|word| to_idx_u64(two_eight.embed(Elem::<Ref2>::from_index(word).unwrap())))
+        .collect();
+    assert!(!image.contains(&2));
+    let nonmember = Elem::<Ref8>::from_index(2).unwrap();
+    assert!(!two_eight.contains(nonmember));
+    assert_eq!(two_eight.restrict(nonmember), None);
+
+    // A nonmember above the byte field: the high half spoils membership.
+    let sixteen_thirtytwo = Embedding::<Gf16, Gf32>::canonical().unwrap();
+    let lifted = Elem::<Gf32>::from_raw(0x0001_0002);
+    assert!(!sixteen_thirtytwo.contains(lifted));
+    assert_eq!(sixteen_thirtytwo.restrict(lifted), None);
+}
+
+/// The absolute trace/norm of sampled target elements against the
+/// conjugate-sum/product oracle through one GF(2) inclusion.
+fn absolute_check<T: BinaryField>(embedding: &Embedding<Gf1, T>, degree: u32, salt: u64) {
+    for &word in &samples(degree, salt) {
+        let y = Elem::<T>::from_index(word).unwrap();
+        let trace = embedding.trace(y);
+        assert!(trace == Elem::<Gf1>::ZERO || trace == Elem::<Gf1>::ONE);
+        let mut oracle = Elem::<T>::ZERO;
+        let mut power = y;
+        let width = <T as Field>::DEGREE;
+        for _ in 0..width {
+            oracle += power;
+            power = power.square();
+        }
+        assert!(oracle == Elem::<T>::ZERO || oracle == Elem::<T>::ONE);
+        assert_eq!(embedding.embed(trace), oracle);
+        let norm = if y.is_zero() {
+            Elem::<Gf1>::ZERO
+        } else {
+            Elem::<Gf1>::ONE
+        };
+        assert_eq!(embedding.norm(y), norm);
+    }
+}
+
+#[test]
+fn degree64_boundaries_run_without_overflow() {
+    let embedding = Embedding::<Gf32, Gf64>::canonical().unwrap();
+    let full = Elem::<Gf64>::from_raw(u64::MAX);
+    let _ = embedding.frobenius(full);
+    let _ = embedding.trace(full);
+    let _ = embedding.norm(full);
+    let lifted = embedding.embed(Elem::<Gf32>::from_raw(u32::MAX));
+    assert!(embedding.contains(lifted));
+    assert_eq!(
+        embedding.restrict(lifted),
+        Some(Elem::<Gf32>::from_raw(u32::MAX))
+    );
+
+    let wide = Embedding::<Gf16, Gf64>::canonical().unwrap();
+    let full = Elem::<Gf64>::from_raw(u64::MAX);
+    let mut sum = full;
+    let mut product = full;
+    let mut power = full;
+    for _ in 1..4 {
+        power = power.pow(1u64 << 16);
+        sum += power;
+        product *= power;
+    }
+    assert_eq!(wide.trace(full), wide.restrict(sum).unwrap());
+    assert_eq!(wide.norm(full), wide.restrict(product).unwrap());
+    let identity = Isomorphism::<Gf64, Gf64>::canonical().unwrap();
+    assert_eq!(identity.apply(full), full);
+    assert_eq!(identity.unapply(full), full);
+}
+
+/// The semantics `VGF2P8AFFINEQB` documents, modeled in scalar code:
+/// `dst.bit[b] = parity(map.byte[7 - b] & x)`.
+fn affine_apply(map: u64, x: u8) -> u8 {
+    let mut out = 0u8;
+    for b in 0..8u8 {
+        let row = (map >> (8 * u64::from(7 - b))) as u8;
+        let parity = (row & x).count_ones() & 1;
+        out |= u8::try_from(parity).unwrap() << b;
+    }
+    out
+}
+
+#[test]
+fn degree8_maps_preserve_the_selected_aes_conventions() {
+    // The frozen Reed-Solomon conjugation constant of the vector kernels.
+    const FROZEN_RS: u64 = 0xffaa_cc88_f0a0_c080;
+
+    macro_rules! check_polynomial {
+        ($poly:expr, $field:ty) => {{
+            let poly: u128 = $poly;
+            let backward = Isomorphism::<$field, Ref8>::canonical().unwrap();
+            let forward = Isomorphism::<Ref8, $field>::canonical().unwrap();
+            // The independent smallest-root oracle reproduces every image.
+            for x in 0..=u8::MAX {
+                let expected = if poly == 0x11B {
+                    u64::from(x)
+                } else {
+                    let root = oracle_root(poly, 8, 0x11B, 8);
+                    oracle_powers(0x11B, 8, root, u64::from(x))
+                };
+                assert_eq!(
+                    to_idx_u64(backward.apply(Elem::<$field>::from_raw(x))),
+                    expected,
+                    "selected map of {poly:#x} at {x:#04x}"
+                );
+            }
+            // Mutual inverses over every byte.
+            for x in 0..=u8::MAX {
+                let element = Elem::<$field>::from_raw(x);
+                assert_eq!(forward.apply(backward.apply(element)), element);
+            }
+        }};
+    }
+
+    check_polynomial!(0x11B, Aes8);
+    check_polynomial!(0x11D, Rs8);
+    check_polynomial!(0x12D, Poly12D);
+    check_polynomial!(0x187, Poly187);
+
+    // The Reed-Solomon map is the frozen involution: the historical qword
+    // byte for byte, in both directions, since an involution equals its
+    // own inverse.
+    let to_aes = Isomorphism::<Rs8, Ref8>::canonical().unwrap();
+    let from_aes = Isomorphism::<Ref8, Rs8>::canonical().unwrap();
+    for x in 0..=u8::MAX {
+        let image = affine_apply(FROZEN_RS, x);
+        assert_eq!(
+            to_idx_u64(to_aes.apply(Elem::<Rs8>::from_raw(x))),
+            u64::from(image),
+            "frozen involution at {x:#04x}"
+        );
+        assert_eq!(
+            from_aes.apply(Elem::<Ref8>::from_raw(x)).to_raw(),
+            image,
+            "the frozen map is its own inverse"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Construction contracts and non-quadratic relation nodes
+// ---------------------------------------------------------------------------
+
+mod extension_rows {
+    use fgf::binary::Gf1;
+
+    fgf::field! {
+        /// GF(8) as `x^3 + x + 1` over GF(2): a degree outside the ladder.
+        pub Gf8Cubic = extension(Gf1, [1, 1, 0], storage = packed, name = "GF(8) cubic");
+        /// GF(64) as the sextic `x^6 + x + 1` over GF(2): a degree-six row
+        /// whose presentation shares no tower level with the cubic source.
+        pub Gf64Sextic = extension(Gf1, [1, 1, 0, 0, 0, 0], storage = packed, name = "GF(64) sextic");
+        /// GF(2^4) as the quartic `x^4 + x + 1` over GF(2): a non-quadratic
+        /// relation node the ladder covers.
+        pub Gf16Quartic = extension(Gf1, [1, 1, 0, 0], storage = packed, name = "GF(2^4) quartic");
+    }
+}
+
+/// A degree-three binary extension into a degree-six row outside its own
+/// tower: the degrees divide, no structural inclusion relates the rows,
+/// and the ladder covers neither, so canonical construction returns `None`
+/// instead of searching for roots. Supplied images through `from_images`
+/// still fix maps on the pair.
+#[test]
+fn uncovered_presentations_reject_canonical_construction() {
+    assert!(
+        Embedding::<extension_rows::Gf8Cubic, extension_rows::Gf64Sextic>::canonical().is_none()
+    );
+}
+
+/// The prime-subfield inclusion needs no ladder coverage: GF(2) embeds into
+/// a flat row of any degree, including the wide flat degrees.
+#[test]
+fn prime_subfield_embeds_into_wide_flat_rows() {
+    fn check<T: BinaryField>(tag: &str) {
+        let map = Embedding::<Gf1, T>::canonical().unwrap();
+        for value in 0..2u64 {
+            let element = Elem::<Gf1>::from_index(value).unwrap();
+            let image = map.embed(element);
+            assert_eq!(to_idx_u64(image), value, "{tag}: image");
+            assert!(map.contains(image), "{tag}: membership");
+            assert_eq!(map.restrict(image), Some(element), "{tag}: restriction");
+        }
+        assert_eq!(map.embed(Elem::<Gf1>::ONE), Elem::<T>::ONE, "{tag}: one");
+    }
+    check::<Flat12>("GF(2^12)");
+    check::<Flat13>("GF(2^13)");
+    check::<Flat24>("GF(2^24)");
+}
+
+/// A pair of wide flat rows lies outside the frozen reference ladder, so no
+/// canonical map exists and construction returns `None` rather than guessing one.
+#[test]
+fn wide_flat_pair_outside_the_ladder_rejects_canonical_construction() {
+    assert!(Embedding::<Flat12, Flat24>::canonical().is_none());
+}
+
+/// A covered non-quadratic relation node maps through the bounded
+/// reference like any flat presentation: equal degrees biject through
+/// the isomorphism surface, dividing degrees include, and restriction
+/// inverts embedding.
+#[test]
+fn covered_quartic_relation_embeds_through_the_reference() {
+    type Quartic = extension_rows::Gf16Quartic;
+    let equal = Isomorphism::<Quartic, Ref4>::canonical().unwrap();
+    let lifted = Embedding::<Quartic, Ref8>::canonical().unwrap();
+    for word in 0..16u64 {
+        let element = Elem::<Quartic>::from_index(word).unwrap();
+        assert_eq!(equal.unapply(equal.apply(element)), element);
+        let image = lifted.embed(element);
+        assert!(lifted.contains(image));
+        assert_eq!(lifted.restrict(image), Some(element));
+        assert_eq!(lifted.frobenius(image), image);
+    }
+    // The quartic indeterminate maps to the smallest reference root of
+    // `x^4 + x + 1`, and its square embeds to the same power-basis image
+    // under the ladder step to the AES field.
+    let t = Elem::<Quartic>::from_index(0b0010).unwrap();
+    let root = oracle_root(0b10011, 4, 0x13, 4);
+    assert_eq!(to_idx_u64(equal.apply(t)), root);
+    let squared = oracle_mul(0x13, 4, root, root);
+    let step = oracle_root(0x13, 4, 0x11B, 8);
+    assert_eq!(
+        to_idx_u64(lifted.embed(t * t)),
+        oracle_powers(0x11B, 8, step, squared)
+    );
+}
+
+/// Byte fields presented over a normal or Cantor basis embed into the
+/// Rijndael tower through the ladder, and restriction inverts the
+/// embedding element by element while rejecting elements outside the
+/// subfield.
+#[test]
+fn basis_row_presentations_embed_and_restrict_through_the_ladder() {
+    fn check<S: BinaryField>(map: &Embedding<S, Gf16>, tag: &str) {
+        for &word in &samples(8, 0x5A) {
+            let element = Elem::<S>::from_index(word).unwrap();
+            let image = map.embed(element);
+            assert!(map.contains(image), "{tag}: {word}");
+            assert_eq!(map.restrict(image), Some(element), "{tag}: {word}");
+        }
+    }
+    let normal = Embedding::<Normal8, Gf16>::canonical().unwrap();
+    let cantor = Embedding::<Cantor8, Gf16>::canonical().unwrap();
+    check(&normal, "normal");
+    check(&cantor, "cantor");
+    // The tower indeterminate has a zero low byte, so it lies outside every
+    // byte subfield: restriction fails on the basis source too.
+    let outside = Elem::<Gf16>::from_raw(0x0100);
+    assert_eq!(normal.restrict(outside), None);
+    assert_eq!(cantor.restrict(outside), None);
+}
+
+/// Generator metadata stays queryable on a valid embedding pair, and a
+/// level at the generator count is rejected by name.
+#[test]
+#[should_panic(expected = "Embedding::source_generator: `level` 1")]
+fn generator_rejects_a_level_at_the_count() {
+    let count = Embedding::<Ref2, Ref4>::image_count();
+    assert_eq!(count, 1);
+    let _ = Embedding::<Ref2, Ref4>::source_generator(count);
+}
+
+/// Restriction answers `None` for every target element outside the source
+/// subfield, across flat, tower, and prime-subfield sources.
+#[test]
+fn restrict_rejects_elements_outside_the_subfield() {
+    // GF(4) inside the AES field: `2` and `3` are not fourth roots of
+    // themselves, so neither lies in the subfield.
+    let two_four = Embedding::<Ref2, Ref8>::canonical().unwrap();
+    for word in [2u64, 3] {
+        let element = Elem::<Ref8>::from_index(word).unwrap();
+        assert_eq!(two_four.restrict(element), None, "{word}");
+    }
+    // GF(2^16) inside GF(2^32): a nonzero high component is outside.
+    let sixteen_thirtytwo = Embedding::<Gf16, Gf32>::canonical().unwrap();
+    assert_eq!(
+        sixteen_thirtytwo.restrict(Elem::<Gf32>::from_raw(0x0001_0000)),
+        None
+    );
+    // GF(2) inside the AES field: only `0` and `1` restrict.
+    let one_eight = Embedding::<Gf1, Ref8>::canonical().unwrap();
+    assert_eq!(
+        one_eight.restrict(Elem::<Ref8>::from_index(2).unwrap()),
+        None
+    );
+}

@@ -3,18 +3,14 @@
 //! whole-element slices, and validation-before-write geometry.
 
 use super::*;
-use crate::field::mersenne31;
-use crate::field::quad_mersenne31::QuadMersenne31;
-use crate::kernel::prime;
 use crate::kernel::tests::tier_gate;
-use crate::kernel::x86;
 
 /// Lengths straddling the 16-byte SSE4.2 lane and 64-byte tile boundaries:
 /// empty, single-element tail, exact lanes, tile-minus-one, exact tile,
 /// tile-plus-tail, and larger buffers.
 const LENS: &[usize] = &[0, 8, 16, 24, 32, 48, 56, 64, 72, 96, 128, 264, 1024];
 
-const P: u32 = mersenne31::MODULUS;
+const P: u32 = 0x7FFF_FFFF;
 
 const VALUES: [Elem<QuadMersenne31>; 8] = [
     Elem::<QuadMersenne31>::ZERO,
@@ -149,7 +145,7 @@ fn scalar_ops_sse42_match_model_and_reference() {
                 &VALUES,
                 |e| e,
                 |got, want, v, _, _| {
-                    entry(token, got, v);
+                    entry(token, got, v.to_raw());
                     prime::add_assign_scalar::<QuadMersenne31>(want, v);
                 },
                 "qm31 sse42",
@@ -159,7 +155,7 @@ fn scalar_ops_sse42_match_model_and_reference() {
                 let base = fill_noncanonical(len, 2);
                 for &v in &VALUES {
                     let mut got = base.clone();
-                    entry(token, &mut got, v);
+                    entry(token, &mut got, v.to_raw());
                     assert_eq!(
                         got,
                         model_scalar_bytes(&base, v, o_add),
@@ -178,7 +174,7 @@ fn scalar_ops_sse42_match_model_and_reference() {
                 &VALUES,
                 |e| e,
                 |got, want, v, _, _| {
-                    entry(token, got, v);
+                    entry(token, got, v.to_raw());
                     prime::sub_assign_scalar::<QuadMersenne31>(want, v);
                 },
                 "qm31 sse42",
@@ -188,7 +184,7 @@ fn scalar_ops_sse42_match_model_and_reference() {
                 let base = fill_noncanonical(len, 2);
                 for &v in &VALUES {
                     let mut got = base.clone();
-                    entry(token, &mut got, v);
+                    entry(token, &mut got, v.to_raw());
                     assert_eq!(
                         got,
                         model_scalar_bytes(&base, v, o_sub),
@@ -239,7 +235,7 @@ fn kernels_sse42_unaligned_slices() {
         x86::quad_mersenne31::add_assign_scalar_sse42(
             token,
             &mut dst_storage[offset..offset + len],
-            val,
+            val.to_raw(),
         );
         assert_eq!(
             &dst_storage[offset..offset + len],
@@ -252,7 +248,7 @@ fn kernels_sse42_unaligned_slices() {
         x86::quad_mersenne31::sub_assign_scalar_sse42(
             token,
             &mut dst_storage[offset..offset + len],
-            val,
+            val.to_raw(),
         );
         assert_eq!(
             &dst_storage[offset..offset + len],
@@ -323,7 +319,7 @@ fn kernels_sse42_geometry_validation_precedes_writes() {
         "quad_mersenne31::add_assign_scalar_sse42",
         &mut partial,
         |d| {
-            x86::quad_mersenne31::add_assign_scalar_sse42(token, d, val);
+            x86::quad_mersenne31::add_assign_scalar_sse42(token, d, val.to_raw());
         },
     );
     let mut partial = [1u8; 20];
@@ -332,7 +328,7 @@ fn kernels_sse42_geometry_validation_precedes_writes() {
         "quad_mersenne31::sub_assign_scalar_sse42",
         &mut partial,
         |d| {
-            x86::quad_mersenne31::sub_assign_scalar_sse42(token, d, val);
+            x86::quad_mersenne31::sub_assign_scalar_sse42(token, d, val.to_raw());
         },
     );
 

@@ -1,95 +1,79 @@
 //! Explore subfield embeddings, Frobenius conjugates, trace, and norm.
 //!
 //! Run with `just example extension_fields`, optionally with
-//! `--no-default-features`. Binary trace and norm are expressed through public
-//! scalar arithmetic; QuadMersenne31 also supplies conjugate and norm methods.
+//! `--no-default-features`. Binary trace, norm, and Frobenius square roots
+//! are expressed through public scalar arithmetic; [`QuadMersenne31`] also
+//! supplies `conjugate` and `norm` methods.
 
 #![forbid(unsafe_code)]
 
-use fgf::Field;
-use fgf::binary::Polynomial;
+use fgf::binary::{Aes8, FanPaar8, FanPaar16, Rijndael16};
 use fgf::extension::QuadMersenne31;
 use fgf::prime::Mersenne31;
-use fgf::{Elem, FiniteField};
-
-use fgf::binary::AES;
-
-// Callers name their own fields; the canonical `FiniteField<2, N, R>` type is the API.
-type Gf16 = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::Rijndael16, 2>>;
-type FanPaar8Field = fgf::FiniteField<2, 8, fgf::extension::Extension<fgf::binary::FanPaar8, 2>>;
-type FanPaar16Field = fgf::FiniteField<2, 16, fgf::extension::Extension<fgf::binary::FanPaar16, 2>>;
+use fgf::{Elem, Field, FieldElem};
 
 fn main() {
     // In the AES-rooted tower, x = a + b*u and u^2 + u + DELTA = 0.
-    let a = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53);
-    let b = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0xca);
-    let x = Elem::<Gf16>::from_components([a, b]);
-    let conjugate = x.pow(FiniteField::<2, 8, Polynomial<AES>>::ORDER);
-    assert_eq!(conjugate, Elem::<Gf16>::from_components([a + b, b]));
-    assert_eq!(
-        conjugate.pow(FiniteField::<2, 8, Polynomial<AES>>::ORDER),
-        x
-    );
-    assert_eq!(x.pow(Gf16::ORDER), x);
+    let a = Elem::<Aes8>::from_raw(0x53);
+    let b = Elem::<Aes8>::from_raw(0xca);
+    let x = Elem::<Rijndael16>::from_components([a, b]);
+    let conjugate = x.pow(Aes8::ORDER);
+    assert_eq!(conjugate, Elem::<Rijndael16>::from_components([a + b, b]));
+    assert_eq!(conjugate.pow(Aes8::ORDER), x);
+    assert_eq!(x.pow(Rijndael16::ORDER), x);
+
+    // In characteristic 2, the Frobenius square root of any element is
+    // `x.frobenius(F::DEGREE - 1)`: squaring it returns `x`.
+    let sqrt_x = x.frobenius(Rijndael16::DEGREE - 1);
+    assert_eq!(sqrt_x.square(), x);
 
     // Relative trace and norm land in the embedded byte subfield.
     let trace = x + conjugate;
     let norm = x * conjugate;
     assert_eq!(
         trace,
-        Elem::<Gf16>::from_components([b, Elem::<FiniteField<2, 8, Polynomial<AES>>>::ZERO])
+        Elem::<Rijndael16>::from_components([b, Elem::<Aes8>::ZERO])
     );
     let [norm_base, norm_extension] = norm.to_components();
-    assert_eq!(
-        norm_extension,
-        Elem::<FiniteField<2, 8, Polynomial<AES>>>::ZERO
-    );
+    assert_eq!(norm_extension, Elem::<Aes8>::ZERO);
     assert_eq!(
         norm_base,
-        a.square()
-            + a * b
-            + Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x20) * b.square()
+        a.square() + a * b + Elem::<Aes8>::from_raw(0x20) * b.square()
     );
-    assert_eq!(x * x.inv(), Elem::<Gf16>::ONE);
+    assert_eq!(x * x.inv(), Elem::<Rijndael16>::ONE);
     assert_eq!(x.to_bytes(), [a.to_raw(), b.to_raw()]);
 
     // The total conventions: inversion and division map zero to zero, and
     // the zeroth power is one for every element.
-    assert_eq!(Elem::<Gf16>::ZERO.inv(), Elem::<Gf16>::ZERO);
-    assert_eq!(x.div(Elem::<Gf16>::ZERO), Elem::<Gf16>::ZERO);
-    assert_eq!(Elem::<Gf16>::ZERO.pow(0), Elem::<Gf16>::ONE);
+    assert_eq!(Elem::<Rijndael16>::ZERO.inv(), Elem::<Rijndael16>::ZERO);
+    assert_eq!(x.div(Elem::<Rijndael16>::ZERO), Elem::<Rijndael16>::ZERO);
+    assert_eq!(Elem::<Rijndael16>::ZERO.pow(0), Elem::<Rijndael16>::ONE);
 
-    // The shipped generator of the Fan–Paar tower has full multiplicative
+    // The shipped generator of the Fan-Paar tower has full multiplicative
     // order, like every frozen generator in the crate.
     assert_eq!(
-        Elem::<FanPaar16Field>::GENERATOR.pow(65_535),
-        Elem::<FanPaar16Field>::ONE
+        Elem::<FanPaar16>::GENERATOR.pow(65_535),
+        Elem::<FanPaar16>::ONE
     );
     println!("AES-rooted tower: x={x}, conjugate={conjugate}, trace={trace}, norm={norm_base}");
 
-    // Fan–Paar has another basis. Embed via components, not by relabelling
-    // an AES or polynomial-basis payload as a Fan–Paar payload.
-    let c = Elem::<FanPaar8Field>::from_raw(0x53);
-    let d = Elem::<FanPaar8Field>::from_raw(0xca);
-    let embedded_c = Elem::<FanPaar16Field>::from_components([c, Elem::<FanPaar8Field>::ZERO]);
-    let embedded_d = Elem::<FanPaar16Field>::from_components([d, Elem::<FanPaar8Field>::ZERO]);
+    // Fan-Paar has another basis. Embed via components, not by relabelling
+    // an AES or polynomial-basis payload as a Fan-Paar payload.
+    let c = Elem::<FanPaar8>::from_raw(0x53);
+    let d = Elem::<FanPaar8>::from_raw(0xca);
+    let embedded_c = Elem::<FanPaar16>::from_components([c, Elem::<FanPaar8>::ZERO]);
+    let embedded_d = Elem::<FanPaar16>::from_components([d, Elem::<FanPaar8>::ZERO]);
     assert_eq!(
         embedded_c * embedded_d,
-        Elem::<FanPaar16Field>::from_components([c * d, Elem::<FanPaar8Field>::ZERO])
+        Elem::<FanPaar16>::from_components([c * d, Elem::<FanPaar8>::ZERO])
     );
-    let y = Elem::<FanPaar16Field>::from_components([c, d]);
-    assert_eq!(y.mul_alpha(), y * Elem::<FanPaar16Field>::from_raw(0x0100));
+    let y = Elem::<FanPaar16>::from_components([c, d]);
+    assert_eq!(y.mul_alpha(), y * Elem::<FanPaar16>::from_raw(0x0100));
     let y_conjugate = y.pow(256);
-    assert_eq!(
-        (y + y_conjugate).to_components()[1],
-        Elem::<FanPaar8Field>::ZERO
-    );
-    assert_eq!(
-        (y * y_conjugate).to_components()[1],
-        Elem::<FanPaar8Field>::ZERO
-    );
+    assert_eq!((y + y_conjugate).to_components()[1], Elem::<FanPaar8>::ZERO);
+    assert_eq!((y * y_conjugate).to_components()[1], Elem::<FanPaar8>::ZERO);
     println!(
-        "Fan–Paar tower: y={y}, y * tower generator={}",
+        "Fan-Paar tower: y={y}, y * tower generator={}",
         y.mul_alpha()
     );
 

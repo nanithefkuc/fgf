@@ -3,11 +3,9 @@
 //! slices, and validation-before-write geometry.
 
 use super::*;
-use crate::field::mersenne31;
-use crate::field::quad_mersenne31::QuadMersenne31;
-use crate::kernel::prime;
 use crate::kernel::tests::tier_gate;
-use crate::kernel::x86;
+
+const M31_MODULUS: u32 = 0x7FFF_FFFF;
 
 /// Lengths in bytes straddling the 32-byte vector lane: empty, one
 /// element, sub-vector tails of one and three elements, exact vectors,
@@ -22,12 +20,12 @@ const COEFFS: [Elem<QuadMersenne31>; 9] = [
     Elem::<QuadMersenne31>::ZERO,
     Elem::<QuadMersenne31>::ONE,
     Elem::<QuadMersenne31>::I,
-    Elem::<QuadMersenne31>::from_raw([mersenne31::MODULUS - 1, mersenne31::MODULUS - 1]),
-    Elem::<QuadMersenne31>::from_raw([1, mersenne31::MODULUS - 1]),
+    Elem::<QuadMersenne31>::from_raw([M31_MODULUS - 1, M31_MODULUS - 1]),
+    Elem::<QuadMersenne31>::from_raw([1, M31_MODULUS - 1]),
     Elem::<QuadMersenne31>::from_raw([0x5555_5555, 0x1234_5678]),
-    Elem::<QuadMersenne31>::from_raw([mersenne31::MODULUS, 0]), // non-canonical zero
-    Elem::<QuadMersenne31>::from_raw([u32::MAX, 2]),            // raw limb, value 1 + 2i
-    Elem::<QuadMersenne31>::from_raw([1, 12]),                  // the field generator
+    Elem::<QuadMersenne31>::from_raw([M31_MODULUS, 0]), // non-canonical zero
+    Elem::<QuadMersenne31>::from_raw([u32::MAX, 2]),    // raw limb, value 1 + 2i
+    Elem::<QuadMersenne31>::from_raw([1, 12]),          // the field generator
 ];
 
 /// A full-work coefficient: canonical, neither zero nor one, both
@@ -52,8 +50,8 @@ fn canonical(len: usize, seed: u64) -> Vec<u8> {
 fn edges(len: usize) -> Vec<u8> {
     const EDGES: [Elem<QuadMersenne31>; 5] = [
         Elem::<QuadMersenne31>::ZERO,
-        Elem::<QuadMersenne31>::from_raw([mersenne31::MODULUS - 1, mersenne31::MODULUS - 1]),
-        Elem::<QuadMersenne31>::from_raw([mersenne31::MODULUS - 1, 0]),
+        Elem::<QuadMersenne31>::from_raw([M31_MODULUS - 1, M31_MODULUS - 1]),
+        Elem::<QuadMersenne31>::from_raw([M31_MODULUS - 1, 0]),
         Elem::<QuadMersenne31>::ONE,
         Elem::<QuadMersenne31>::from_raw([0x5555_5555, 0x1234_5678]),
     ];
@@ -67,23 +65,19 @@ fn edges(len: usize) -> Vec<u8> {
 // Independent `u128 % p` limb model: deliberately sharing no reduction
 // shape with the kernels or the field type.
 fn o_canon(x: u32) -> u32 {
-    u32::try_from(u128::from(x) % u128::from(mersenne31::MODULUS)).unwrap()
+    u32::try_from(u128::from(x) % u128::from(M31_MODULUS)).unwrap()
 }
 fn o_add(a: u32, b: u32) -> u32 {
-    u32::try_from(
-        (u128::from(o_canon(a)) + u128::from(o_canon(b))) % u128::from(mersenne31::MODULUS),
-    )
-    .unwrap()
+    u32::try_from((u128::from(o_canon(a)) + u128::from(o_canon(b))) % u128::from(M31_MODULUS))
+        .unwrap()
 }
 fn o_sub(a: u32, b: u32) -> u32 {
     let d = i128::from(o_canon(a)) - i128::from(o_canon(b));
-    u32::try_from(d.rem_euclid(i128::from(mersenne31::MODULUS))).unwrap()
+    u32::try_from(d.rem_euclid(i128::from(M31_MODULUS))).unwrap()
 }
 fn o_mul(a: u32, b: u32) -> u32 {
-    u32::try_from(
-        (u128::from(o_canon(a)) * u128::from(o_canon(b))) % u128::from(mersenne31::MODULUS),
-    )
-    .unwrap()
+    u32::try_from((u128::from(o_canon(a)) * u128::from(o_canon(b))) % u128::from(M31_MODULUS))
+        .unwrap()
 }
 
 fn model_elem_add(a: Elem<QuadMersenne31>, b: Elem<QuadMersenne31>) -> Elem<QuadMersenne31> {
@@ -217,7 +211,7 @@ fn kernels_avx2_match_independent_model() {
             ] {
                 for &coeff in &COEFFS {
                     let mut got = base.clone();
-                    entry(token, &mut got, coeff, &src);
+                    entry(token, &mut got, coeff.to_raw(), &src);
                     assert_eq!(
                         got,
                         model_zip(&base, &src, |d, s| {
@@ -241,7 +235,7 @@ fn kernels_avx2_match_independent_model() {
             ] {
                 for &coeff in &COEFFS {
                     let mut got = vec![0u8; len];
-                    entry(token, &mut got, coeff, &src);
+                    entry(token, &mut got, coeff.to_raw(), &src);
                     assert_eq!(
                         got,
                         model_map(&src, |e| model_elem_mul(coeff, e)),
@@ -263,7 +257,7 @@ fn kernels_avx2_match_independent_model() {
             ] {
                 for &coeff in &COEFFS {
                     let mut got = base.clone();
-                    entry(token, &mut got, coeff);
+                    entry(token, &mut got, coeff.to_raw());
                     assert_eq!(
                         got,
                         model_map(&base, |e| model_elem_mul(coeff, e)),
@@ -313,14 +307,14 @@ fn kernels_avx2_match_portable_reference() {
             let base = canonical(len, 0xb2 + len as u64);
             let mut got = base.clone();
             let mut want = base.clone();
-            entry(token, &mut got, FULL_WORK, &src);
+            entry(token, &mut got, FULL_WORK.to_raw(), &src);
             prime::mul_add::<QuadMersenne31>(&mut want, FULL_WORK, &src);
             assert_eq!(got, want, "mul_add vs reference len {len}");
         });
         tier_gate::run_entry(x86::quad_mersenne31::mul_into_avx2, |token, entry| {
             let mut got = vec![0u8; len];
             let mut want = src.clone();
-            entry(token, &mut got, FULL_WORK, &src);
+            entry(token, &mut got, FULL_WORK.to_raw(), &src);
             prime::mul_assign::<QuadMersenne31>(&mut want, FULL_WORK);
             assert_eq!(got, want, "mul_into vs reference len {len}");
         });
@@ -328,7 +322,7 @@ fn kernels_avx2_match_portable_reference() {
             let base = canonical(len, 0xb2 + len as u64);
             let mut got = base.clone();
             let mut want = base.clone();
-            entry(token, &mut got, FULL_WORK);
+            entry(token, &mut got, FULL_WORK.to_raw());
             prime::mul_assign::<QuadMersenne31>(&mut want, FULL_WORK);
             assert_eq!(got, want, "mul_assign vs reference len {len}");
         });
@@ -347,20 +341,25 @@ fn kernels_avx2_zero_one_shortcuts_match_control() {
     // for mul_add and the fill for mul_assign and mul_into.
     for coeff in [
         Elem::<QuadMersenne31>::ZERO,
-        Elem::<QuadMersenne31>::from_raw([mersenne31::MODULUS, 0]),
+        Elem::<QuadMersenne31>::from_raw([M31_MODULUS, 0]),
     ] {
         tier_gate::run_entry(x86::quad_mersenne31::mul_add_avx2, |token, entry| {
             let mut got = vec![0xA5u8; len];
             let mut want = vec![0xA5u8; len];
-            entry(token, &mut got, coeff, &src);
+            entry(token, &mut got, coeff.to_raw(), &src);
             let prepared = <QuadMersenne31 as KernelDispatch>::prepare(RawDispatch, coeff);
-            <QuadMersenne31 as KernelDispatch>::mul_add(RawDispatch, &mut want, &prepared, &src);
+            <QuadMersenne31 as KernelDispatch>::mul_row::<true>(
+                RawDispatch,
+                &mut want,
+                &prepared,
+                &src,
+            );
             assert_eq!(got, want, "shortcut mul_add {coeff:?}");
         });
         tier_gate::run_entry(x86::quad_mersenne31::mul_assign_avx2, |token, entry| {
             let mut got = vec![0xA5u8; len];
             let mut want = vec![0xA5u8; len];
-            entry(token, &mut got, coeff);
+            entry(token, &mut got, coeff.to_raw());
             let prepared = <QuadMersenne31 as KernelDispatch>::prepare(RawDispatch, coeff);
             <QuadMersenne31 as KernelDispatch>::mul_assign(RawDispatch, &mut want, &prepared);
             assert_eq!(got, want, "shortcut mul_assign {coeff:?}");
@@ -368,9 +367,14 @@ fn kernels_avx2_zero_one_shortcuts_match_control() {
         tier_gate::run_entry(x86::quad_mersenne31::mul_into_avx2, |token, entry| {
             let mut got = vec![0xA5u8; len];
             let mut want = vec![0xA5u8; len];
-            entry(token, &mut got, coeff, &src);
+            entry(token, &mut got, coeff.to_raw(), &src);
             let prepared = <QuadMersenne31 as KernelDispatch>::prepare(RawDispatch, coeff);
-            <QuadMersenne31 as KernelDispatch>::mul_into(RawDispatch, &mut want, &prepared, &src);
+            <QuadMersenne31 as KernelDispatch>::mul_row::<false>(
+                RawDispatch,
+                &mut want,
+                &prepared,
+                &src,
+            );
             assert_eq!(got, want, "shortcut mul_into {coeff:?}");
         });
     }
@@ -378,8 +382,8 @@ fn kernels_avx2_zero_one_shortcuts_match_control() {
     tier_gate::run_entry(x86::quad_mersenne31::mul_add_avx2, |token, entry| {
         let mut got = canonical(len, 0x72);
         let mut want = got.clone();
-        entry(token, &mut got, Elem::<QuadMersenne31>::ONE, &src);
-        <QuadMersenne31 as KernelDispatch>::mul_add(
+        entry(token, &mut got, Elem::<QuadMersenne31>::ONE.to_raw(), &src);
+        <QuadMersenne31 as KernelDispatch>::mul_row::<true>(
             RawDispatch,
             &mut want,
             &<QuadMersenne31 as KernelDispatch>::prepare(RawDispatch, Elem::<QuadMersenne31>::ONE),
@@ -390,7 +394,7 @@ fn kernels_avx2_zero_one_shortcuts_match_control() {
     tier_gate::run_entry(x86::quad_mersenne31::mul_assign_avx2, |token, entry| {
         let mut got = canonical(len, 0x72);
         let mut want = got.clone();
-        entry(token, &mut got, Elem::<QuadMersenne31>::ONE);
+        entry(token, &mut got, Elem::<QuadMersenne31>::ONE.to_raw());
         <QuadMersenne31 as KernelDispatch>::mul_assign(
             RawDispatch,
             &mut want,
@@ -415,7 +419,7 @@ fn kernels_avx2_unaligned_slices() {
             src_storage[offset..offset + len].copy_from_slice(&src_elems);
             let src = &src_storage[offset..offset + len];
             let mut got = vec![0u8; len];
-            entry(token, &mut got, coeff, src);
+            entry(token, &mut got, coeff.to_raw(), src);
             assert_eq!(
                 got,
                 model_map(src, |e| model_elem_mul(coeff, e)),
@@ -479,16 +483,16 @@ fn kernels_avx2_geometry_validation_precedes_writes() {
     let mut partial = [1u8; 12];
     let partial_src = [1u8; 12];
     expect_geometry_panic("mul_add partial", &mut partial, |d| {
-        x86::quad_mersenne31::mul_add_avx2(token, d, coeff, &partial_src);
+        x86::quad_mersenne31::mul_add_avx2(token, d, coeff.to_raw(), &partial_src);
     });
     let mut partial = [1u8; 12];
     expect_geometry_panic("mul_assign partial", &mut partial, |d| {
-        x86::quad_mersenne31::mul_assign_avx2(token, d, coeff);
+        x86::quad_mersenne31::mul_assign_avx2(token, d, coeff.to_raw());
     });
     let mut partial = [1u8; 12];
     let partial_src = [1u8; 12];
     expect_geometry_panic("mul_into partial", &mut partial, |d| {
-        x86::quad_mersenne31::mul_into_avx2(token, d, coeff, &partial_src);
+        x86::quad_mersenne31::mul_into_avx2(token, d, coeff.to_raw(), &partial_src);
     });
     let mut partial = [1u8; 12];
     let partial_src = [1u8; 12];
@@ -516,7 +520,7 @@ fn kernels_avx2_geometry_validation_precedes_writes() {
 #[allow(clippy::too_many_lines)]
 fn kernels_avx2_match_reference() {
     const QM31_LENS: &[usize] = &[0, 8, 16, 24, 32, 40, 64, 72, 128, 264, 1024];
-    const P: u32 = crate::field::mersenne31::MODULUS;
+    const P: u32 = M31_MODULUS;
     const QM31_VALUES: [Elem<QuadMersenne31>; 6] = [
         Elem::<QuadMersenne31>::from_raw([0, 0]),
         Elem::<QuadMersenne31>::from_raw([1, 0]),
@@ -583,7 +587,7 @@ fn kernels_avx2_match_reference() {
             &QM31_VALUES,
             |e| e,
             |got, want, c, _, src| {
-                entry(token, got, c, src);
+                entry(token, got, c.to_raw(), src);
                 prime::mul_add::<QuadMersenne31>(want, c, src);
             },
             "qm31 avx2",
@@ -597,7 +601,7 @@ fn kernels_avx2_match_reference() {
             |e| e,
             |got, want, c, _, src| {
                 *want = src.to_vec();
-                entry(token, got, c, src);
+                entry(token, got, c.to_raw(), src);
                 prime::mul_assign::<QuadMersenne31>(want, c);
             },
             "qm31 avx2",
@@ -610,7 +614,7 @@ fn kernels_avx2_match_reference() {
             &QM31_VALUES,
             |e| e,
             |got, want, c, _, _| {
-                entry(token, got, c);
+                entry(token, got, c.to_raw());
                 prime::mul_assign::<QuadMersenne31>(want, c);
             },
             "qm31 avx2",
@@ -625,7 +629,7 @@ fn kernels_avx2_match_reference() {
                 &QM31_VALUES,
                 |e| e,
                 |got, want, c, _, _| {
-                    entry(token, got, c);
+                    entry(token, got, c.to_raw());
                     prime::add_assign_scalar::<QuadMersenne31>(want, c);
                 },
                 "qm31 avx2",
@@ -641,7 +645,7 @@ fn kernels_avx2_match_reference() {
                 &QM31_VALUES,
                 |e| e,
                 |got, want, c, _, _| {
-                    entry(token, got, c);
+                    entry(token, got, c.to_raw());
                     prime::sub_assign_scalar::<QuadMersenne31>(want, c);
                 },
                 "qm31 avx2",

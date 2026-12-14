@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Kernel-entry registry over rustdoc JSON: derivation, identity, and audit.
 
-Every public `fgf::kernel::x86` function must take a mapped Archmage
+Every public `fgf::kernel::x86_64` function must take a mapped Archmage
 capability token as its first parameter, and every token-first function
-under `kernel::x86` must stay reachable through `fgf::internals`, so the
+under `kernel::x86_64` must stay reachable through `fgf::internals`, so the
 differential suites can name and exercise it. This tool derives the entry
 registry from two all-features x86_64 rustdoc documents (one with
 `--document-hidden-items`, one with `--document-private-items`), binds the
@@ -15,11 +15,11 @@ Subcommands:
 
 - `generate --public-doc P --private-doc Q --format F --channel C
   --target T [--features S] --out R`: derives `R`. Static checks, all
-  fail-closed: the rustdoc format matches `F`; every public `kernel::x86`
+  fail-closed: the rustdoc format matches `F`; every public `kernel::x86_64`
   function has a mapped token first; every mapped token family (`v2`, `v3`,
   `v3_gfni_crypto`, `v4x`; `X64V1Token`/`X64V2Token` share `v2`,
   `X64V4Token`/`X64V4xToken` share `v4x`) has at least one entry; and the
-  private pass rejects every token-first function under `kernel::x86`
+  private pass rejects every token-first function under `kernel::x86_64`
   whose definition path is not reachable through the `fgf::internals`
   subtree of the public document, unless it is on the private-helper
   allowlist. The private pass includes module-local and restricted functions;
@@ -53,7 +53,7 @@ import sys
 from pathlib import Path
 
 GENERATOR_VERSION = "1"
-KERNEL_ROOT = "fgf::kernel::x86"
+KERNEL_ROOT = "fgf::kernel::x86_64"
 CRATE = "fgf"
 INTERNALS_PATH = f"{CRATE}::internals"
 
@@ -87,25 +87,27 @@ TIER_RANK = {
 # internals. Each exception names the entry bodies that exercise it.
 PRIVATE_ALLOWLIST: frozenset[str] = frozenset({
     # mul_add_scatter_avx2 checks the row windows consumed by this group.
-    "fgf::kernel::x86::gf16::avx2::scatter_rows",
+    "fgf::kernel::x86_64::gf16::avx2::scatter_rows",
     # mul_add_matrix_avx512 drives disjoint reference-based row groups.
-    "fgf::kernel::x86::gf16::avx512::matrix_group",
+    "fgf::kernel::x86_64::gf16::avx512::matrix_group",
+    "fgf::kernel::x86_64::gf16::avx512::matrix_walk",
     # The corresponding public GFNI gather/matrix/scatter entries drive groups.
-    "fgf::kernel::x86::gf16::gfni::gather::gather_group",
-    "fgf::kernel::x86::gf16::gfni::matrix::matrix_group",
-    "fgf::kernel::x86::gf16::gfni::scatter::scatter_group",
+    "fgf::kernel::x86_64::gf16::gfni::gather::gather_group",
+    "fgf::kernel::x86_64::gf16::gfni::matrix::matrix_group",
+    "fgf::kernel::x86_64::gf16::gfni::matrix::matrix_walk",
+    "fgf::kernel::x86_64::gf16::gfni::scatter::scatter_group",
     # mul_add_gather_gfni drives both schedules and every tail through this chain.
-    "fgf::kernel::x86::gf8::gfni::gather::mul_add_gather_impl",
-    "fgf::kernel::x86::gf8::gfni::gather::gather_tiles",
-    "fgf::kernel::x86::gf8::gfni::gather::gather_native_tail",
-    "fgf::kernel::x86::gf8::gfni::gather::gather_remainder",
+    "fgf::kernel::x86_64::gf8::gfni::gather::mul_add_gather_impl",
+    "fgf::kernel::x86_64::gf8::gfni::gather::gather_tiles",
+    "fgf::kernel::x86_64::gf8::gfni::gather::gather_native_tail",
+    "fgf::kernel::x86_64::gf8::gfni::gather::gather_remainder",
 })
 
 PRIVATE_PASS_VISIBILITIES = frozenset({"public", "crate", "restricted", "default"})
 
 # Tree-hash inputs: everything the tested build consumes.
 INPUT_FILES = ("Cargo.toml", "Cargo.lock", "build.rs")
-INPUT_DIRS = ("src", "tests")
+INPUT_DIRS = ("src", "crates", "tests")
 INPUT_SELF = "api/kernel_registry.py"
 HASH_SKIP_DIRS = frozenset({"__pycache__", "target"})
 
@@ -168,7 +170,7 @@ def definition_paths(doc: dict) -> dict[str, str]:
 
 def functions_under_kernel_x86(doc: dict, visibilities: frozenset[str]) -> list[tuple[str, dict]]:
     """(definition path, index entry) for every function item under
-    `kernel::x86` with one of `visibilities`, keyed by canonical path."""
+    `kernel::x86_64` with one of `visibilities`, keyed by canonical path."""
     out = []
     definitions = definition_paths(doc)
     for item_id, entry in doc["index"].items():
@@ -293,22 +295,22 @@ def generate(
                 entries.append({"entry": path, "tier": TOKEN_TIERS[token], "token": token})
                 continue
             errors.append(
-                f"unmapped first parameter `{value}` on public kernel::x86 function {path}; "
+                f"unmapped first parameter `{value}` on public kernel::x86_64 function {path}; "
                 "kernels take a mapped capability token first"
             )
         elif classification == "generic":
             errors.append(
-                f"generic first parameter `{value}` on public kernel::x86 function {path}; "
+                f"generic first parameter `{value}` on public kernel::x86_64 function {path}; "
                 "kernels take a concrete capability token first"
             )
         elif classification == "missing":
             errors.append(
-                f"parameterless public kernel::x86 function {path}; "
+                f"parameterless public kernel::x86_64 function {path}; "
                 "kernels take a capability token first"
             )
         else:
             errors.append(
-                f"unmapped {classification} first parameter on public kernel::x86 "
+                f"unmapped {classification} first parameter on public kernel::x86_64 "
                 f"function {path}; take a mapped capability token first"
             )
 
@@ -329,7 +331,7 @@ def generate(
         if path in reachable or path in private_allowlist:
             continue
         errors.append(
-            f"token-first kernel::x86 function {path} is not reachable through "
+            f"token-first kernel::x86_64 function {path} is not reachable through "
             f"{INTERNALS_PATH}; re-export it through the internals facade or "
             "audit it in PRIVATE_ALLOWLIST"
         )
@@ -345,7 +347,7 @@ def generate(
     ):
         for path in sorted(only):
             errors.append(
-                f"public kernel::x86 function {path} exists only in {label}; "
+                f"public kernel::x86_64 function {path} exists only in {label}; "
                 "the two derivation documents must agree"
             )
 

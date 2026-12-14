@@ -1,19 +1,19 @@
-// expect: extension relation is reducible
+// expect: Polynomial degree must be in 2..=64
 // expect-code: E0080
-// reject: evaluation panicked: Embedding requires the source degree to divide the target degree
-//! Field validity precedes the map-degree contract: the source row's
-//! reducible relation rejects the pair, and the nondividing degrees of
-//! the same pair never reach their own assertion.
-use fgf::{FiniteField, maps::Embedding, binary::Polynomial};
-use fgf::extension::{Extension, ExtensionSpec, PackedPadded, Relation};
-type Prime = FiniteField<2, 1, Polynomial<3>>;
-type Target = FiniteField<2, 4, Polynomial<0x13>>;
-pub struct Spec;
-impl ExtensionSpec<3> for Spec {
-    type Base = Prime;
-    type Storage = PackedPadded<u8>;
-    const NAME: &'static str = "cubic";
-    const RELATION: Relation = Relation::from_binary_words::<Prime>(&[1, 0, 0]);
+use fgf::__private::{BinaryPolySpec, DisplayKind};
+use fgf::binary::{Aes8, Polynomial};
+use fgf::maps::Embedding;
+
+struct ZeroDegSpec;
+impl BinaryPolySpec<u8> for ZeroDegSpec {
+    const NAME: &'static str = "ZeroDeg";
+    const DEGREE: u32 = 0;
+    const POLY: u128 = 1;
+    const GENERATOR: Option<u8> = None;
+    const DISPLAY: DisplayKind = DisplayKind::Standard;
+    const FINGERPRINT: u128 = 0;
 }
-type Source = FiniteField<2, 3, Extension<Spec, 3>>;
-pub fn probe() { let _ = Embedding::<Source, Target>::new(); }
+
+pub fn probe() -> Option<Embedding<Polynomial<ZeroDegSpec, u8>, Aes8>> {
+    Embedding::<Polynomial<ZeroDegSpec, u8>, Aes8>::canonical()
+}

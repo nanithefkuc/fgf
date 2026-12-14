@@ -2,16 +2,15 @@
 //! model.
 
 use super::*;
-use crate::field::goldilocks;
 use crate::kernel::tests::tier_gate;
-use crate::kernel::x86;
+use crate::kernel::x86_64 as x86;
 
 /// Goldilocks lane edges noise buffers rarely hit — non-canonical
 /// inputs, operands at `p − 1`, and products whose fold both borrows and
 /// wraps — against the `u128 % p` model.
 #[test]
 fn kernels_avx512_lane_edges_match_u128_model() {
-    let modulus = goldilocks::MODULUS;
+    let modulus = 0xFFFF_FFFF_0000_0001u64;
     let edges: [u64; 12] = [
         0,
         1,

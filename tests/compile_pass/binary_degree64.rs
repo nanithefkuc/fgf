@@ -1,30 +1,48 @@
 //! Degree-64 relations over GF(2), compiled with the default const-eval lint.
 
-use fgf::binary::Polynomial;
-use fgf::extension::{Extension, ExtensionSpec, Packed, Relation};
-use fgf::{Elem, FieldElem, FiniteField, ops};
+use fgf::binary::Gf1;
+use fgf::extension::ExtensionField;
+use fgf::{Elem, FieldBuffer, FieldElem, ops};
 
-type Gf2 = FiniteField<2, 1, Polynomial<3>>;
+fgf::field! {
+    /// Sparse primitive polynomial `x^64 + x^4 + x^3 + x + 1` (`0x1b`).
+    pub BinarySparse64 = binary(0x1_0000_0000_0000_001b);
+    /// Dense irreducible polynomial `x^64 + 0xa1c6_7ae0_5c18_5c83`.
+    pub BinaryDense64 = binary(0x1_a1c6_7ae0_5c18_5c83);
 
-struct Spec<const LOW: u64>;
-impl<const LOW: u64> ExtensionSpec<64> for Spec<LOW> {
-    type Base = Gf2;
-    type Storage = Packed<u64>;
-    const NAME: &'static str = "binary degree-64 relation";
-    const RELATION: Relation = {
-        let mut coefficients = [0; 64];
-        let mut i = 0;
-        while i < 64 {
-            coefficients[i] = (LOW >> i) & 1;
-            i += 1;
-        }
-        Relation::from_binary_words::<Gf2>(&coefficients)
-    };
+    /// Packed degree-64 extension over `Gf1` with the sparse relation `0x1b`.
+    pub ExtSparse64 = extension(
+        Gf1,
+        [
+            1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+        storage = packed,
+    );
+
+    /// Packed degree-64 extension over `Gf1` with the dense relation `0xa1c6_7ae0_5c18_5c83`.
+    pub ExtDense64 = extension(
+        Gf1,
+        [
+            1, 1, 0, 0, 0, 0, 0, 1,
+            0, 0, 1, 1, 1, 0, 1, 0,
+            0, 0, 0, 1, 1, 0, 0, 0,
+            0, 0, 1, 1, 1, 0, 1, 0,
+            0, 0, 0, 0, 0, 1, 1, 1,
+            0, 1, 0, 1, 1, 1, 1, 0,
+            0, 1, 1, 0, 0, 0, 1, 1,
+            1, 0, 0, 0, 0, 1, 0, 1,
+        ],
+        storage = packed,
+    );
 }
 
-type Row<const LOW: u64> = FiniteField<2, 64, Extension<Spec<LOW>, 64>>;
-const _: Elem<Row<0x1b>> = Elem::<Row<0x1b>>::ZERO;
-const _: Elem<Row<0xa1c6_7ae0_5c18_5c83>> = Elem::<Row<0xa1c6_7ae0_5c18_5c83>>::ZERO;
+const _: Elem<BinarySparse64> = Elem::<BinarySparse64>::ZERO;
+const _: Elem<BinaryDense64> = Elem::<BinaryDense64>::ZERO;
+const _: Elem<ExtSparse64> = Elem::<ExtSparse64>::ZERO;
+const _: Elem<ExtDense64> = Elem::<ExtDense64>::ZERO;
 
 // Carryless multiplication and long division supply a reference independent
 // of the descriptor's component arithmetic and relation validator.
@@ -44,7 +62,7 @@ fn reference(left: u64, right: u64, low: u64) -> u64 {
     u64::try_from(product).unwrap()
 }
 
-fn exercise_row<const LOW: u64>() {
+fn exercise_row<F: FieldBuffer<Raw = u64>>(low: u64) {
     let words = [0, u64::MAX, 1 << 63, 0x1234_5678_9abc_def0];
     let coefficient = (1 << 63) | 7;
     let mut source = [0; 32];
@@ -52,22 +70,34 @@ fn exercise_row<const LOW: u64>() {
     for (i, word) in words.into_iter().enumerate() {
         source[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
         expected[i * 8..i * 8 + 8]
-            .copy_from_slice(&reference(word, coefficient, LOW).to_le_bytes());
+            .copy_from_slice(&reference(word, coefficient, low).to_le_bytes());
     }
     let mut destination = [0xa5; 32];
-    let coefficient = Elem::<Row<LOW>>::from_raw(coefficient);
-    ops::mul_into::<Row<LOW>>(&mut destination, coefficient, &source);
+    let coefficient = Elem::<F>::from_raw(coefficient);
+    ops::mul_into::<F>(&mut destination, coefficient, &source);
     assert_eq!(destination, expected);
-    ops::mul_add::<Row<LOW>>(&mut destination, coefficient, &source);
+    ops::mul_add::<F>(&mut destination, coefficient, &source);
     assert_eq!(destination, [0; 32]);
-    let prepared = ops::Coeff::<Row<LOW>>::new(coefficient);
-    ops::mul_add_with::<Row<LOW>>(&mut destination, &prepared, &source);
+    let prepared = ops::Coeff::<F>::new(coefficient);
+    ops::mul_add_with::<F>(&mut destination, &prepared, &source);
     assert_eq!(destination, expected);
+    assert_eq!(F::DEGREE, 64);
+    assert!((coefficient * coefficient.inv()).is_one());
 }
 
 pub fn exercise() {
-    exercise_row::<0x1b>();
-    exercise_row::<0xa1c6_7ae0_5c18_5c83>();
+    exercise_row::<BinarySparse64>(0x1b);
+    exercise_row::<BinaryDense64>(0xa1c6_7ae0_5c18_5c83);
+    exercise_row::<ExtSparse64>(0x1b);
+    exercise_row::<ExtDense64>(0xa1c6_7ae0_5c18_5c83);
+
+    let comp = <ExtDense64 as ExtensionField<64>>::to_components(Elem::<ExtDense64>::from_raw(
+        0xa1c6_7ae0_5c18_5c83,
+    ));
+    assert_eq!(
+        <ExtDense64 as ExtensionField<64>>::from_components(comp).to_raw(),
+        0xa1c6_7ae0_5c18_5c83
+    );
 }
 
 #[cfg(not(test))]

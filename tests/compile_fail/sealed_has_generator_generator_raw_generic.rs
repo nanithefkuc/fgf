@@ -1,6 +1,7 @@
 // expect: is private
+// expect-code: E0624
 use fgf::HasGenerator;
 
-fn probe<F: HasGenerator>() -> F::Raw {
-    F::GENERATOR_RAW
+fn probe<F: HasGenerator>() -> fgf::Elem<F> {
+    F::GENERATOR_ELEM
 }

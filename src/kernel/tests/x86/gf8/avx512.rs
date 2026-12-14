@@ -22,7 +22,7 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_add_avx512, |token, entry| {
         check_gf8_exhaustive_mul_add(
             "gf8 rs avx512",
-            |c: Elem<FiniteField<2, 8, Polynomial<RS>>>| Prepared::new(c),
+            |c: Elem<Rs8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -31,7 +31,7 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_assign_avx512, |token, entry| {
         check_gf8_exhaustive_mul_assign(
             "gf8 rs avx512",
-            |c: Elem<FiniteField<2, 8, Polynomial<RS>>>| Prepared::new(c),
+            |c: Elem<Rs8>| prepare_gf8(c),
             |dst, c| {
                 entry(token, dst, c);
             },
@@ -40,7 +40,7 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_into_avx512, |token, entry| {
         check_gf8_exhaustive_mul_into(
             "gf8 rs avx512",
-            |c: Elem<FiniteField<2, 8, Polynomial<RS>>>| Prepared::new(c),
+            |c: Elem<Rs8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -51,7 +51,7 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_add_avx512, |token, entry| {
         check_gf8_exhaustive_mul_add(
             "gf8 aes avx512",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -60,7 +60,7 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_assign_avx512, |token, entry| {
         check_gf8_exhaustive_mul_assign(
             "gf8 aes avx512",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c| {
                 entry(token, dst, c);
             },
@@ -69,7 +69,7 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(x86::gf8::mul_into_avx512, |token, entry| {
         check_gf8_exhaustive_mul_into(
             "gf8 aes avx512",
-            |c: Elem<FiniteField<2, 8, Polynomial<AES>>>| Prepared::new(c),
+            |c: Elem<Aes8>| prepare_gf8(c),
             |dst, c, src| {
                 entry(token, dst, c, src);
             },
@@ -82,15 +82,15 @@ fn kernels_avx512_match_reference() {
         for len in [24 * 1024, 24 * 1024 + 359, 32 * 1024 + 71] {
             let src = noise(len, 0xb20 + len as u64);
             for &coeff in &[
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::ZERO,
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::ONE,
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0x53),
-                Elem::<FiniteField<2, 8, Polynomial<RS>>>::from_raw(0xff),
+                Elem::<Rs8>::ZERO,
+                Elem::<Rs8>::ONE,
+                Elem::<Rs8>::from_raw(0x53),
+                Elem::<Rs8>::from_raw(0xff),
             ] {
                 let mut got = noise(len, 0xb21);
                 let mut want = src.clone();
-                entry(token, &mut got, Prepared::new(coeff), &src);
-                scalar::mul_assign::<FiniteField<2, 8, Polynomial<RS>>>(&mut want, coeff);
+                entry(token, &mut got, prepare_gf8(coeff), &src);
+                scalar::mul_assign::<Rs8>(&mut want, coeff);
                 assert_eq!(
                     got, want,
                     "gf8 rs avx512 into prefetch: len {len}, coeff {coeff:?}"
@@ -179,10 +179,10 @@ fn kernels_avx512_match_reference() {
                 let sources: Vec<Vec<u8>> = (0..nterms)
                     .map(|t| noise(row_len, 0xb00 + t as u64))
                     .collect();
-                let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..nterms)
+                let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..nterms)
                     .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                     .collect();
-                let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+                let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                     .iter()
                     .zip(&sources)
                     .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -250,10 +250,10 @@ fn kernels_avx512_match_reference() {
                 let sources: Vec<Vec<u8>> = (0..3usize)
                     .map(|t| noise(row_len, 0xb30 + t as u64))
                     .collect();
-                let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..3usize)
+                let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..3usize)
                     .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                     .collect();
-                let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+                let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                     .iter()
                     .zip(&sources)
                     .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -285,10 +285,10 @@ fn kernels_avx512_match_reference() {
                 let sources: Vec<Vec<u8>> = (0..3usize)
                     .map(|t| noise(row_len, 0xb30 + t as u64))
                     .collect();
-                let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..3usize)
+                let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..3usize)
                     .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                     .collect();
-                let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+                let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                     .iter()
                     .zip(&sources)
                     .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -330,8 +330,7 @@ fn kernels_avx512_match_reference() {
                     let src_backing = noise(len + 128, 0xb40);
                     let s0 = src_backing.as_ptr().align_offset(64) + offset;
                     let src = &src_backing[s0..s0 + len];
-                    let coeffs: Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>> =
-                        (0..nrows).map(gf8_coeff_at::<RS>).collect();
+                    let coeffs: Vec<Elem<Rs8>> = (0..nrows).map(gf8_coeff_at::<RS>).collect();
                     let mut backing = noise(len * nrows + 128, 0xb41);
                     let start = backing.as_ptr().align_offset(64) + offset;
                     let mut want = backing[start..start + len * nrows].to_vec();
@@ -367,8 +366,7 @@ fn kernels_avx512_match_reference() {
                             &b[s..s + len]
                         })
                         .collect();
-                    let coeffs: Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>> =
-                        (0..nsrcs).map(gf8_coeff_at::<RS>).collect();
+                    let coeffs: Vec<Elem<Rs8>> = (0..nsrcs).map(gf8_coeff_at::<RS>).collect();
                     let mut backing = noise(len + 128, 0xb51);
                     let start = backing.as_ptr().align_offset(64) + offset;
                     let mut want = backing[start..start + len].to_vec();
@@ -399,10 +397,10 @@ fn kernels_avx512_match_reference() {
             let sources: Vec<Vec<u8>> = (0..3usize)
                 .map(|t| noise(row_len, 0x900 + t as u64))
                 .collect();
-            let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..3usize)
+            let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..3usize)
                 .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                 .collect();
-            let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+            let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                 .iter()
                 .zip(&sources)
                 .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -410,10 +408,16 @@ fn kernels_avx512_match_reference() {
             let mut got = noise(span, 0xda);
             let mut want = got.clone();
             tier_gate::run_entry(x86::gf8::mul_add_matrix_at_avx512_with, |token, entry| {
-                entry(token, &mut got, row_len, &starts, &prepared_matrix(&terms));
+                entry(
+                    token,
+                    &mut got,
+                    row_len,
+                    starts.as_slice(),
+                    &prepared_matrix(&terms),
+                );
                 for &(coeffs, src) in &terms {
                     for (j, &coeff) in coeffs.iter().enumerate() {
-                        scalar::mul_add::<FiniteField<2, 8, Polynomial<RS>>>(
+                        scalar::mul_add::<Rs8>(
                             &mut want[starts[j]..starts[j] + row_len],
                             coeff,
                             src,
@@ -437,7 +441,7 @@ fn kernels_avx512_match_reference() {
                 let mut got = noise(span, 0xdb);
                 let want = got.clone();
                 let empty: &[(&[Prepared], &[u8])] = &[];
-                entry(token, &mut got, row_len, &starts, empty);
+                entry(token, &mut got, row_len, starts.as_slice(), empty);
                 assert_eq!(
                     got, want,
                     "gf8 rs avx512 scattered empty: {row_len}B x {nrows}"
@@ -462,10 +466,10 @@ fn kernels_avx512_match_reference() {
             let sources: Vec<Vec<u8>> = (0..3usize)
                 .map(|t| noise(row_len, 0x900 + t as u64))
                 .collect();
-            let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..3usize)
+            let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..3usize)
                 .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                 .collect();
-            let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+            let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                 .iter()
                 .zip(&sources)
                 .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -479,11 +483,7 @@ fn kernels_avx512_match_reference() {
             }
             for &(coeffs, src) in &terms {
                 for (j, &coeff) in coeffs.iter().enumerate() {
-                    scalar::mul_add::<FiniteField<2, 8, Polynomial<RS>>>(
-                        &mut zeroed[starts[j]..starts[j] + row_len],
-                        coeff,
-                        src,
-                    );
+                    scalar::mul_add::<Rs8>(&mut zeroed[starts[j]..starts[j] + row_len], coeff, src);
                 }
             }
             tier_gate::run_entry(x86::gf8::mul_into_matrix_at_avx512_with, |token, entry| {
@@ -491,7 +491,7 @@ fn kernels_avx512_match_reference() {
                     token,
                     &mut overwrote,
                     row_len,
-                    &starts,
+                    starts.as_slice(),
                     &prepared_matrix(&terms),
                 );
                 assert_eq!(
@@ -513,7 +513,7 @@ fn kernels_avx512_match_reference() {
                 let span = starts.iter().map(|&x| x + row_len).max().unwrap_or(0);
                 let empty: &[(&[Prepared], &[u8])] = &[];
                 let mut zeroed = noise(span, 0xdb1);
-                entry(token, &mut zeroed, row_len, &starts, empty);
+                entry(token, &mut zeroed, row_len, starts.as_slice(), empty);
                 for &start in &starts {
                     assert_eq!(
                         &zeroed[start..start + row_len],
@@ -532,10 +532,10 @@ fn kernels_avx512_match_reference() {
             let sources: Vec<Vec<u8>> = (0..3usize)
                 .map(|t| noise(row_len, 0x940 + t as u64))
                 .collect();
-            let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<AES>>>>> = (0..3usize)
+            let coeff_sets: Vec<Vec<Elem<Aes8>>> = (0..3usize)
                 .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<AES>(t, j)).collect())
                 .collect();
-            let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<AES>>>], &[u8])> = coeff_sets
+            let terms: Vec<(&[Elem<Aes8>], &[u8])> = coeff_sets
                 .iter()
                 .zip(&sources)
                 .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -543,7 +543,13 @@ fn kernels_avx512_match_reference() {
             let mut got = noise(span, 0xdd);
             let mut want = got.clone();
             tier_gate::run_entry(x86::gf8::mul_add_matrix_at_avx512_with, |token, entry| {
-                entry(token, &mut got, row_len, &starts, &prepared_matrix(&terms));
+                entry(
+                    token,
+                    &mut got,
+                    row_len,
+                    starts.as_slice(),
+                    &prepared_matrix(&terms),
+                );
                 for &(coeffs, src) in &terms {
                     for (j, &coeff) in coeffs.iter().enumerate() {
                         gf8_reference::<AES>(&mut want[starts[j]..starts[j] + row_len], coeff, src);
@@ -560,7 +566,7 @@ fn kernels_avx512_match_reference() {
             entry(
                 token,
                 isomorphism_to_aes::<AES>(),
-                Polynomial::<AES>::REDUCTION_LOW,
+                Aes8::REDUCTION_LOW,
                 dst,
                 a,
                 b,
@@ -570,18 +576,15 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(
         x86::gf8::mul_elementwise_assign_avx512::<true>,
         |token, entry| {
-            check_elementwise_assign::<FiniteField<2, 8, Polynomial<AES>>>(
-                "gf8 aes avx512 elementwise assign",
-                |dst, src| {
-                    entry(
-                        token,
-                        isomorphism_to_aes::<AES>(),
-                        Polynomial::<AES>::REDUCTION_LOW,
-                        dst,
-                        src,
-                    );
-                },
-            );
+            check_elementwise_assign::<Aes8>("gf8 aes avx512 elementwise assign", |dst, src| {
+                entry(
+                    token,
+                    isomorphism_to_aes::<AES>(),
+                    Aes8::REDUCTION_LOW,
+                    dst,
+                    src,
+                );
+            });
         },
     );
     tier_gate::run_entry(x86::gf8::mul_elementwise_avx512::<false>, |token, entry| {
@@ -589,7 +592,7 @@ fn kernels_avx512_match_reference() {
             entry(
                 token,
                 isomorphism_to_aes::<RS>(),
-                Polynomial::<RS>::REDUCTION_LOW,
+                Rs8::REDUCTION_LOW,
                 dst,
                 a,
                 b,
@@ -599,18 +602,15 @@ fn kernels_avx512_match_reference() {
     tier_gate::run_entry(
         x86::gf8::mul_elementwise_assign_avx512::<false>,
         |token, entry| {
-            check_elementwise_assign::<FiniteField<2, 8, Polynomial<RS>>>(
-                "gf8 rs avx512 elementwise assign",
-                |dst, src| {
-                    entry(
-                        token,
-                        isomorphism_to_aes::<RS>(),
-                        Polynomial::<RS>::REDUCTION_LOW,
-                        dst,
-                        src,
-                    );
-                },
-            );
+            check_elementwise_assign::<Rs8>("gf8 rs avx512 elementwise assign", |dst, src| {
+                entry(
+                    token,
+                    isomorphism_to_aes::<RS>(),
+                    Rs8::REDUCTION_LOW,
+                    dst,
+                    src,
+                );
+            });
         },
     );
     // The `_with` provider path over the flat test-slice terms.
@@ -619,10 +619,10 @@ fn kernels_avx512_match_reference() {
             let sources: Vec<Vec<u8>> = (0..3usize)
                 .map(|t| noise(row_len, 0xa00 + t as u64))
                 .collect();
-            let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..3usize)
+            let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..3usize)
                 .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                 .collect();
-            let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+            let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                 .iter()
                 .zip(&sources)
                 .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -632,7 +632,7 @@ fn kernels_avx512_match_reference() {
                 .flat_map(|&(coeffs, _)| prepared_coeffs(coeffs))
                 .collect();
             let flat_srcs: Vec<&[u8]> = terms.iter().map(|&(_, s)| s).collect();
-            let matrix = crate::kernel::FlatMatrix {
+            let matrix = FlatMatrix {
                 coefficients: &flat,
                 nrows,
                 sources: &flat_srcs,
@@ -643,7 +643,7 @@ fn kernels_avx512_match_reference() {
                 entry(token, &mut got, row_len, nrows, &matrix);
                 for &(coeffs, src) in &terms {
                     for (row, &coeff) in want.chunks_exact_mut(row_len).zip(coeffs) {
-                        scalar::mul_add::<FiniteField<2, 8, Polynomial<RS>>>(row, coeff, src);
+                        scalar::mul_add::<Rs8>(row, coeff, src);
                     }
                 }
                 assert_eq!(got, want, "gf8 rs avx512 with: {row_len}B x {nrows}");
@@ -655,10 +655,10 @@ fn kernels_avx512_match_reference() {
             let sources: Vec<Vec<u8>> = (0..3usize)
                 .map(|t| noise(row_len, 0xa00 + t as u64))
                 .collect();
-            let coeff_sets: Vec<Vec<Elem<FiniteField<2, 8, Polynomial<RS>>>>> = (0..3usize)
+            let coeff_sets: Vec<Vec<Elem<Rs8>>> = (0..3usize)
                 .map(|t| (0..nrows).map(|j| gf8_coeff_at2::<RS>(t, j)).collect())
                 .collect();
-            let terms: Vec<(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])> = coeff_sets
+            let terms: Vec<(&[Elem<Rs8>], &[u8])> = coeff_sets
                 .iter()
                 .zip(&sources)
                 .map(|(c, s)| (c.as_slice(), s.as_slice()))
@@ -668,7 +668,7 @@ fn kernels_avx512_match_reference() {
                 .flat_map(|&(coeffs, _)| prepared_coeffs(coeffs))
                 .collect();
             let flat_srcs: Vec<&[u8]> = terms.iter().map(|&(_, s)| s).collect();
-            let matrix = crate::kernel::FlatMatrix {
+            let matrix = FlatMatrix {
                 coefficients: &flat,
                 nrows,
                 sources: &flat_srcs,
@@ -679,7 +679,7 @@ fn kernels_avx512_match_reference() {
                 let mut want = vec![0u8; row_len * nrows];
                 for &(coeffs, src) in &terms {
                     for (row, &coeff) in want.chunks_exact_mut(row_len).zip(coeffs) {
-                        scalar::mul_add::<FiniteField<2, 8, Polynomial<RS>>>(row, coeff, src);
+                        scalar::mul_add::<Rs8>(row, coeff, src);
                     }
                 }
                 assert_eq!(
@@ -794,14 +794,11 @@ fn check_matrix_resolve_chunks<E: Copy>(
 #[test]
 fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] =
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] =
             [("mul_add", false, &|rows,
                                   row_len,
                                   nrows,
-                                  terms: &[(
-                &[Elem<FiniteField<2, 8, Polynomial<RS>>>],
-                &[u8],
-            )],
+                                  terms: &[(&[Elem<Rs8>], &[u8])],
                                   want| {
                 prepared_pairs!(terms, |pairs| {
                     tier_gate::run_entry(x86::gf8::mul_add_matrix_avx512_with, |token, entry| {
@@ -813,14 +810,11 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] =
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] =
             [("mul_into", true, &|rows,
                                   row_len,
                                   nrows,
-                                  terms: &[(
-                &[Elem<FiniteField<2, 8, Polynomial<RS>>>],
-                &[u8],
-            )],
+                                  terms: &[(&[Elem<Rs8>], &[u8])],
                                   want| {
                 prepared_pairs!(terms, |pairs| {
                     tier_gate::run_entry(x86::gf8::mul_into_matrix_avx512_with, |token, entry| {
@@ -832,17 +826,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] = [(
             "mul_add with",
             false,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Rs8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -856,17 +846,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] = [(
             "mul_into with",
             true,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Rs8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -880,17 +866,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] = [(
             "mul_add prepared",
             false,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Rs8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -904,17 +886,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] = [(
             "mul_into prepared",
             true,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Rs8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -928,20 +906,16 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<RS>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Rs8>>; 1] = [(
             "mul_add at",
             false,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<RS>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Rs8>], &[u8])], want| {
                 let starts: Vec<usize> = (0..nrows).map(|j| j * row_len).collect();
                 prepared_pairs!(terms, |pairs| {
                     tier_gate::run_entry(
                         x86::gf8::mul_add_matrix_at_avx512_with,
                         |token, entry| {
-                            entry(token, rows, row_len, &starts, &pairs[..]);
+                            entry(token, rows, row_len, starts.as_slice(), &pairs[..]);
                             assert_eq!(rows, want, "gf8 rs mul_add at: {row_len}B x {nrows}");
                         },
                     );
@@ -951,14 +925,11 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         check_matrix_resolve_chunks("gf8 rs", gf8_coeff_at2::<RS>, gf8_reference::<RS>, &entries);
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] =
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] =
             [("mul_add", false, &|rows,
                                   row_len,
                                   nrows,
-                                  terms: &[(
-                &[Elem<FiniteField<2, 8, Polynomial<AES>>>],
-                &[u8],
-            )],
+                                  terms: &[(&[Elem<Aes8>], &[u8])],
                                   want| {
                 prepared_pairs!(terms, |pairs| {
                     tier_gate::run_entry(x86::gf8::mul_add_matrix_avx512_with, |token, entry| {
@@ -975,14 +946,11 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         );
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] =
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] =
             [("mul_into", true, &|rows,
                                   row_len,
                                   nrows,
-                                  terms: &[(
-                &[Elem<FiniteField<2, 8, Polynomial<AES>>>],
-                &[u8],
-            )],
+                                  terms: &[(&[Elem<Aes8>], &[u8])],
                                   want| {
                 prepared_pairs!(terms, |pairs| {
                     tier_gate::run_entry(x86::gf8::mul_into_matrix_avx512_with, |token, entry| {
@@ -999,17 +967,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         );
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] = [(
             "mul_add with",
             false,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<AES>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Aes8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -1028,17 +992,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         );
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] = [(
             "mul_into with",
             true,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<AES>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Aes8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -1057,17 +1017,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         );
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] = [(
             "mul_add prepared",
             false,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<AES>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Aes8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -1086,17 +1042,13 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         );
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] = [(
             "mul_into prepared",
             true,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<AES>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Aes8>], &[u8])], want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,
@@ -1118,20 +1070,16 @@ fn mul_add_matrix_avx512_with_straddles_resolve_chunk() {
         );
     }
     if tier_gate::summon::<X64V4xToken>().is_some() {
-        let entries: [MatrixEntry<'_, Elem<FiniteField<2, 8, Polynomial<AES>>>>; 1] = [(
+        let entries: [MatrixEntry<'_, Elem<Aes8>>; 1] = [(
             "mul_add at",
             false,
-            &|rows,
-              row_len,
-              nrows,
-              terms: &[(&[Elem<FiniteField<2, 8, Polynomial<AES>>>], &[u8])],
-              want| {
+            &|rows, row_len, nrows, terms: &[(&[Elem<Aes8>], &[u8])], want| {
                 let starts: Vec<usize> = (0..nrows).map(|j| j * row_len).collect();
                 prepared_pairs!(terms, |pairs| {
                     tier_gate::run_entry(
                         x86::gf8::mul_add_matrix_at_avx512_with,
                         |token, entry| {
-                            entry(token, rows, row_len, &starts, &pairs[..]);
+                            entry(token, rows, row_len, starts.as_slice(), &pairs[..]);
                             assert_eq!(rows, want, "gf8 aes mul_add at: {row_len}B x {nrows}");
                         },
                     );
@@ -1220,8 +1168,8 @@ fn matrix_kernels_avx512_column_blocks_match_reference() {
             gf8_reference::<RS>,
             |rows, row_len, nrows, terms, want| {
                 let (coefficients, sources) = flatten(terms);
-                let prepared: Vec<_> = coefficients.iter().map(|&c| Prepared::new(c)).collect();
-                let matrix = crate::kernel::FlatMatrix {
+                let prepared: Vec<_> = coefficients.iter().map(|&c| prepare_gf8(c)).collect();
+                let matrix = FlatMatrix {
                     coefficients: &prepared,
                     nrows,
                     sources: &sources,

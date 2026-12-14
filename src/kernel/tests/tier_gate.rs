@@ -29,10 +29,21 @@ token_tier!(archmage::X64V4Token, V4x);
 #[cfg(feature = "simd512")]
 token_tier!(archmage::X64V4xToken, V4x);
 
+/// Returns a monotonic capability rank for x86-64 tiers without relying on
+/// `PartialOrd` / `Ord` on [`Backend`].
+const fn tier_rank(tier: Backend) -> u8 {
+    match tier {
+        Backend::V2 => 1,
+        Backend::V3 => 2,
+        Backend::V3GfniCrypto => 3,
+        Backend::V4x => 4,
+        _ => 0,
+    }
+}
+
 /// Whether the request ceiling includes the entry's capability tier.
 pub fn tier_allows(tier: Backend, ceiling: Backend) -> bool {
-    // Backend orders stronger capabilities first.
-    tier >= ceiling
+    tier_rank(tier) <= tier_rank(ceiling)
 }
 
 static REQUEST_CEILING: LazyLock<Backend> = LazyLock::new(|| {
@@ -110,17 +121,20 @@ pub fn run_entry<T: TokenTier, E>(entry: E, body: impl FnOnce(T, E)) {
 fn definition_path(name: &str) -> String {
     let mut path = String::new();
     let mut depth = 0usize;
+    let mut prev_dash = false;
     for ch in name.chars() {
         match ch {
             '<' => depth += 1,
+            '>' if prev_dash => {}
             '>' => depth = depth.checked_sub(1).expect("unbalanced entry identity"),
             _ if depth == 0 => path.push(ch),
             _ => {}
         }
+        prev_dash = ch == '-';
     }
     assert_eq!(depth, 0, "unbalanced entry identity");
     assert!(
-        path.starts_with("fgf::kernel::x86::")
+        path.starts_with("fgf::kernel::x86_64::")
             && path.split("::").all(|part| {
                 !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             }),
@@ -148,12 +162,18 @@ fn ceiling_includes_only_weaker_or_equal_tiers() {
 #[test]
 fn generic_entry_identity_keeps_the_definition() {
     assert_eq!(
-        definition_path("fgf::kernel::x86::gf8::gfni::single::mul_add_gfni<true>"),
-        "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni"
+        definition_path("fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni<true>"),
+        "fgf::kernel::x86_64::gf8::gfni::single::mul_add_gfni"
     );
     assert_eq!(
-        definition_path("fgf::kernel::x86::residue::avx2::mul_into_with<fgf::Row<2, 3>>"),
-        "fgf::kernel::x86::residue::avx2::mul_into_with"
+        definition_path("fgf::kernel::x86_64::residue::avx2::mul_into_with<fgf::Row<2, 3>>"),
+        "fgf::kernel::x86_64::residue::avx2::mul_into_with"
+    );
+    assert_eq!(
+        definition_path(
+            "fgf::kernel::x86_64::mersenne31::sse42::butterfly_rows_assign_sse42<fn(usize) -> u32>"
+        ),
+        "fgf::kernel::x86_64::mersenne31::sse42::butterfly_rows_assign_sse42"
     );
 }
 

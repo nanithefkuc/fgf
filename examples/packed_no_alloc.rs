@@ -1,4 +1,4 @@
-//! Packed operations without the heap, at the widest prime lane.
+//! Packed operations without the heap, at the widest native prime lane.
 //!
 //! Run with `just example packed_no_alloc`, optionally with
 //! `--no-default-features`. The largest prime below 2^64 keeps one
@@ -9,23 +9,24 @@
 //! calls, so the library's `alloc` feature stays off.
 //!
 //! The Goldilocks modulus also exists under the generic residue
-//! presentation. The two rows carry different reduction strategies and
+//! presentation. The two fields carry different reduction strategies and
 //! different names; values move between them by residue, and both agree
 //! value for value.
 
 #![forbid(unsafe_code)]
 
 use fgf::prime::Goldilocks;
-use fgf::{Elem, Field, FieldBuffer, FiniteField, backend_for, ops};
+use fgf::{Elem, Field, FieldBuffer, FieldElem, backend_for, field, ops};
 
-/// The largest `u64` prime: eight-byte lanes, no fold identities.
-type WidePrime = FiniteField<0xFFFF_FFFF_FFFF_FFC5, 1>;
-/// The Goldilocks modulus `2^64 - 2^32 + 1` under the generic residue
-/// presentation, the default for a prime row.
-type GldResidue = FiniteField<0xFFFF_FFFF_0000_0001, 1>;
+field! {
+    /// The largest `u64` prime: eight-byte lanes, no fold identities.
+    WidePrime = prime(0xFFFF_FFFF_FFFF_FFC5);
+    /// The Goldilocks modulus `2^64 - 2^32 + 1` under the generic residue presentation.
+    GldResidue = prime(0xFFFF_FFFF_0000_0001);
+}
 
 const LANES: usize = 6;
-/// Lane width of the wide prime row, asserted below.
+/// Lane width of the wide prime field, asserted below.
 const LANE_BYTES: usize = 8;
 
 fn main() {
@@ -102,9 +103,9 @@ fn lanes() {
     );
 }
 
-/// The generic residue row and the named fold row at one modulus.
+/// The generic residue field and the named fold field at one modulus.
 fn residue_and_fold() {
-    // Both rows reduce the same word to the same canonical residue: the
+    // Both fields reduce the same word to the same canonical residue: the
     // conditional subtract, since `2^64 < 2p`.
     let residue = Elem::<GldResidue>::from_raw(u64::MAX);
     let folded = Elem::<Goldilocks>::from_raw(u64::MAX);
@@ -124,12 +125,12 @@ fn residue_and_fold() {
     let rd = Elem::<GldResidue>::from_residue(d.to_raw()).unwrap();
     assert_eq!((rc * rd).to_raw(), (c * d).to_raw());
 
-    // One fold fact the plain row cannot name: `(2^32 - 1)^2` reduces
+    // One fold fact the plain field cannot name: `(2^32 - 1)^2` reduces
     // through `2^64 = 2^32 - 1` to `2^64 - 2^33 + 1`.
     let eps = Elem::<Goldilocks>::from_residue((1u64 << 32) - 1).unwrap();
     assert_eq!(eps.square().to_raw(), 0xFFFF_FFFE_0000_0001);
 
-    // The named row keeps its own label.
+    // The named field keeps its own label.
     println!(
         "{} and {} agree by residue at one modulus",
         GldResidue::NAME,

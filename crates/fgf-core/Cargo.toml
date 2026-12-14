@@ -1,0 +1,9 @@
+[package]
+name = "fgf-core"
+version = "5.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.93"
+description = "Internal validation and reference oracle for fgf; no public stability guarantee"
+license = "MIT"
+repository = "https://github.com/nanithefkuc/fgf"
+include = ["src/**", "/Cargo.toml"]

@@ -1,78 +1,34 @@
 //! Field presentations covered by the operations benchmark.
 //!
-//! The labels are frozen across rounds, hosts, and arms. They name the
-//! presentation and storage class, not an alias in the API: two labels with
-//! the same cardinality remain distinct when their polynomial, basis, tower
-//! relation, or storage differ.
+//! Labels are frozen across rounds, hosts, and arms. Two labels with the same
+//! cardinality remain distinct when their polynomial, basis, tower relation, or
+//! storage differ.
 
-use fgf::FiniteField;
-use fgf::binary::{
-    AES, FanPaar16, FanPaar32 as FanPaar32Spec, FanPaar64 as FanPaar64Spec, Polynomial, RS,
-    Rijndael16, Rijndael32, Rijndael64,
+pub use fgf::binary::{
+    Aes8 as Gf8Aes, FanPaar16 as Gf16FanPaar, FanPaar32, FanPaar64, Rijndael16 as Gf16Rijndael,
+    Rijndael32 as Gf32Rijndael, Rijndael64 as Gf64Rijndael, Rs8 as Gf8Rs,
 };
-use fgf::extension::{Components, Extension, ExtensionSpec, Packed, QuadMersenne31, Relation};
+use fgf::extension::QuadMersenne31;
 use fgf::prime::{Goldilocks, Mersenne31};
-use fgf::{FieldBuffer, backend_for};
+use fgf::{FieldBuffer, backend_for, field};
 
-// --- shipped rows -----------------------------------------------------------
-
-pub type Gf8Aes = FiniteField<2, 8, Polynomial<AES>>;
-pub type Gf8Rs = FiniteField<2, 8, Polynomial<RS>>;
-pub type Gf16Rijndael = FiniteField<2, 16, Extension<Rijndael16, 2>>;
-pub type Gf32Rijndael = FiniteField<2, 32, Extension<Rijndael32, 2>>;
-pub type Gf64Rijndael = FiniteField<2, 64, Extension<Rijndael64, 2>>;
-pub type Gf16FanPaar = FiniteField<2, 16, Extension<FanPaar16, 2>>;
-pub type FanPaar32 = FiniteField<2, 32, Extension<FanPaar32Spec, 2>>;
-pub type FanPaar64 = FiniteField<2, 64, Extension<FanPaar64Spec, 2>>;
-
-/// The largest `u64` prime.
-pub const MAX_PRIME: u64 = 18_446_744_073_709_551_557;
-
-pub type ResidueU8 = FiniteField<101, 1>;
-/// A one-byte residue row above the `P <= 127` vector cutoff.
-pub type ResidueU8High = FiniteField<251, 1>;
-pub type ResidueU32 = FiniteField<1_000_000_007, 1>;
-pub type ResidueU64 = FiniteField<MAX_PRIME, 1>;
-
-// --- custom extension specs -------------------------------------------------
-
-/// A packed quadratic tower over the Reed-Solomon byte field:
-/// `t^2 + 2t + 0x80`.
-pub struct PackedRs16Spec;
-
-impl ExtensionSpec<2> for PackedRs16Spec {
-    type Base = Gf8Rs;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "GF(2^16)/RS packed";
-    const RELATION: Relation = Relation::from_binary_words::<Gf8Rs>(&[0x80, 2]);
+field! {
+    pub ResidueU8 = prime(101);
+    /// One-byte residue prime above the `P <= 127` vector cutoff.
+    pub ResidueU8High = prime(251);
+    pub ResidueU32 = prime(1_000_000_007);
+    /// Largest `u64` prime.
+    pub ResidueU64 = prime(18_446_744_073_709_551_557);
+    /// Wide 127-bit Montgomery prime (`Uint<2>`).
+    pub ResidueU128 = prime(0x7FFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF, probable_prime = true);
+    pub Gf7 = prime(7);
+    /// Packed quadratic tower over the Reed-Solomon byte field: `t^2 + 2t + 0x80`.
+    pub PackedRs16 = extension(fgf::binary::Rs8, [0x80, 0x02], storage = packed, name = "GF(2^16)/RS packed");
+    /// Packed quadratic tower over the AES byte field: `t^2 + t + 0x2C`.
+    pub CustomRijndael16 = extension(fgf::binary::Aes8, [0x2C, 0x01], storage = packed, name = "GF(2^16)/AES custom");
+    /// GF(49) as `t^2 - 3` over GF(7), one coordinate per component.
+    pub ComponentsGf49 = extension(Gf7, [4, 0], name = "GF(7^2)/components");
 }
-
-pub type PackedRs16 = FiniteField<2, 16, Extension<PackedRs16Spec, 2>>;
-
-/// A packed quadratic tower over the AES byte field: `t^2 + t + 0x2C`.
-pub struct CustomRijndael16Spec;
-
-impl ExtensionSpec<2> for CustomRijndael16Spec {
-    type Base = Gf8Aes;
-    type Storage = Packed<u16>;
-    const NAME: &'static str = "GF(2^16)/AES custom";
-    const RELATION: Relation = Relation::from_binary_words::<Gf8Aes>(&[0x2C, 0x01]);
-}
-
-pub type CustomRijndael16 = FiniteField<2, 16, Extension<CustomRijndael16Spec, 2>>;
-
-/// GF(49) as `t^2 - 3` over the residue row at seven, one coordinate per
-/// component.
-pub struct ComponentsGf49Spec;
-
-impl ExtensionSpec<2> for ComponentsGf49Spec {
-    type Base = FiniteField<7, 1>;
-    type Storage = Components;
-    const NAME: &'static str = "GF(7^2)/components";
-    const RELATION: Relation = Relation::from_coordinates(&[4, 0]);
-}
-
-pub type ComponentsGf49 = FiniteField<7, 2, Extension<ComponentsGf49Spec, 2>>;
 
 // --- labels -----------------------------------------------------------------
 
@@ -88,6 +44,7 @@ pub const RESIDUE_101: &str = "residue-101";
 pub const RESIDUE_251: &str = "residue-251";
 pub const RESIDUE_1E9P7: &str = "residue-1000000007";
 pub const RESIDUE_MAX: &str = "residue-18446744073709551557";
+pub const RESIDUE_127BIT: &str = "residue-127bit";
 pub const M31: &str = "m31";
 pub const GOLDILOCKS: &str = "goldilocks";
 pub const QM31: &str = "qm31";
@@ -123,16 +80,12 @@ pub fn print_backends() {
     row::<ResidueU8High>(RESIDUE_251);
     row::<ResidueU32>(RESIDUE_1E9P7);
     row::<ResidueU64>(RESIDUE_MAX);
+    row::<ResidueU128>(RESIDUE_127BIT);
     row::<Mersenne31>(M31);
     row::<Goldilocks>(GOLDILOCKS);
     row::<QuadMersenne31>(QM31);
     row::<PackedRs16>(PACKED_RS16);
     row::<ComponentsGf49>(COMPONENTS_GF49);
     row::<CustomRijndael16>(CUSTOM_RIJNDAEL16);
-    // Bit-packed GF(2) has no `FieldBuffer` lane form; its arithmetic is the
-    // GF(2) interop row's byte XOR route.
-    println!(
-        "FIELD_BACKEND\t{GF2_BITS}\t{}",
-        backend_for::<FiniteField<2, 1>>().name()
-    );
+    println!("FIELD_BACKEND\t{GF2_BITS}\tscalar");
 }

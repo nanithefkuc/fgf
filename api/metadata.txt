@@ -9,3 +9,4 @@ config alloc --no-default-features --features alloc
 config default
 config all --no-default-features --features alloc,std,simd,simd512
 dependency simdispatch 0.3.0
+dependency zlimb 0.1.0

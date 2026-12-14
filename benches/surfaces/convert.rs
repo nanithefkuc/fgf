@@ -15,8 +15,7 @@
 use std::hint::black_box;
 
 use fgf::extension::ExtensionField;
-use fgf::prime::PrimeIdentity;
-use fgf::{Elem, RangeError};
+use fgf::{Elem, Integer, Nat, RangeError};
 use fgf::{Field, FieldBuffer, FieldElem};
 
 use crate::fields::{self, for_each_field, for_each_field_small};
@@ -46,7 +45,6 @@ const API_PACK: &[&str] = &["fgf::ops::pack"];
 const API_UNPACK: &[&str] = &["fgf::ops::unpack"];
 const API_UNPACK_TO_VEC: &[&str] = &["fgf::ops::unpack_to_vec"];
 const API_PACK_TO_VEC: &[&str] = &["fgf::ops::pack_to_vec"];
-const API_IS_PRIME: &[&str] = &["fgf::prime::is_prime"];
 
 fn register_decode<F: FieldBuffer>(label: &'static str) {
     let case = Case {
@@ -130,12 +128,12 @@ fn register_index<F: Field>(label: &'static str) {
             let mut seed = seed_for(case.field.as_str());
             let elem = fixture::elements::<F>(1, &mut seed).remove(0);
             let index = elem.to_index();
-            let valid = index % F::ORDER.max(1);
+            let valid = index.as_nat();
             assert_eq!(
                 <Elem<F> as FieldElem>::from_index(valid)
                     .expect("valid index")
                     .to_index(),
-                valid,
+                index,
                 "{}: index round trip",
                 case.case
             );
@@ -172,21 +170,22 @@ fn register_residue<F: Field>(label: &'static str) {
         control: false,
         phase: None,
         run: |case, ctx| {
-            let characteristic = <F::Characteristic as PrimeIdentity>::CHARACTERISTIC;
             let mut seed = seed_for(case.field.as_str());
             let elem = fixture::elements::<F>(1, &mut seed).remove(0);
-            let residue = elem.to_residue().unwrap_or(0);
+            let residue = elem.to_residue();
+            let residue_nat = residue.as_ref().map_or(Nat::from_u64(0), Integer::as_nat);
             assert_eq!(
-                <Elem<F> as FieldElem>::from_residue(residue)
+                <Elem<F> as FieldElem>::from_residue(residue_nat)
                     .expect("valid residue")
-                    .to_residue(),
-                Some(residue),
+                    .to_residue()
+                    .map(|r| r.as_nat().to_u64()),
+                Some(residue_nat.to_u64()),
                 "{}: residue round trip",
                 case.case
             );
             assert!(
                 matches!(
-                    <Elem<F> as FieldElem>::from_residue(characteristic),
+                    <Elem<F> as FieldElem>::from_residue(F::CHARACTERISTIC),
                     Err(RangeError { .. })
                 ),
                 "{}: out-of-range residue",
@@ -194,7 +193,7 @@ fn register_residue<F: Field>(label: &'static str) {
             );
             let backend = fields::scalar_backend_name();
             registry::time(case, ctx, &backend, || {
-                let converted = <Elem<F> as FieldElem>::from_residue(black_box(residue))
+                let converted = <Elem<F> as FieldElem>::from_residue(black_box(residue_nat))
                     .expect("valid residue");
                 fixture::observe(converted.to_residue());
             });
@@ -368,45 +367,7 @@ fn register_pack_to_vec<F: FieldBuffer>(label: &'static str) {
     registry::add(case);
 }
 
-/// Primality latency for a full-width prime, semiprime, and divisibility shortcut.
-fn register_is_prime() {
-    for route in ["large-prime", "semiprime", "even-composite"] {
-        registry::add(Case {
-            case: format!("convert/is-prime/{route}"),
-            api: API_IS_PRIME,
-            field: "u64".to_string(),
-            operation: route.to_string(),
-            scope: Scope::Steady,
-            bytes: 0,
-            lanes: 1,
-            sources: 1,
-            destinations: 1,
-            control: false,
-            phase: None,
-            run: |case, ctx| {
-                use fgf::prime::is_prime;
-                let (candidate, expected) = match case.operation.as_str() {
-                    "large-prime" => (18_446_744_073_709_551_557, true),
-                    "semiprime" => (4_294_967_291_u64 * 4_294_967_279, false),
-                    "even-composite" => (u64::MAX - 1, false),
-                    _ => unreachable!("registered primality route"),
-                };
-                assert_eq!(
-                    is_prime(candidate),
-                    expected,
-                    "{}: primality oracle",
-                    case.case
-                );
-                registry::time(case, ctx, "scalar", || {
-                    fixture::observe(is_prime(black_box(candidate)));
-                });
-            },
-        });
-    }
-}
-
-/// Register the conversion panel over every registered field, plus the
-/// field-independent primality cases.
+/// Register the conversion panel over every registered field.
 pub fn register() {
     macro_rules! walk {
         ($label:literal, $F:ty) => {
@@ -428,8 +389,6 @@ pub fn register() {
         };
     }
     for_each_field_small!(scalar_walk);
-
-    register_is_prime();
 
     macro_rules! components_walk {
         ($label:literal, $F:ty, $d:literal) => {
@@ -453,7 +412,6 @@ pub fn register() {
     );
     components_walk!("gf2p16-custom-normal", crate::fields::Gf2p16CustomNormal, 2);
     components_walk!("gf2p16-custom-cantor", crate::fields::Gf2p16CustomCantor, 2);
-    components_walk!("gf2p5-padded", crate::fields::Gf2p5Padded, 5);
     components_walk!("gf49", crate::fields::Gf49, 2);
     components_walk!("gf125", crate::fields::Gf125, 3);
     components_walk!("gf9", crate::fields::Gf9, 2);
