@@ -22,7 +22,7 @@ const CHUNK_NARROW: usize = 64;
 /// Maximum element chunk size for medium fields (`size_of::<Elem<F>>() <= 256`).
 const CHUNK_MEDIUM: usize = 16;
 /// Maximum element chunk size for wide fields (`size_of::<Elem<F>>() <= 1024`).
-const CHUNK_WIDE: usize = 4;
+const CHUNK_WIDE: usize = 2;
 
 /// `dst[i] = 1 / src[i]`, with `1 / 0 == 0`.
 ///
@@ -111,107 +111,136 @@ fn dispatch_div<F: FieldBuffer>(dst: &mut [u8], num: Option<&[u8]>, den: &[u8]) 
     }
 }
 
-/// Forward Montgomery prefix pass over one chunk, returning `acc.inv()`.
+/// Forward Montgomery prefix pass over one chunk, storing `acc` in `acc_out` without inverting.
 ///
-/// `vals[i]` holds the decoded lane element and `prefix[i]` holds the product
-/// of all nonzero lanes before `i`.
-#[inline]
-fn chunk_invert_step<F: FieldBuffer>(
-    den: &[u8],
-    vals: &mut [Elem<F>],
-    prefix: &mut [Elem<F>],
-) -> Elem<F> {
+/// `prefix[i]` holds the product of all nonzero lanes before `i`. Keeping
+/// [`FieldElem::inv`] out of this helper lets its frame unwind before wide inversion runs.
+#[inline(never)]
+fn chunk_prefix_step<F: FieldBuffer>(den: &[u8], prefix: &mut [Elem<F>], acc_out: &mut Elem<F>) {
     let mut acc = Elem::<F>::ONE;
-    for ((val_slot, pre_slot), lane) in vals
-        .iter_mut()
-        .zip(prefix.iter_mut())
-        .zip(den.chunks_exact(F::BYTES))
-    {
+    for (pre_slot, lane) in prefix.iter_mut().zip(den.chunks_exact(F::BYTES)) {
         let value = F::decode(lane);
-        *val_slot = value;
         *pre_slot = acc;
         if !value.is_zero() {
             acc *= value;
         }
     }
-    if acc.is_one() { acc } else { acc.inv() }
+    *acc_out = acc;
+}
+
+/// Reverse Montgomery suffix pass for [`inv_chunked`].
+#[inline(never)]
+fn chunk_inv_back<F: FieldBuffer>(
+    dst_chunk: &mut [u8],
+    src_chunk: Option<&[u8]>,
+    prefix: &[Elem<F>],
+    inv_acc: &mut Elem<F>,
+) {
+    let bytes = F::BYTES;
+    for i in (0..prefix.len()).rev() {
+        let start = i * bytes;
+        let end = start + bytes;
+        // Reverse order keeps in-place (`src == None`) lanes `0..=i` untouched until read.
+        let value = match src_chunk {
+            Some(s) => F::decode(&s[start..end]),
+            None => F::decode(&dst_chunk[start..end]),
+        };
+        let out = if value.is_zero() {
+            Elem::<F>::ZERO
+        } else {
+            let recip = prefix[i] * *inv_acc;
+            *inv_acc *= value;
+            recip
+        };
+        F::encode(&mut dst_chunk[start..end], out);
+    }
+}
+
+/// Reverse Montgomery suffix pass for [`div_chunked`].
+#[inline(never)]
+fn chunk_div_back<F: FieldBuffer>(
+    dst_chunk: &mut [u8],
+    num_chunk: Option<&[u8]>,
+    den_chunk: &[u8],
+    prefix: &[Elem<F>],
+    inv_acc: &mut Elem<F>,
+) {
+    let bytes = F::BYTES;
+    for i in (0..prefix.len()).rev() {
+        let start = i * bytes;
+        let end = start + bytes;
+        let value = F::decode(&den_chunk[start..end]);
+        let out = if value.is_zero() {
+            Elem::<F>::ZERO
+        } else {
+            let inv_den = prefix[i] * *inv_acc;
+            *inv_acc *= value;
+            let num_lane = match num_chunk {
+                Some(a) => &a[start..end],
+                None => &dst_chunk[start..end],
+            };
+            F::decode(num_lane) * inv_den
+        };
+        F::encode(&mut dst_chunk[start..end], out);
+    }
 }
 
 /// Chunked Montgomery inversion for both `inv_into` (`Some(src)`) and
 /// `inv_assign` (`None`).
+#[inline(never)]
 fn inv_chunked<F: FieldBuffer, const N: usize>(dst: &mut [u8], src: Option<&[u8]>) {
     let bytes = F::BYTES;
     let chunk_cap_bytes = N * bytes;
-    let mut vals = [Elem::<F>::ZERO; N];
     let mut prefix = [Elem::<F>::ZERO; N];
+    let mut acc = Elem::<F>::ONE;
     let mut offset = 0;
     while offset < dst.len() {
         let chunk_bytes = (dst.len() - offset).min(chunk_cap_bytes);
         let count = chunk_bytes / bytes;
-        let den = match src {
-            Some(s) => &s[offset..offset + chunk_bytes],
-            None => &dst[offset..offset + chunk_bytes],
-        };
-        let mut inv_acc = chunk_invert_step::<F>(den, &mut vals[..count], &mut prefix[..count]);
-        for ((lane, &value), &pre) in dst[offset..offset + chunk_bytes]
-            .chunks_exact_mut(bytes)
-            .zip(&vals[..count])
-            .zip(&prefix[..count])
-            .rev()
         {
-            let out = if value.is_zero() {
-                Elem::<F>::ZERO
-            } else {
-                let recip = pre * inv_acc;
-                inv_acc *= value;
-                recip
+            let den = match src {
+                Some(s) => &s[offset..offset + chunk_bytes],
+                None => &dst[offset..offset + chunk_bytes],
             };
-            F::encode(lane, out);
+            chunk_prefix_step::<F>(den, &mut prefix[..count], &mut acc);
         }
+        if !acc.is_one() {
+            acc = acc.inv();
+        }
+        let dst_chunk = &mut dst[offset..offset + chunk_bytes];
+        let src_chunk = src.map(|s| &s[offset..offset + chunk_bytes]);
+        chunk_inv_back::<F>(dst_chunk, src_chunk, &prefix[..count], &mut acc);
         offset += chunk_bytes;
     }
 }
 
 /// Chunked Montgomery division for both `div_elementwise_into` (`Some(a)`) and
 /// `div_elementwise_assign` (`None`).
+#[inline(never)]
 fn div_chunked<F: FieldBuffer, const N: usize>(dst: &mut [u8], num: Option<&[u8]>, den: &[u8]) {
     let bytes = F::BYTES;
     let chunk_cap_bytes = N * bytes;
-    let mut vals = [Elem::<F>::ZERO; N];
     let mut prefix = [Elem::<F>::ZERO; N];
+    let mut acc = Elem::<F>::ONE;
     let mut offset = 0;
     while offset < dst.len() {
         let chunk_bytes = (dst.len() - offset).min(chunk_cap_bytes);
         let count = chunk_bytes / bytes;
-        let mut inv_acc = chunk_invert_step::<F>(
-            &den[offset..offset + chunk_bytes],
-            &mut vals[..count],
-            &mut prefix[..count],
-        );
+        let den_chunk = &den[offset..offset + chunk_bytes];
+        chunk_prefix_step::<F>(den_chunk, &mut prefix[..count], &mut acc);
+        if !acc.is_one() {
+            acc = acc.inv();
+        }
         let dst_chunk = &mut dst[offset..offset + chunk_bytes];
         let num_chunk = num.map(|a| &a[offset..offset + chunk_bytes]);
-        for i in (0..count).rev() {
-            let value = vals[i];
-            let lane_range = i * bytes..(i + 1) * bytes;
-            let out = if value.is_zero() {
-                Elem::<F>::ZERO
-            } else {
-                let inv_den = prefix[i] * inv_acc;
-                inv_acc *= value;
-                let num_lane = match num_chunk {
-                    Some(a) => &a[lane_range.clone()],
-                    None => &dst_chunk[lane_range.clone()],
-                };
-                F::decode(num_lane) * inv_den
-            };
-            F::encode(&mut dst_chunk[lane_range], out);
-        }
+        chunk_div_back::<F>(dst_chunk, num_chunk, den_chunk, &prefix[..count], &mut acc);
         offset += chunk_bytes;
     }
 }
 
 /// Direct per-lane inversion fallback (used for 0/1-element rows and elements
 /// wider than 1024 bytes).
+#[inline(never)]
 fn inv_scalar<F: FieldBuffer>(dst: &mut [u8], src: Option<&[u8]>) {
     let bytes = F::BYTES;
     for (i, dst_lane) in dst.chunks_exact_mut(bytes).enumerate() {
@@ -225,6 +254,7 @@ fn inv_scalar<F: FieldBuffer>(dst: &mut [u8], src: Option<&[u8]>) {
 
 /// Direct per-lane division fallback (used for 0/1-element rows and elements
 /// wider than 1024 bytes).
+#[inline(never)]
 fn div_scalar<F: FieldBuffer>(dst: &mut [u8], num: Option<&[u8]>, den: &[u8]) {
     let bytes = F::BYTES;
     for ((i, dst_lane), den_lane) in dst

@@ -897,6 +897,20 @@ fn bounded_stack_execution_and_type_sizes_max_widths() {
         .join()
         .expect("bounded-stack max-width payload must succeed without stack overflow");
 
+    #[inline(never)]
+    fn init_p65_54_pair(wide: &mut [u8], wide_den: &mut [u8]) {
+        for i in 0..5 {
+            <P65_54 as FieldBuffer>::encode(
+                &mut wide[i * 864..(i + 1) * 864],
+                make_p65_54(i as u64 + 1),
+            );
+            <P65_54 as FieldBuffer>::encode(
+                &mut wide_den[i * 864..(i + 1) * 864],
+                make_p65_54(i as u64 + 10),
+            );
+        }
+    }
+
     // Tighter budget check (upper bound, not measured peak): tight thread-stack
     // budget for scalar arithmetic on P512 + FanPaar64 and 5-lane inv/div on P65_54.
     eprintln!(
@@ -918,16 +932,7 @@ fn bounded_stack_execution_and_type_sizes_max_widths() {
             scalar_exercise::<FanPaar64>(fp_a, fp_b);
             let mut wide = [0u8; 5 * 864];
             let mut wide_den = [0u8; 5 * 864];
-            for i in 0..5 {
-                <P65_54 as FieldBuffer>::encode(
-                    &mut wide[i * 864..(i + 1) * 864],
-                    make_p65_54(i as u64 + 1),
-                );
-                <P65_54 as FieldBuffer>::encode(
-                    &mut wide_den[i * 864..(i + 1) * 864],
-                    make_p65_54(i as u64 + 10),
-                );
-            }
+            init_p65_54_pair(&mut wide, &mut wide_den);
             ops::inv_assign::<P65_54>(&mut wide);
             ops::div_elementwise_assign::<P65_54>(&mut wide, &wide_den);
         })
