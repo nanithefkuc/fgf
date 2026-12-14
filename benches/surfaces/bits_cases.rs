@@ -1,8 +1,9 @@
 //! The bit-packed GF(2) surface: whole-buffer and range XOR, elementwise
 //! AND, the prepared [`XorRange`], the range copy in its equal-phase and
-//! shifted routes, weight, the zero test, dot product, subset-XOR gather, and
-//! the byte-per-bit conversions, at short, resident, and nonresident
-//! geometries, plus the empty-range and zero-length special routes.
+//! shifted routes, weight, the zero test, dot product, the subset-XOR,
+//! offset-addressed, and slice-addressed XOR gathers, and the byte-per-bit
+//! conversions, at short, resident, and nonresident geometries, plus the
+//! empty-range and zero-length special routes.
 //!
 //! The field label of every case is `gf2-packed-bits`: elements are bits,
 //! eight per byte, LSB-first, with caller-maintained zero padding past the
@@ -42,6 +43,8 @@ const API_WEIGHT: &[&str] = &["fgf::ops::bits::weight"];
 const API_IS_ZERO: &[&str] = &["fgf::ops::bits::is_zero"];
 const API_DOT: &[&str] = &["fgf::ops::bits::dot_product", "fgf::FieldElem::is_one"];
 const API_XOR_GATHER: &[&str] = &["fgf::ops::bits::xor_gather"];
+const API_XOR_GATHER_OFFSETS: &[&str] = &["fgf::ops::bits::xor_gather_offsets"];
+const API_XOR_GATHER_SLICES: &[&str] = &["fgf::ops::bits::xor_gather_slices"];
 const API_PACK_BYTES_INTO: &[&str] = &["fgf::ops::bits::pack_bytes_into"];
 const API_UNPACK_BYTES_INTO: &[&str] = &["fgf::ops::bits::unpack_bytes_into"];
 const API_EMPTY_ROUTES: &[&str] = &[
@@ -309,6 +312,28 @@ pub fn register() {
         1,
         Scope::Steady,
         run_xor_gather,
+    );
+    bits_case(
+        "xor-gather-offsets",
+        "resident",
+        API_XOR_GATHER_OFFSETS,
+        RESIDENT_BITS,
+        bits::bytes_for(RESIDENT_BITS),
+        8,
+        1,
+        Scope::Steady,
+        run_xor_gather_offsets,
+    );
+    bits_case(
+        "xor-gather-slices",
+        "resident",
+        API_XOR_GATHER_SLICES,
+        RESIDENT_BITS,
+        bits::bytes_for(RESIDENT_BITS),
+        8,
+        1,
+        Scope::Steady,
+        run_xor_gather_slices,
     );
     bits_case(
         "empty-range",
@@ -705,6 +730,82 @@ fn run_xor_gather(case: &Case, ctx: &CaseCtx) {
     }
     registry::time(case, ctx, fgf::backend().name(), || {
         bits::xor_gather(black_box(&mut dst), bits, selector, black_box(&refs));
+        fixture::observe(dst.len());
+    });
+}
+
+fn run_xor_gather_offsets(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    let mut seed = seed_for(&case.case);
+    {
+        // Small fixture: zero-padded rows at strided offsets with one row
+        // gathered twice; the fold is a pure byte XOR of the windows.
+        let row = 3usize;
+        let live = 19usize;
+        let rows: Vec<Vec<u8>> = (0..4u64)
+            .map(|t| packed_bits(row, live, fixture::lcg(&mut seed).wrapping_add(t)))
+            .collect();
+        let region: Vec<u8> = rows.concat();
+        let starts = [0usize, row, row, 3 * row];
+        let offsets: Vec<u32> = starts
+            .iter()
+            .map(|&start| u32::try_from(start).unwrap_or(u32::MAX))
+            .collect();
+        let mut dst = packed_bits(row, live, fixture::lcg(&mut seed));
+        let mut expected = dst.clone();
+        for &start in &starts {
+            let window = &region[start..start + row];
+            for (d, s) in expected.iter_mut().zip(window) {
+                *d ^= s;
+            }
+        }
+        bits::xor_gather_offsets(&mut dst, &offsets, &region);
+        assert_eq!(dst, expected, "{}: offsets oracle", case.case);
+    }
+    let windows = 8usize;
+    let region = packed_bits(bytes * windows, bits * windows, fixture::lcg(&mut seed));
+    let offsets: Vec<u32> = (0..windows)
+        .map(|t| u32::try_from(t * bytes).unwrap_or(u32::MAX))
+        .collect();
+    let mut dst = packed_bits(bytes, bits, fixture::lcg(&mut seed));
+    registry::time(case, ctx, fgf::backend().name(), || {
+        bits::xor_gather_offsets(black_box(&mut dst), black_box(&offsets), black_box(&region));
+        fixture::observe(dst.len());
+    });
+}
+
+fn run_xor_gather_slices(case: &Case, ctx: &CaseCtx) {
+    let bits = case.lanes;
+    let bytes = case.bytes;
+    let mut seed = seed_for(&case.case);
+    {
+        // Small fixture: more sources than a u64 selector can name, one of
+        // them repeated; every source contributes.
+        let row = 8usize;
+        let live = row * 8;
+        let srcs: Vec<Vec<u8>> = (0..65u64)
+            .map(|t| packed_bits(row, live, fixture::lcg(&mut seed).wrapping_add(t)))
+            .collect();
+        let mut fold: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+        fold.push(srcs[3].as_slice());
+        let mut dst = packed_bits(row, live, fixture::lcg(&mut seed));
+        let mut expected = dst.clone();
+        for &src in &fold {
+            for (d, s) in expected.iter_mut().zip(src) {
+                *d ^= s;
+            }
+        }
+        bits::xor_gather_slices(&mut dst, &fold);
+        assert_eq!(dst, expected, "{}: slices oracle", case.case);
+    }
+    let srcs: Vec<Vec<u8>> = (0..8u64)
+        .map(|t| packed_bits(bytes, bits, fixture::lcg(&mut seed).wrapping_add(t)))
+        .collect();
+    let refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+    let mut dst = packed_bits(bytes, bits, fixture::lcg(&mut seed));
+    registry::time(case, ctx, fgf::backend().name(), || {
+        bits::xor_gather_slices(black_box(&mut dst), black_box(&refs));
         fixture::observe(dst.len());
     });
 }

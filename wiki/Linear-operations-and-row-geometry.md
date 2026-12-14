@@ -101,7 +101,11 @@ assert_eq!(frame, [0xee, 1, 2, 0xee, 0xee, 2, 4, 0xee]);
 
 This is accumulation, so the example initializes only the output slots to zero. Offset lists do not relax borrowing: sources still borrow memory disjoint from the destination. `split_at_mut` can separate source and destination regions of one allocation before constructing their views.
 
-`add_gather_offsets`, `mul_add_gather_offsets`, and `mul_into_gather_offsets` address sources in a shared region instead. `_offsets` names source addressing; `_at` names destination addressing. They are not interchangeable suffixes.
+`add_gather_offsets`, `sub_gather_offsets`, `mul_add_gather_offsets`, and
+`mul_into_gather_offsets` address sources in a shared region instead; the
+unsuffixed `add_gather` and `sub_gather` take slice-addressed sources with
+implicit unit coefficients. `_offsets` names source addressing; `_at` names
+destination addressing. They are not interchangeable suffixes.
 
 ## Geometry and errors
 

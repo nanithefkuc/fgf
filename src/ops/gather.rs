@@ -16,6 +16,49 @@ use super::CoeffVecRef;
 #[cfg(feature = "alloc")]
 use super::single::mul_into_with;
 
+/// Folds many sources into one row, every coefficient implicitly one:
+/// `dst += sum(srcs[i])` (field addition; byte XOR only in characteristic
+/// two).
+///
+/// The unit-coefficient, slice-addressed gather: the sources are rows the
+/// caller already holds as slices — a solution block, a table of packed
+/// elements — so the fold stages no coefficient per source and no offset
+/// table. The result equals one [`add_assign`](crate::ops::add_assign) per
+/// source, in source order. Repeated sources are valid and there is no cap
+/// on the source count; an empty source list is a no-op.
+///
+/// # Panics
+/// Panics if `dst` is not a whole number of field elements, or if any
+/// source differs in length from `dst`. Every length is checked before any
+/// destination byte is written.
+///
+/// ```
+/// use fgf::{FiniteField, binary::{AES, Polynomial}, ops};
+///
+/// // Two 2-byte rows folded into `dst`, every coefficient implicitly one.
+/// let a = [0x01u8, 0x02];
+/// let b = [0x10u8, 0x20];
+/// let mut dst = [0x40u8, 0x80];
+/// ops::add_gather::<FiniteField<2, 8, Polynomial<AES>>>(&mut dst, &[&a, &b]);
+/// assert_eq!(dst, [0x51, 0xa2]);
+/// ```
+#[inline]
+pub fn add_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
+    check_width::<F>("add_gather", "dst", dst.len());
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            src.len(),
+            dst.len(),
+            "add_gather: source {index} is {} bytes but dst is {} bytes",
+            src.len(),
+            dst.len(),
+        );
+    }
+    for &src in srcs {
+        F::add_assign(RawDispatch, dst, src);
+    }
+}
+
 /// Folds byte-offset sources out of one backing region into one row, every
 /// coefficient implicitly one: `dst += sum(region[off..off + dst.len()])`
 /// (field addition; byte XOR only in characteristic two).
@@ -60,6 +103,104 @@ pub fn add_gather_offsets<F: FieldBuffer>(dst: &mut [u8], offsets: &[u32], regio
         );
     }
     F::add_gather_offsets(RawDispatch, region, dst, offsets);
+}
+
+/// Folds many sources out of one row by subtraction, every coefficient
+/// implicitly one: `dst -= sum(srcs[i])`.
+///
+/// The unit-coefficient, slice-addressed counterpart of [`add_gather`]: in
+/// characteristic two subtraction is addition, so this coincides with
+/// [`add_gather`] there; in the prime fields it subtracts with a
+/// canonicalizing fold per lane and never XORs. The result equals one
+/// [`sub_assign`](crate::ops::sub_assign) per source, in source order.
+/// Repeated sources are valid and there is no cap on the source count; an
+/// empty source list is a no-op.
+///
+/// # Panics
+/// Panics if `dst` is not a whole number of field elements, or if any
+/// source differs in length from `dst`. Every length is checked before any
+/// destination byte is written.
+///
+/// ```
+/// use fgf::{ops, prime::Mersenne31};
+///
+/// // GF(2^31 - 1) with little-endian u32 lanes: 0 - 8 - 3 - 10 wraps to
+/// // p - 21, where a byte XOR would give a different pattern entirely.
+/// let a = [8u8, 0, 0, 0];
+/// let b = [3u8, 0, 0, 0];
+/// let c = [10u8, 0, 0, 0];
+/// let mut dst = [0u8; 4];
+/// ops::sub_gather::<Mersenne31>(&mut dst, &[&a, &b, &c]);
+/// assert_eq!(dst, [0xea, 0xff, 0xff, 0x7f]);
+/// ```
+#[inline]
+pub fn sub_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
+    check_width::<F>("sub_gather", "dst", dst.len());
+    for (index, &src) in srcs.iter().enumerate() {
+        assert_eq!(
+            src.len(),
+            dst.len(),
+            "sub_gather: source {index} is {} bytes but dst is {} bytes",
+            src.len(),
+            dst.len(),
+        );
+    }
+    for &src in srcs {
+        F::sub_assign(RawDispatch, dst, src);
+    }
+}
+
+/// Folds byte-offset sources out of one backing region into one row by
+/// subtraction, every coefficient implicitly one:
+/// `dst -= sum(region[off..off + dst.len()])`.
+///
+/// The unit-coefficient, offset-addressed counterpart of
+/// [`add_gather_offsets`]: identical to it in characteristic two; in the
+/// prime fields it subtracts with a canonicalizing fold per lane and never
+/// XORs. The result equals one [`sub_assign`](crate::ops::sub_assign) per
+/// offset, in offset order. Repeated offsets are valid and there is no cap
+/// on the offset count; an empty offset list is a no-op. The `_offsets` in
+/// the name: the *sources* are the offset-addressed rows of one backing
+/// region; the destination is the single row that comes first.
+///
+/// # Panics
+/// Panics if `dst` is not a whole number of field elements, or if any
+/// offset plus `dst.len()` falls outside `region`. Every offset is checked,
+/// with overflow-safe arithmetic, before any destination byte is written.
+/// `region` and `dst` borrow disjoint memory by construction, as with every
+/// two-slice operation in this crate.
+///
+/// ```
+/// use fgf::{ops, prime::Mersenne31};
+///
+/// // Two 4-byte rows in one backing region; dst starts at zero.
+/// let region = [8u8, 0, 0, 0, 3, 0, 0, 0];
+/// let mut dst = [0u8; 4];
+/// ops::sub_gather_offsets::<Mersenne31>(&mut dst, &[0, 4], &region);
+/// assert_eq!(dst, [0xf4, 0xff, 0xff, 0x7f]);
+/// ```
+#[inline]
+pub fn sub_gather_offsets<F: FieldBuffer>(dst: &mut [u8], offsets: &[u32], region: &[u8]) {
+    check_width::<F>("sub_gather_offsets", "dst", dst.len());
+    let live = dst.len();
+    for (index, &start) in offsets.iter().enumerate() {
+        let start = start as usize;
+        let end = start
+            .checked_add(live)
+            .expect("sub_gather_offsets: offset + length overflows");
+        assert!(
+            end <= region.len(),
+            "sub_gather_offsets: offset {index} ({start}) + {live} exceeds region of {} bytes",
+            region.len(),
+        );
+    }
+    for &start in offsets {
+        F::sub_assign(
+            RawDispatch,
+            dst,
+            &region[start as usize..start as usize + live],
+        );
+    }
 }
 
 /// Folds byte-offset sources out of one backing region into one row with an
