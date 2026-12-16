@@ -8,7 +8,7 @@ use crate::kernel::scalar;
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
     assert_eq!(dst.len(), src.len());
     // A destination 16 bytes into a 32-byte lane splits every store across
@@ -29,7 +29,7 @@ pub fn xor_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
 
 /// The `xor_avx2` lanes over the slices the entry hands them: 128-byte
 /// tiles, single 32-byte lanes, a 16-byte step, then the scalar tail.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn xor_impl(dst: &mut [u8], src: &[u8]) {
     let (dst_tiles, dst_tail) = dst.as_chunks_mut::<128>();
     let (src_tiles, src_tail) = src.as_chunks::<128>();
@@ -66,7 +66,7 @@ fn xor_impl(dst: &mut [u8], src: &[u8]) {
 /// # Panics
 /// Panics if any offset plus `dst.len()` overflows or exceeds `region.len()`.
 /// Every source is validated before any destination byte is written.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_gather_avx2(
     token: archmage::X64V3Token,
     region: &[u8],
@@ -86,7 +86,7 @@ pub fn xor_gather_avx2(
 
 /// The caller has validated every source window against the full destination.
 /// Private so direct kernel consumers cannot skip validation.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn xor_gather_avx2_validated(
     _token: archmage::X64V3Token,
     region: &[u8],
@@ -155,7 +155,7 @@ fn xor_gather_tail(region: &[u8], dst: &mut [u8], offsets: &[u32], base: usize) 
 /// # Panics
 /// Panics if `value_bytes` is empty or longer than 16 bytes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_broadcast_avx2(_token: archmage::X64V3Token, dst: &mut [u8], value_bytes: &[u8]) {
     assert!(
         !value_bytes.is_empty() && value_bytes.len() <= 16,

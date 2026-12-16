@@ -15,7 +15,7 @@ use crate::kernel::routing::XOR_PEEL_MIN;
 ///
 /// # Panics
 /// Panics if the slices differ in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     assert_eq!(
         dst.len(),
@@ -63,7 +63,7 @@ pub fn xor_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
 /// # Panics
 /// Panics if any offset plus `dst.len()` overflows or exceeds `region.len()`.
 /// Every source is validated before any destination byte is written.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_gather_avx512(
     token: archmage::X64V4Token,
     region: &[u8],
@@ -82,7 +82,7 @@ pub fn xor_gather_avx512(
 }
 
 /// The caller has validated every source window against the full destination.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn xor_gather_avx512_validated(
     token: archmage::X64V4Token,
     region: &[u8],
@@ -129,7 +129,7 @@ pub(crate) fn xor_gather_avx512_validated(
 /// Four independent accumulators cover the instruction latency; each 64-bit
 /// lane sums per-word counts, which no buffer can overflow.
 #[allow(clippy::cast_sign_loss, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn count_ones_avx512(_token: archmage::X64V4xToken, buf: &[u8]) -> u64 {
     let (tiles, rest) = buf.as_chunks::<256>();
     let mut acc = [_mm512_setzero_si512(); 4];

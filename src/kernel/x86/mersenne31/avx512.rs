@@ -37,7 +37,7 @@ const SCREEN_LANES: usize = 4;
 
 /// Whether any 32-bit lane of `seen` carries bit 31, the one bit outside
 /// the `0..=p` operand range of [`mulmod`].
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn any_bit31(seen: __m512i) -> bool {
     _mm512_test_epi32_mask(seen, _mm512_set1_epi32(i32::MIN)) != 0
 }
@@ -45,14 +45,14 @@ fn any_bit31(seen: __m512i) -> bool {
 /// Canonicalize arbitrary raw `u32` lanes below `p` in two unconditional
 /// subtract-and-min steps; every lane value fits `0..=2p + 1`
 /// (`u32::MAX == 2p + 1`).
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn min_chain(x: __m512i, p: __m512i) -> __m512i {
     let u = _mm512_min_epu32(x, _mm512_sub_epi32(x, p));
     _mm512_min_epu32(u, _mm512_sub_epi32(u, p))
 }
 
 /// `a * b (mod p)` over sixteen 31-bit lanes (`0..=p` in, canonical out).
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn mulmod(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
     let a_even_dbl = _mm512_add_epi32(a, a);
     let a_odd_dbl = _mm512_srli_epi64::<31>(a);
@@ -79,7 +79,7 @@ fn mulmod(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
 
 /// The canonical broadcast of a raw coefficient or value word.
 #[allow(clippy::cast_possible_wrap)]
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn broadcast(word: u32, p: __m512i) -> __m512i {
     min_chain(_mm512_set1_epi32(word as i32), p)
 }
@@ -88,7 +88,7 @@ fn broadcast(word: u32, p: __m512i) -> __m512i {
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "mersenne31::add_assign_avx512",
@@ -118,7 +118,7 @@ pub fn add_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "mersenne31::sub_assign_avx512",
@@ -155,7 +155,7 @@ pub fn sub_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::cast_possible_wrap)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u32, src: &[u8]) {
     check_equal(
         "mersenne31::mul_add_avx512",
@@ -227,7 +227,7 @@ pub fn mul_add_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u32, s
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::cast_possible_wrap)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u32) {
     check_elem_multiple("mersenne31::mul_assign_avx512", dst.len(), 4);
     // Reduce the raw word once; the unit check runs on the value, matching
@@ -279,7 +279,7 @@ pub fn mul_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u32
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u32, src: &[u8]) {
     check_equal(
         "mersenne31::mul_into_avx512",
@@ -321,7 +321,7 @@ pub fn mul_into_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u32, 
 ///
 /// # Panics
 /// Panics unless all three buffers match in length (whole lanes).
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[u8], b: &[u8]) {
     check_equal(
         "mersenne31::mul_elementwise_avx512",
@@ -372,7 +372,7 @@ pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "mersenne31::mul_elementwise_assign_avx512",
@@ -426,7 +426,7 @@ pub fn mul_elementwise_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8]
 ///
 /// # Panics
 /// Panics on a partial trailing lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], value: u32) {
     check_elem_multiple("mersenne31::add_assign_scalar_avx512", dst.len(), 4);
     let p = _mm512_set1_epi32(P);
@@ -449,7 +449,7 @@ pub fn add_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], val
 ///
 /// # Panics
 /// Panics on a partial trailing lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], value: u32) {
     check_elem_multiple("mersenne31::sub_assign_scalar_avx512", dst.len(), 4);
     let p = _mm512_set1_epi32(P);

@@ -35,9 +35,9 @@ pub(crate) const REV4: [u8; 32] = [
 /// Load a 32-byte shuffle control. The mask arrays are exactly one vector
 /// wide, so the load is of a complete, in-bounds lane.
 ///
-/// A V3 [`archmage::rite`] helper: the Fan–Paar lane builders hold exactly
+/// A V3 [`archmage::attune`] helper: the Fan–Paar lane builders hold exactly
 /// V3, and the GFNI tower lane builders cover V3 in turn.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 pub(crate) fn load_mask(m: &[u8; 32]) -> __m256i {
     _mm256_loadu_si256(m)
 }

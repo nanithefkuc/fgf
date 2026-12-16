@@ -23,7 +23,7 @@ use core::arch::x86_64::*;
 ///
 /// # Panics
 /// Panics unless all three buffers match in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx512<const NATIVE: bool>(
     token: archmage::X64V4xToken,
     iso: Isomorphism,
@@ -64,7 +64,7 @@ pub fn mul_elementwise_avx512<const NATIVE: bool>(
 ///
 /// # Panics
 /// Panics if the slices differ in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx512<const NATIVE: bool>(
     token: archmage::X64V4xToken,
     iso: Isomorphism,
@@ -96,7 +96,7 @@ pub fn mul_elementwise_assign_avx512<const NATIVE: bool>(
 /// `x * y` over a 512-bit lane: the native multiply when `NATIVE`, else
 /// `φ⁻¹(GF2P8MULB(φx, φy))` with the maps elided in the native case.
 #[inline]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn multiply_vectors<const NATIVE: bool>(x: __m512i, y: __m512i, iso: Isomorphism) -> __m512i {
     if NATIVE {
         return _mm512_gf2p8mul_epi8(x, y);

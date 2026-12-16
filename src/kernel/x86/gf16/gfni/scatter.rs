@@ -31,7 +31,7 @@ use core::arch::x86_64::*;
 /// Panics unless `rows` holds at least `coeffs.len()` rows of `row_len`
 /// bytes and `row_len == src.len()`.
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_gfni(
     token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -127,7 +127,7 @@ pub fn mul_add_scatter_gfni(
 /// `base + k * row_len` must be readable and writable for `row_len` bytes
 /// within one live region, and `src.len()` must equal `row_len`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 unsafe fn scatter_group<const N: usize>(
     token: archmage::X64V3GfniCryptoToken,
     base: *mut u8,

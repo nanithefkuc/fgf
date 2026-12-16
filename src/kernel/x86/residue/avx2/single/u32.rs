@@ -35,7 +35,7 @@ fn src_tail_u32(src: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
 }
 
 /// `a * b (mod p)` over eight lanes, `b` canonical, products exact.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn multiply(a: __m256i, b: __m256i, mu: __m256i, p: __m256i, shift: i32) -> __m256i {
     let e = _mm256_mul_epu32(a, b);
     let o = _mm256_mul_epu32(_mm256_srli_epi64::<32>(a), _mm256_srli_epi64::<32>(b));
@@ -57,7 +57,7 @@ fn scalar_shoup32(x: u32, c: u32, q: u32, p: u32) -> u32 {
 
 /// Shoup reduction of one 64-bit widened lane set: `U = xq >> 32`,
 /// `v = xc - U*P` in `[0, 2P)`, one conditional subtract.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 #[must_use]
 fn shoup64(xc: __m256i, xq: __m256i, p64: __m256i, p_m1: __m256i) -> __m256i {
     let u = _mm256_srli_epi64(xq, 32);
@@ -120,7 +120,7 @@ fn tail_mul_assign(dest: &mut [u8], src: &[u8], modulus: u32) {
     clippy::cast_lossless,
     clippy::cast_possible_truncation
 )]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -171,7 +171,7 @@ pub fn mul_elementwise_avx2(
     clippy::cast_lossless,
     clippy::cast_possible_truncation
 )]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -215,7 +215,7 @@ pub fn mul_elementwise_assign_avx2(
 /// Panics unless `dst` and `src` have equal lengths holding whole
 /// four-byte lanes.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -266,7 +266,7 @@ pub fn mul_into_avx2(
 /// Panics unless `dst` and `src` have equal lengths holding whole
 /// four-byte lanes.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -327,7 +327,7 @@ pub fn mul_add_avx2(
 ///
 /// Panics if `dst` holds a partial four-byte lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], c: u32, q: u32, p: u32) {
     assert!(
         dst.len().is_multiple_of(4),
@@ -405,7 +405,7 @@ fn tail_sub(dest: &mut [u8], src: &[u8], modulus: u32) {
 /// Panics unless `dst` and `src` have equal lengths holding whole
 /// four-byte lanes.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], p: u32) {
     check_geometry_u32(
         "residue::avx2::single::u32::add_assign_avx2",
@@ -440,7 +440,7 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8],
 /// Panics unless `dst` and `src` have equal lengths holding whole
 /// four-byte lanes.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], p: u32) {
     check_geometry_u32(
         "residue::avx2::single::u32::sub_assign_avx2",
@@ -532,7 +532,7 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], c: u32, q: u32, modulus: u32)
     clippy::used_underscore_binding,
     clippy::cast_possible_truncation
 )]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn butterfly_dit_stage_avx2(
     _token: archmage::X64V3Token,
     rows: &mut [u8],

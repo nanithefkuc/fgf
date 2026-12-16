@@ -10,7 +10,7 @@
 //! `crate::kernel::prime` path, which is also the differential oracle.
 //! Entries are safe capability-token functions taking the exact token their
 //! instructions require and validating their own geometry before the first
-//! lane; lane helpers are `#[rite]` functions.
+//! lane; lane helpers are `#[attune]` functions.
 //!
 //! The AVX2 lane helpers are shared with the
 //! [`QuadMersenne31`](crate::extension::QuadMersenne31) kernels, whose limbs are

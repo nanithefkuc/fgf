@@ -10,7 +10,7 @@ use super::super::{check_elements, swap_mask_avx2};
 /// # Panics
 /// Panics unless all three buffers match in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -87,7 +87,7 @@ pub fn mul_elementwise_gfni(
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -158,7 +158,7 @@ pub fn mul_elementwise_assign_gfni(
 /// Panics unless `dst` and `points` have equal even byte lengths and `coeffs`
 /// has an even byte length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn horner_lanes_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],

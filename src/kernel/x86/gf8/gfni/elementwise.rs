@@ -20,7 +20,7 @@ use core::arch::x86_64::*;
 /// `x * y` over a 256-bit lane: the native multiply when `NATIVE`, else the
 /// isomorphism-conjugated one.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(in crate::kernel::x86::gf8) fn multiply_vectors_gfni<const NATIVE: bool>(
     x: __m256i,
     y: __m256i,
@@ -38,7 +38,7 @@ pub(in crate::kernel::x86::gf8) fn multiply_vectors_gfni<const NATIVE: bool>(
 
 /// `x * y` over a 128-bit lane.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn multiply_vectors_gfni_half<const NATIVE: bool>(
     x: __m128i,
     y: __m128i,
@@ -63,7 +63,7 @@ fn multiply_vectors_gfni_half<const NATIVE: bool>(
 /// # Panics
 /// Panics unless all three buffers match in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     iso: Isomorphism,
@@ -116,7 +116,7 @@ pub fn mul_elementwise_gfni<const NATIVE: bool>(
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     iso: Isomorphism,
@@ -163,7 +163,7 @@ pub fn mul_elementwise_assign_gfni<const NATIVE: bool>(
 /// # Panics
 /// Panics unless `dst` and `points` have equal lengths.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn horner_lanes_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     iso: Isomorphism,

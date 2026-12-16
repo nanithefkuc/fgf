@@ -34,7 +34,7 @@ struct Consts {
     eps: __m512i,
 }
 
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn consts() -> Consts {
     Consts {
         p: _mm512_set1_epi64(P),
@@ -43,14 +43,14 @@ fn consts() -> Consts {
 }
 
 /// `x mod p` for any 64-bit word: `2^64 < 2p`, so one subtraction suffices.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn canon(x: __m512i, c: Consts) -> __m512i {
     let ge = _mm512_cmpge_epu64_mask(x, c.p);
     _mm512_mask_sub_epi64(x, ge, x, c.p)
 }
 
 /// `(a + b) mod p` for canonical `a` and `b`.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn addmod(a: __m512i, b: __m512i, c: Consts) -> __m512i {
     let s = _mm512_add_epi64(a, b);
     // A wrapped lane lost `2^64 ≡ eps`; the corrected lane is already `< p`.
@@ -60,7 +60,7 @@ fn addmod(a: __m512i, b: __m512i, c: Consts) -> __m512i {
 }
 
 /// `(a − b) mod p` for canonical `a` and `b`.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn submod(a: __m512i, b: __m512i, c: Consts) -> __m512i {
     let d = _mm512_sub_epi64(a, b);
     // A borrowed lane gained `2^64`; subtracting `eps` leaves `a − b + p < p`.
@@ -70,7 +70,7 @@ fn submod(a: __m512i, b: __m512i, c: Consts) -> __m512i {
 
 /// The `(hi, lo)` 128-bit halves of `x · y` over eight lanes, from four
 /// `vpmuludq` half-products.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn widen(x: __m512i, y: __m512i, c: Consts) -> (__m512i, __m512i) {
     let x_hi = _mm512_srli_epi64::<32>(x);
     let y_hi = _mm512_srli_epi64::<32>(y);
@@ -91,7 +91,7 @@ fn widen(x: __m512i, y: __m512i, c: Consts) -> (__m512i, __m512i) {
 
 /// Split-fold a 128-bit `(hi, lo)` product into a canonical lane: exact
 /// for every 128-bit pair, since `2^64 ≡ eps` and `2^96 ≡ −1`.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn fold_wide(hi: __m512i, lo: __m512i, c: Consts) -> __m512i {
     // lo + 2^64 (2^32 hi_hi + hi_lo) ≡ lo − hi_hi + hi_lo · eps.
     let hi_hi = _mm512_srli_epi64::<32>(hi);
@@ -108,7 +108,7 @@ fn fold_wide(hi: __m512i, lo: __m512i, c: Consts) -> __m512i {
 }
 
 /// `(x · y) mod p` for any 64-bit words, canonical.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn mulmod(x: __m512i, y: __m512i, c: Consts) -> __m512i {
     let (hi, lo) = widen(x, y, c);
     fold_wide(hi, lo, c)
@@ -118,7 +118,7 @@ fn mulmod(x: __m512i, y: __m512i, c: Consts) -> __m512i {
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "goldilocks::add_assign_avx512",
@@ -145,7 +145,7 @@ pub fn add_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "goldilocks::sub_assign_avx512",
@@ -176,7 +176,7 @@ pub fn sub_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u64, src: &[u8]) {
     check_equal(
         "goldilocks::mul_add_avx512",
@@ -217,7 +217,7 @@ pub fn mul_add_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u64, s
 ///
 /// # Panics
 /// Panics on a partial trailing lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u64) {
     check_elem_multiple("goldilocks::mul_assign_avx512", dst.len(), 8);
     // Reduce the raw word once; the unit check runs on the value, matching
@@ -249,7 +249,7 @@ pub fn mul_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u64
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u64, src: &[u8]) {
     check_equal(
         "goldilocks::mul_into_avx512",
@@ -275,7 +275,7 @@ pub fn mul_into_avx512(token: archmage::X64V4Token, dst: &mut [u8], coeff: u64, 
 ///
 /// # Panics
 /// Panics unless all three buffers match in length (whole lanes).
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[u8], b: &[u8]) {
     check_equal(
         "goldilocks::mul_elementwise_avx512",
@@ -309,7 +309,7 @@ pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "goldilocks::mul_elementwise_assign_avx512",
@@ -340,7 +340,7 @@ pub fn mul_elementwise_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8]
 ///
 /// # Panics
 /// Panics on a partial trailing lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], value: u64) {
     check_elem_multiple("goldilocks::add_assign_scalar_avx512", dst.len(), 8);
     let c = consts();
@@ -360,7 +360,7 @@ pub fn add_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], val
 ///
 /// # Panics
 /// Panics on a partial trailing lane.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_scalar_avx512(token: archmage::X64V4Token, dst: &mut [u8], value: u64) {
     check_elem_multiple("goldilocks::sub_assign_scalar_avx512", dst.len(), 8);
     let c = consts();
@@ -419,7 +419,7 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<Goldilocks>) {
 ///
 /// One conditional subtract covers every raw `u64`, since `2^64 < 2p`, and
 /// the canonical add and subtract complete both outputs.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn butterfly_lanes_unit(u_raw: __m512i, v_raw: __m512i, c: Consts) -> (__m512i, __m512i) {
     let u = canon(u_raw, c);
@@ -431,7 +431,7 @@ fn butterfly_lanes_unit(u_raw: __m512i, v_raw: __m512i, c: Consts) -> (__m512i, 
 /// twiddle, `1 <= k < 64`: the product is the exact 128-bit shift pair,
 /// which the split fold reduces like any 128-bit product. Returns the
 /// canonical `(low + tw · high, low - tw · high)` lane vectors.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn butterfly_lanes_shift(
     u_raw: __m512i,
@@ -477,7 +477,7 @@ fn butterfly_lanes_shift(
 /// `twiddles` is empty, or if `rows.len()` is not a whole number of
 /// `2 * twiddles.len() * row_len`-byte blocks.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn butterfly_dit_stage_avx512(
     _token: archmage::X64V4Token,
     rows: &mut [u8],

@@ -42,7 +42,7 @@ pub(crate) struct NibbleSsse3 {
 /// Load the 16-byte factor tables of `tables` into SSE registers.
 ///
 /// Generic over [`NibbleFactors`]; see [`nibble_avx2`].
-#[archmage::rite(v2, import_intrinsics)]
+#[archmage::attune(v2, import_intrinsics)]
 pub(crate) fn nibble_ssse3<T: NibbleFactors>(tables: &T) -> NibbleSsse3 {
     let mut lo = [_mm_setzero_si128(); 4];
     let mut hi = [_mm_setzero_si128(); 4];
@@ -60,7 +60,7 @@ pub(crate) fn nibble_ssse3<T: NibbleFactors>(tables: &T) -> NibbleSsse3 {
 }
 
 /// Split `value` into its low and high nibbles, both as byte indices.
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 pub(crate) fn split(value: __m128i, nibble: __m128i) -> (__m128i, __m128i) {
     (
         _mm_and_si128(value, nibble),
@@ -69,12 +69,12 @@ pub(crate) fn split(value: __m128i, nibble: __m128i) -> (__m128i, __m128i) {
 }
 
 /// One base-field byte multiply: two table lookups over pre-split nibbles.
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 pub(crate) fn lookup(lo: __m128i, hi: __m128i, split: (__m128i, __m128i)) -> __m128i {
     _mm_xor_si128(_mm_shuffle_epi8(lo, split.0), _mm_shuffle_epi8(hi, split.1))
 }
 
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 pub(crate) fn scale_ssse3(src: __m128i, tables: &NibbleSsse3) -> __m128i {
     let swapped = _mm_shuffle_epi8(src, tables.swap);
     let direct = split(src, tables.nibble);
@@ -98,7 +98,7 @@ pub(crate) fn scale_ssse3(src: __m128i, tables: &NibbleSsse3) -> __m128i {
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -127,7 +127,7 @@ pub fn mul_add_ssse3(
 /// `dst = coeff * dst` with `PSHUFB` lookups over 16-byte lanes.
 ///
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_ssse3(_token: archmage::X64V2Token, dst: &mut [u8], tables: &TowerTables) {
     check_elements("gf16::mul_assign_ssse3", dst.len());
     let vectors = nibble_ssse3(tables);
@@ -154,7 +154,7 @@ pub fn mul_assign_ssse3(_token: archmage::X64V2Token, dst: &mut [u8], tables: &T
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -190,7 +190,7 @@ pub fn mul_into_ssse3(
 /// As [`mul_add_scatter_gfni`](super::mul_add_scatter_gfni).
 #[allow(clippy::used_underscore_binding)]
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_ssse3(
     _token: archmage::X64V2Token,
     rows: &mut [u8],
@@ -245,7 +245,7 @@ pub fn mul_add_scatter_ssse3(
 /// The executing CPU must provide SSSE3, `rows.len()` must be at least
 /// `coeffs.len() * row_len`, and `src.len()` must equal `row_len`.
 #[allow(unsafe_code)]
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 unsafe fn scatter_rows(
     rows: &mut [u8],
     row_len: usize,
@@ -310,7 +310,7 @@ unsafe fn scatter_rows(
 /// Panics unless `coeffs.len() == srcs.len()` and every source matches `dst`
 /// in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gather_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -368,7 +368,7 @@ pub fn mul_add_gather_ssse3(
 ///
 /// # Panics
 /// As [`mul_add_matrix_gfni`](super::mul_add_matrix_gfni).
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_ssse3<E>(
     token: archmage::X64V2Token,
     rows: &mut [u8],
@@ -403,7 +403,7 @@ pub fn mul_add_matrix_ssse3<E>(
 /// requested rows.
 #[allow(clippy::used_underscore_binding)]
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_ssse3_with<M: Matrix<TowerTables> + ?Sized>(
     _token: archmage::X64V2Token,
     rows: &mut [u8],
@@ -461,7 +461,7 @@ pub fn mul_add_matrix_ssse3_with<M: Matrix<TowerTables> + ?Sized>(
 /// `nrows * row_len`, every term must supply `nrows` coefficients, and
 /// `span` must be at most `row_len` and at most every term's source length.
 #[allow(unsafe_code)]
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 unsafe fn matrix_rows<M: Matrix<TowerTables> + ?Sized>(
     rows: &mut [u8],
     row_len: usize,
@@ -548,7 +548,7 @@ unsafe fn matrix_rows<M: Matrix<TowerTables> + ?Sized>(
 }
 
 /// The 16-byte form of [`scale_delta`].
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 fn scale_delta(v: __m128i, lo: __m128i, hi: __m128i, nibble: __m128i) -> __m128i {
     _mm_xor_si128(
         _mm_shuffle_epi8(lo, _mm_and_si128(v, nibble)),
@@ -561,7 +561,7 @@ fn scale_delta(v: __m128i, lo: __m128i, hi: __m128i, nibble: __m128i) -> __m128i
 /// # Panics
 /// Panics unless all three buffers match in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -636,7 +636,7 @@ pub fn mul_elementwise_ssse3(
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],

@@ -71,7 +71,7 @@ fn check_terms<M: Matrix<PreparedResidue> + ?Sized>(name: &str, row_len: usize, 
 /// Coefficients resolve through `terms` as canonical low halves of the
 /// prepared Shoup pairs.
 #[allow(clippy::too_many_arguments)]
-#[archmage::rite(v4, import_intrinsics)]
+#[archmage::attune(v4, import_intrinsics)]
 fn tile_group<M: Matrix<PreparedResidue> + ?Sized>(
     running: &mut [__m512i; TILE],
     terms: &M,
@@ -139,7 +139,7 @@ fn tile_group<M: Matrix<PreparedResidue> + ?Sized>(
     clippy::cast_possible_wrap,
     clippy::used_underscore_binding
 )]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_avx512_with<M: Matrix<PreparedResidue> + ?Sized>(
     _token: archmage::X64V4Token,
     rows: &mut [u8],
@@ -177,7 +177,7 @@ pub fn mul_into_matrix_avx512_with<M: Matrix<PreparedResidue> + ?Sized>(
     clippy::cast_possible_wrap,
     clippy::used_underscore_binding
 )]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_avx512_with<M: Matrix<PreparedResidue> + ?Sized>(
     _token: archmage::X64V4Token,
     rows: &mut [u8],
@@ -238,7 +238,7 @@ pub(crate) fn mul_add_with<const P: u64>(
 /// group by group with at most `K` sources per reduction, vector body
 /// then scalar tails, overwrite or accumulation per `ADD`.
 #[allow(clippy::too_many_arguments, clippy::cast_possible_wrap)]
-#[archmage::rite(v4, import_intrinsics)]
+#[archmage::attune(v4, import_intrinsics)]
 fn run_delayed<M: Matrix<PreparedResidue> + ?Sized, const ADD: bool>(
     name: &str,
     rows: &mut [u8],

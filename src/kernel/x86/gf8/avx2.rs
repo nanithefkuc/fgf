@@ -8,7 +8,7 @@
 //! Every entry is a safe [`archmage`] capability-token function taking an
 //! `X64V3Token`. The fused `mul_into` body keeps the non-temporal store
 //! residue, and the row windows the offset-addressed-row residue, in
-//! [`archmage::rite`] helpers with per-block proofs.
+//! [`archmage::attune`] helpers with per-block proofs.
 
 #[cfg(any(test, feature = "internals"))]
 use super::check_gather;
@@ -27,7 +27,7 @@ use core::arch::x86_64::*;
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -56,7 +56,7 @@ pub fn mul_add_avx2(
 
 /// `dst = coeff * dst` by nibble shuffle over 32-byte lanes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], table: &impl NibbleTable) {
     let (lo, hi) = table.halves();
     let lo_tbl = _mm256_broadcastsi128_si256(_mm_loadu_si128(lo));
@@ -82,7 +82,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], table: &imp
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -107,7 +107,7 @@ pub fn mul_into_avx2(
 ///
 /// Loads and ordinary stores are reference-based; the streaming store is the
 /// residue this body keeps.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 #[allow(unsafe_code)]
 fn mul_into_impl<const NT: bool>(dst: &mut [u8], table: &impl NibbleTable, src: &[u8]) {
     let (lo, hi) = table.halves();
@@ -183,7 +183,7 @@ fn mul_into_impl<const NT: bool>(dst: &mut [u8], table: &impl NibbleTable, src: 
 /// Panics unless `src.len() == row_len` and `rows` holds `coeffs.len()` rows
 #[allow(clippy::used_underscore_binding)]
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_avx2(
     _token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -284,7 +284,7 @@ pub fn mul_add_scatter_avx2(
 /// provider's contract.
 #[allow(clippy::used_underscore_binding)]
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_avx2_with<M: crate::kernel::Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -371,7 +371,7 @@ pub fn mul_add_matrix_avx2_with<M: crate::kernel::Matrix<Prepared> + ?Sized>(
 /// region, bounded by the entry's `nrows * row_len` assert; every term
 /// source is exactly `row_len` bytes, asserted by the entry.
 #[allow(unsafe_code)]
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn matrix_tiles<M: crate::kernel::Matrix<Prepared> + ?Sized>(
     base: *mut u8,
     row_len: usize,
@@ -470,7 +470,7 @@ fn matrix_tiles<M: crate::kernel::Matrix<Prepared> + ?Sized>(
 ///
 /// Residue: as [`matrix_tiles`], with `offset + 32 <= row_len`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn matrix_vector<M: crate::kernel::Matrix<Prepared> + ?Sized>(
     base: *mut u8,
     row_len: usize,
@@ -539,8 +539,8 @@ fn matrix_vector<M: crate::kernel::Matrix<Prepared> + ?Sized>(
     }
 }
 
-#[inline(always)]
-#[archmage::rite(v3, import_intrinsics)]
+#[inline]
+#[archmage::attune(v3, import_intrinsics)]
 fn gather_group_avx2<const N: usize>(
     dst: &mut [u8],
     tables: [&'static crate::field::binary::byte::ScaleTable; N],
@@ -627,7 +627,7 @@ pub fn mul_add_gather_avx2(
 /// source matches `dst.len()`. Private so direct kernel consumers cannot skip
 /// validation.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn mul_add_gather_avx2_validated(
     token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -686,7 +686,7 @@ pub(crate) fn mul_add_gather_avx2_validated(
 /// `x86_64` has no byte shift: `PADDB`
 /// doubles each lane (a left shift that drops the carry) and the signed
 /// `PCMPGTB` against zero recovers the bit it dropped.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(crate) fn multiply_vectors_avx2(mut a: __m256i, mut b: __m256i, reduction: u8) -> __m256i {
     let zero = _mm256_setzero_si256();
     let one = _mm256_set1_epi8(1);
@@ -711,7 +711,7 @@ pub(crate) fn multiply_vectors_avx2(mut a: __m256i, mut b: __m256i, reduction: u
 /// # Panics
 /// Panics unless all three buffers match in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx2(
     _token: archmage::X64V3Token,
     reduction: u8,
@@ -747,7 +747,7 @@ pub fn mul_elementwise_avx2(
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx2(
     _token: archmage::X64V3Token,
     reduction: u8,

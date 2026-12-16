@@ -12,7 +12,7 @@ pub mod matrix;
 pub mod single;
 
 /// One conditional subtract of `p` over four packed 64-bit lanes.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn subtract_p(r: __m256i, p: __m256i) -> __m256i {
     let ge = _mm256_cmpgt_epi64(r, _mm256_sub_epi64(p, _mm256_set1_epi64x(1)));
     _mm256_sub_epi64(r, _mm256_and_si256(ge, p))
@@ -28,7 +28,7 @@ fn subtract_p(r: __m256i, p: __m256i) -> __m256i {
 /// product contributes only its high 32 bits, the second product is already
 /// a high half, and their sum holds the full intermediate without
 /// overflow.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(super) fn narrow_avx2(t: __m256i, mu: __m256i, p: __m256i, shift: i32) -> __m256i {
     let mid = _mm256_add_epi64(
         _mm256_srli_epi64::<32>(_mm256_mul_epu32(t, mu)),
@@ -43,7 +43,7 @@ pub(super) fn narrow_avx2(t: __m256i, mu: __m256i, p: __m256i, shift: i32) -> __
 /// value below `2P` and one unsigned-min correction canonicalizes it,
 /// including for `P > 2^31`, where the wrapping subtraction still selects
 /// the canonical representative through the unsigned min.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(super) fn normalize_avx2(x: __m256i, norm_mu: __m256i, p32: __m256i) -> __m256i {
     let e = _mm256_srli_epi64::<32>(_mm256_mul_epu32(x, norm_mu));
     let o = _mm256_srli_epi64::<32>(_mm256_mul_epu32(_mm256_srli_epi64::<32>(x), norm_mu));
@@ -54,7 +54,7 @@ pub(super) fn normalize_avx2(x: __m256i, norm_mu: __m256i, p32: __m256i) -> __m2
 
 /// Interleave four `u32` results per 128-bit half from the even and odd
 /// widened lane sets into element order.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 #[must_use]
 pub(super) fn combine_halves_avx2(ev: __m256i, od: __m256i) -> __m256i {
     _mm256_unpacklo_epi64(_mm256_unpacklo_epi32(ev, od), _mm256_unpackhi_epi32(ev, od))
@@ -64,7 +64,7 @@ pub(super) fn combine_halves_avx2(ev: __m256i, od: __m256i) -> __m256i {
 /// wrapping difference borrows exactly when `b` exceeds `a`, and one
 /// unsigned comparison adds `p` back. `p64` holds `p` in each 64-bit lane.
 /// The result is eight canonical lanes in element order.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(super) fn sub_mod_avx2(a: __m256i, b: __m256i, p64: __m256i) -> __m256i {
     let sign = _mm256_set1_epi32(i32::MIN);
     let p = _mm256_shuffle_epi32(p64, 0xa0);
@@ -77,7 +77,7 @@ pub(super) fn sub_mod_avx2(a: __m256i, b: __m256i, p64: __m256i) -> __m256i {
 /// does, and one subtraction of `p` canonicalizes it. `p64` and `p_m1`
 /// hold `p` and `p - 1` in each 64-bit lane. The result is eight canonical
 /// lanes in element order.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(super) fn add_mod_avx2(a: __m256i, b: __m256i, p64: __m256i, p_m1: __m256i) -> __m256i {
     let sign = _mm256_set1_epi32(i32::MIN);
     let p = _mm256_shuffle_epi32(p64, 0xa0);

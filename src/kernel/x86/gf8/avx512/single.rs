@@ -28,7 +28,7 @@ use crate::kernel::gf8::Prepared;
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prepared, src: &[u8]) {
     assert_eq!(
         dst.len(),
@@ -44,7 +44,7 @@ pub fn mul_add_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prep
 ///
 /// Four independent multiply chains per tile cover the multiplier latency,
 /// as in the AVX2 form.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 pub(super) fn mul_add_avx512_impl<S: BodySite>(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
     let factor = bfactor_avx512(coeff.affine);
 
@@ -100,7 +100,7 @@ pub(super) fn mul_add_avx512_impl<S: BodySite>(dst: &mut [u8], coeff: Prepared, 
 
 /// `dst = coeff * dst` using `VGF2P8AFFINEQB` over 64-byte lanes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prepared) {
     let factor = bfactor_avx512(coeff.affine);
     // As in `mul_add_avx512_impl`: peel to 64-byte alignment first.
@@ -142,7 +142,7 @@ pub fn mul_assign_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: P
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prepared, src: &[u8]) {
     assert_eq!(
         dst.len(),

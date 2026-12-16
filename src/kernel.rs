@@ -24,7 +24,7 @@
 //!   The scaled-row loops it shares with `prime` come from one generator.
 //! - `x86` — architecture-local intrinsics. Direct entries take exact
 //!   `archmage` capability tokens and validate geometry; inner loops are
-//!   `#[rite]` helpers inside the token-proven region. Other targets compile
+//!   `#[attune]` helpers inside the token-proven region. Other targets compile
 //!   and run the portable scalar bodies.
 //!
 //! Callers should use the safe, validated wrappers in [`crate::ops`] rather
