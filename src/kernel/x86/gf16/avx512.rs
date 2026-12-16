@@ -10,6 +10,7 @@
 //! `X64V4xToken`.
 
 use super::gfni;
+use super::ssse3::hxor_128_to_pair;
 use super::{broadcast_words, check_elements};
 use crate::kernel::Matrix;
 use crate::kernel::proven_checks::check_terms;
@@ -29,18 +30,18 @@ const SWAP_ADJACENT_AVX512: [u8; 64] = {
     mask
 };
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 pub(super) fn swap_mask() -> __m512i {
     _mm512_loadu_si512(&SWAP_ADJACENT_AVX512)
 }
 
-#[archmage::rite(v4x)]
+#[archmage::attune(v4x)]
 pub(super) fn factors(coeff: TowerCoeff) -> (__m512i, __m512i) {
     let (same, cross) = broadcast_words(coeff);
     (_mm512_set1_epi16(same), _mm512_set1_epi16(cross))
 }
 
-#[archmage::rite(v4x)]
+#[archmage::attune(v4x)]
 pub(super) fn scale(x: __m512i, swapped: __m512i, same: __m512i, cross: __m512i) -> __m512i {
     _mm512_xor_si512(
         _mm512_gf2p8mul_epi8(x, same),
@@ -64,7 +65,7 @@ fn peel(dst: &[u8]) -> usize {
 ///
 /// # Panics
 /// Panics if the slices differ in length or contain a partial element.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(token: archmage::X64V4xToken, dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
     check_elements("gf16::mul_add_avx512", dst.len());
     assert_eq!(
@@ -119,7 +120,7 @@ pub fn mul_add_avx512(token: archmage::X64V4xToken, dst: &mut [u8], coeff: Tower
 ///
 /// # Panics
 /// Panics if the destination contains a partial element.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx512(token: archmage::X64V4xToken, dst: &mut [u8], coeff: TowerCoeff) {
     check_elements("gf16::mul_assign_avx512", dst.len());
     if dst.len() < 64 {
@@ -139,7 +140,7 @@ pub fn mul_assign_avx512(token: archmage::X64V4xToken, dst: &mut [u8], coeff: To
 ///
 /// # Panics
 /// Panics if the slices differ in length or contain a partial element.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(
     token: archmage::X64V4xToken,
     dst: &mut [u8],
@@ -174,7 +175,7 @@ pub fn mul_into_avx512(
     gfni::mul_into_gfni(token.v3_gfni_crypto(), drest, coeff, srest);
 }
 
-#[archmage::rite(v4x)]
+#[archmage::attune(v4x)]
 fn multiply(x: __m512i, y: __m512i, swap: __m512i, even: __m512i, delta: __m512i) -> __m512i {
     let direct = _mm512_gf2p8mul_epi8(x, y);
     let crossed = _mm512_gf2p8mul_epi8(x, _mm512_shuffle_epi8(y, swap));
@@ -194,7 +195,7 @@ fn multiply(x: __m512i, y: __m512i, swap: __m512i, even: __m512i, delta: __m512i
 ///
 /// # Panics
 /// Panics unless all buffers have the same complete-element length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx512(
     token: archmage::X64V4xToken,
     dst: &mut [u8],
@@ -249,7 +250,7 @@ pub fn mul_elementwise_avx512(
 ///
 /// # Panics
 /// Panics if the slices differ in length or contain a partial element.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx512(
     token: archmage::X64V4xToken,
     dst: &mut [u8],
@@ -284,12 +285,77 @@ pub fn mul_elementwise_assign_avx512(
     gfni::mul_elementwise_assign_gfni(token.v3_gfni_crypto(), drest, srest, b_raw, reduction);
 }
 
+/// Inner product `sum(a[i] * b[i])` over interleaved `GF(2^16)` elements, AVX-512 GFNI.
+///
+/// Accumulates `[ac, bd]` and `[ad, bc]` separately across 64-byte lanes,
+/// folds the `DELTA * bd` reduction once at the end, and delegates any
+/// sub-64-byte remainder to [`gfni::dot_product_gfni`].
+///
+/// # Panics
+/// Panics if the slices differ in length or contain a partial element.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx512(
+    token: archmage::X64V4xToken,
+    a: &[u8],
+    b: &[u8],
+    b_raw: u8,
+    reduction: u8,
+) -> u16 {
+    check_elements("gf16::dot_product_avx512", a.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "gf16::dot_product_avx512: a and b lengths differ"
+    );
+    if a.len() < 64 {
+        return gfni::dot_product_gfni(token.v3_gfni_crypto(), a, b, b_raw, reduction);
+    }
+    let swap = swap_mask();
+    let mut direct512 = _mm512_setzero_si512();
+    let mut crossed512 = _mm512_setzero_si512();
+    let (alanes, arest) = a.as_chunks::<64>();
+    let (blanes, brest) = b.as_chunks::<64>();
+    for (alane, blane) in alanes.iter().zip(blanes) {
+        let x = _mm512_loadu_si512(alane);
+        let y = _mm512_loadu_si512(blane);
+        direct512 = _mm512_xor_si512(direct512, _mm512_gf2p8mul_epi8(x, y));
+        crossed512 = _mm512_xor_si512(
+            crossed512,
+            _mm512_gf2p8mul_epi8(x, _mm512_shuffle_epi8(y, swap)),
+        );
+    }
+    let direct256 = _mm256_xor_si256(
+        _mm512_castsi512_si256(direct512),
+        _mm512_extracti64x4_epi64::<1>(direct512),
+    );
+    let crossed256 = _mm256_xor_si256(
+        _mm512_castsi512_si256(crossed512),
+        _mm512_extracti64x4_epi64::<1>(crossed512),
+    );
+    let direct128 = _mm_xor_si128(
+        _mm256_castsi256_si128(direct256),
+        _mm256_extracti128_si256::<1>(direct256),
+    );
+    let crossed128 = _mm_xor_si128(
+        _mm256_castsi256_si128(crossed256),
+        _mm256_extracti128_si256::<1>(crossed256),
+    );
+    let [ac, bd] = hxor_128_to_pair(direct128);
+    let [ad, bc] = hxor_128_to_pair(crossed128);
+    let delta_bd = gfni::aes_mul_byte(bd, b_raw);
+    let mut sum = u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd]);
+    if !arest.is_empty() {
+        sum ^= gfni::dot_product_gfni(token.v3_gfni_crypto(), arest, brest, b_raw, reduction);
+    }
+    sum
+}
+
 /// Accumulates every `(coefficients, source)` term into destination rows.
 ///
 /// # Panics
 /// Panics if row geometry overflows, a row span exceeds `rows`, or a term
 /// does not provide the requested coefficients and source bytes.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_avx512<E>(
     token: archmage::X64V4xToken,
     rows: &mut [u8],
@@ -319,7 +385,7 @@ pub fn mul_add_matrix_avx512<E>(
 /// # Panics
 /// Panics if the row length contains a partial element or the requested row
 /// span overflows or exceeds `rows`.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V4xToken,
     rows: &mut [u8],
@@ -335,7 +401,7 @@ pub fn mul_add_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
 /// # Panics
 /// Panics if the row length contains a partial element or the requested row
 /// span overflows or exceeds `rows`.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V4xToken,
     rows: &mut [u8],
@@ -346,7 +412,7 @@ pub fn mul_into_matrix_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     mul_matrix_contiguous_avx512::<true, M>(rows, row_len, nrows, terms, token);
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn mul_matrix_contiguous_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     rows: &mut [u8],
     row_len: usize,
@@ -416,7 +482,7 @@ fn mul_matrix_contiguous_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?
 /// # Panics
 /// Panics unless every destination and source slice shares the same even byte
 /// length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V4xToken,
     dsts: &mut [&mut [u8]],
@@ -430,7 +496,7 @@ pub fn mul_add_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
 /// # Panics
 /// Panics unless every destination and source slice shares the same even byte
 /// length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V4xToken,
     dsts: &mut [&mut [u8]],
@@ -439,7 +505,7 @@ pub fn mul_into_matrix_rows_avx512_with<M: Matrix<TowerCoeff> + ?Sized>(
     mul_matrix_rows_avx512::<true, M>(dsts, terms, token);
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn mul_matrix_rows_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     dsts: &mut [&mut [u8]],
     terms: &M,
@@ -499,7 +565,7 @@ fn mul_matrix_rows_avx512<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>
     }
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_group<const N: usize, const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V4xToken,
     mut rows: [&mut [u8]; N],

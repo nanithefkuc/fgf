@@ -20,6 +20,7 @@ exact surface:
 - `just validate <check>` — single gate (`lint`, `doc`, `doc-stable`, `deps`, `features`, `features-internals`, `miri`, `coverage`, `coverage-native`, `api`, `api-semver`, `registry`, `msrv`, `examples`, `cross`, `comparisons`, `gather32`, `benchmarks`, `benchmarks-native`, `package`, `package-api`, `publish-dry`, `isa <TIER>`, `release`).
 - `just bench <mode> [ARGS]` — benchmark entry point (`just bench help`; always run under `etale-bench`).
 - `just api-update` — rewrite `api/` inventory (only inside an explicitly authorized API change).
+- `just release-preflight <X.Y.Z> [BASE]` — advisory audit of `release:*` Issues and open PRs (`U9`).
 
 Normal `cargo` commands are fine for fast inner-loop work.
 

@@ -72,13 +72,13 @@ pub(super) fn prefetch_dst(dst: &[u8], non_temporal: bool) -> bool {
 ///
 /// No unsafe block: a prefetch names a cache line rather than accessing
 /// memory, so the intrinsic is safe inside a feature-enabled context.
-#[archmage::rite(v1)]
+#[archmage::attune(v1)]
 pub(super) fn prefetch_line(target: &u8) {
     _mm_prefetch::<{ _MM_HINT_T0 }>(core::ptr::from_ref(target).cast());
 }
 
 /// Pull both lines of the 128-byte tile starting at `target`.
-#[archmage::rite(v1)]
+#[archmage::attune(v1)]
 pub(super) fn prefetch_tile(target: &[u8]) {
     prefetch_line(&target[0]);
     prefetch_line(&target[64]);
@@ -163,11 +163,11 @@ pub(super) fn align_spill_slots() {
 /// 32-byte aligned. A `NT` caller must `_mm_sfence()` before any other thread
 /// observes the stores.
 #[allow(unsafe_code)]
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(super) unsafe fn store_avx2<const NT: bool>(ptr: *mut u8, value: __m256i) {
     // SAFETY:
     // CPU FEATURES
-    // SINCE: the `#[archmage::rite(v3)]` context enables AVX2 for this body.
+    // SINCE: the `#[archmage::attune(v3)]` context enables AVX2 for this body.
     // THUS: the store intrinsics below satisfy their CPU-feature
     //      precondition.
     //
@@ -194,11 +194,11 @@ pub(super) unsafe fn store_avx2<const NT: bool>(ptr: *mut u8, value: __m256i) {
 /// # Safety
 /// As [`store_avx2`], for 16 bytes and 16-byte alignment.
 #[allow(unsafe_code)]
-#[archmage::rite(v1)]
+#[archmage::attune(v1)]
 pub(super) unsafe fn store_sse2<const NT: bool>(ptr: *mut u8, value: __m128i) {
     // SAFETY:
     // CPU FEATURES
-    // SINCE: the `#[archmage::rite(v1)]` context enables SSE2 for this body.
+    // SINCE: the `#[archmage::attune(v1)]` context enables SSE2 for this body.
     // THUS: the store intrinsics below satisfy their CPU-feature
     //      precondition.
     //

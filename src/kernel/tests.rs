@@ -684,6 +684,36 @@ fn check_gf16_elementwise(name: &str, kernel: impl Fn(&mut [u8], &[u8], &[u8])) 
     }
 }
 
+#[allow(dead_code)]
+const DOT_LENGTHS: &[usize] = &[
+    0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1024,
+];
+
+#[allow(dead_code)]
+fn check_gf8_dot_product<const POLY: u128>(name: &str, kernel: impl Fn(&[u8], &[u8]) -> u8) {
+    for &len in DOT_LENGTHS {
+        let a = noise(len, 0xf2 ^ len as u64);
+        let b = noise(len, 0x103 ^ len as u64);
+        let got = kernel(&a, &b);
+        let want = scalar::dot_product::<FiniteField<2, 8, Polynomial<POLY>>>(&a, &b).to_raw();
+        assert_eq!(got, want, "{name}: len {len}");
+    }
+}
+
+#[allow(dead_code)]
+fn check_gf16_dot_product(name: &str, kernel: impl Fn(&[u8], &[u8]) -> u16) {
+    const GF16_DOT_LENGTHS: &[usize] = &[
+        0, 2, 4, 14, 16, 18, 30, 32, 34, 62, 64, 66, 126, 128, 130, 254, 256, 258, 1024,
+    ];
+    for &len in GF16_DOT_LENGTHS {
+        let a = noise(len, 0x114 ^ len as u64);
+        let b = noise(len, 0x125 ^ len as u64);
+        let got = kernel(&a, &b);
+        let want = scalar::dot_product::<Rijndael16Field>(&a, &b).to_raw();
+        assert_eq!(got, want, "{name}: len {len}");
+    }
+}
+
 /// Compare a tower-field `mul_add` kernel against its independent scalar
 /// reference at every length and coefficient.
 #[allow(dead_code)]

@@ -35,7 +35,7 @@
 //! Every public kernel is a safe [`archmage`] entrypoint taking the exact
 //! capability token its instructions require (`X64V4xToken` for AVX-512,
 //! `X64V3GfniCryptoToken` for GFNI, `X64V3Token` for AVX2, and `X64V2Token`
-//! for SSSE3) and validating its geometry. Inner helpers are `#[rite]`.
+//! for SSSE3) and validating its geometry. Inner helpers are `#[attune]`.
 //!
 //! Owned unsafe is confined to the narrow non-temporal stores and the
 //! offset-addressed scatter and matrix groups. Wide matrix groups borrow
@@ -50,26 +50,26 @@ mod gfni;
 mod ssse3;
 
 pub use avx2::{
-    mul_add_avx2, mul_add_scatter_avx2, mul_assign_avx2, mul_elementwise_assign_avx2,
-    mul_elementwise_avx2, mul_into_avx2,
+    dot_product_avx2, mul_add_avx2, mul_add_scatter_avx2, mul_assign_avx2,
+    mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    mul_add_avx512, mul_add_matrix_avx512, mul_add_matrix_avx512_with,
+    dot_product_avx512, mul_add_avx512, mul_add_matrix_avx512, mul_add_matrix_avx512_with,
     mul_add_matrix_rows_avx512_with, mul_assign_avx512, mul_elementwise_assign_avx512,
     mul_elementwise_avx512, mul_into_avx512, mul_into_matrix_avx512_with,
     mul_into_matrix_rows_avx512_with,
 };
 pub use gfni::{
-    horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_gfni,
+    dot_product_gfni, horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_gfni,
     mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with, mul_add_scatter_gfni, mul_assign_gfni,
     mul_elementwise_assign_gfni, mul_elementwise_gfni, mul_into_gfni, mul_into_matrix_gfni_with,
     mul_into_matrix_rows_gfni_with,
 };
 pub use ssse3::{
-    mul_add_gather_ssse3, mul_add_matrix_ssse3, mul_add_matrix_ssse3_with, mul_add_scatter_ssse3,
-    mul_add_ssse3, mul_assign_ssse3, mul_elementwise_assign_ssse3, mul_elementwise_ssse3,
-    mul_into_ssse3,
+    dot_product_ssse3, mul_add_gather_ssse3, mul_add_matrix_ssse3, mul_add_matrix_ssse3_with,
+    mul_add_scatter_ssse3, mul_add_ssse3, mul_assign_ssse3, mul_elementwise_assign_ssse3,
+    mul_elementwise_ssse3, mul_into_ssse3,
 };
 
 // Cores shared with the Fan–Paar tower kernels.
@@ -122,13 +122,13 @@ fn broadcast_words(coeff: TowerCoeff) -> (i16, i16) {
 }
 
 /// Load the 32-byte adjacent-exchange shuffle control.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn swap_mask_avx2() -> __m256i {
     _mm256_loadu_si256(&SWAP_ADJACENT_AVX2)
 }
 
 /// Load the 16-byte adjacent-exchange shuffle control.
-#[archmage::rite(v2, import_intrinsics)]
+#[archmage::attune(v2, import_intrinsics)]
 fn swap_mask_ssse3() -> __m128i {
     _mm_loadu_si128(&SWAP_ADJACENT)
 }

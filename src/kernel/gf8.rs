@@ -1639,6 +1639,80 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
         }
     }
 
+    fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
+        if const { !R::DESCRIPTION.is_polynomial_root() } {
+            return scalar::dot_product::<Self>(a, b);
+        }
+        match row_strategy::<R>() {
+            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+            Gf8Strategy::Avx512 => {
+                let raw = if R::AES_NATIVE {
+                    x86::gf8::dot_product_avx512::<true>(
+                        crate::kernel::x86_v4x_token(),
+                        aes_isomorphism::<R>(),
+                        R::REDUCTION_LOW,
+                        a,
+                        b,
+                    )
+                } else {
+                    x86::gf8::dot_product_avx512::<false>(
+                        crate::kernel::x86_v4x_token(),
+                        aes_isomorphism::<R>(),
+                        R::REDUCTION_LOW,
+                        a,
+                        b,
+                    )
+                };
+                return Elem { raw };
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Gf8Strategy::Gfni => {
+                let raw = if R::AES_NATIVE {
+                    x86::gf8::dot_product_gfni::<true>(
+                        crate::kernel::x86_v3_gfni_token(),
+                        aes_isomorphism::<R>(),
+                        R::REDUCTION_LOW,
+                        a,
+                        b,
+                    )
+                } else {
+                    x86::gf8::dot_product_gfni::<false>(
+                        crate::kernel::x86_v3_gfni_token(),
+                        aes_isomorphism::<R>(),
+                        R::REDUCTION_LOW,
+                        a,
+                        b,
+                    )
+                };
+                return Elem { raw };
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Gf8Strategy::Avx2 => {
+                return Elem {
+                    raw: x86::gf8::dot_product_avx2(
+                        crate::kernel::x86_v3_token(),
+                        R::REDUCTION_LOW,
+                        a,
+                        b,
+                    ),
+                };
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Gf8Strategy::Ssse3 => {
+                return Elem {
+                    raw: x86::gf8::dot_product_ssse3(
+                        crate::kernel::x86_v2_token(),
+                        R::REDUCTION_LOW,
+                        a,
+                        b,
+                    ),
+                };
+            }
+            _ => {}
+        }
+        scalar::dot_product::<Self>(a, b)
+    }
+
     fn horner_lanes_into(_proof: RawDispatch, dst: &mut [u8], points: &[u8], coeffs: &[u8]) {
         if const { R::DESCRIPTION.is_polynomial_root() } {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]

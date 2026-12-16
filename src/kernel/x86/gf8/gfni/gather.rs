@@ -23,7 +23,7 @@ use core::arch::x86_64::__m256i;
 /// # Panics
 /// Panics unless `srcs.len() == coeffs.len()` and every source matches `dst`
 /// in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gather_gfni<const NATIVE: bool>(
     token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -48,7 +48,7 @@ pub fn mul_add_gather_gfni<const NATIVE: bool>(
 /// driver over token-bearing tile bodies.
 ///
 /// The driver owns the geometry split and the remainder selection. The tile
-/// bodies are [`archmage::arcane`] entries, so their feature context is a
+/// bodies are [`archmage::attune`] (`wrap`) entries, so their feature context is a
 /// boundary the driver cannot inline across — the measured contract that
 /// keeps the dispatch decision and the remainder walk out of the timed tile
 /// body, while the driver itself stays a separate symbol. Reachable only
@@ -85,7 +85,7 @@ pub(super) fn mul_add_gather_impl<
 /// The main register-blocked tile loop: `TILE_LANES` 32-byte accumulators
 /// over whole tiles, every source folded in before the destination stores.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn gather_tiles<const NATIVE: bool, const TILE_LANES: usize>(
     _token: archmage::X64V3GfniCryptoToken,
     tiles: &mut [u8],
@@ -122,7 +122,7 @@ fn gather_tiles<const NATIVE: bool, const TILE_LANES: usize>(
 /// Returns the bytes consumed, so the driver advances the remainder and the
 /// source offsets past the fused blocks.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn gather_native_tail<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     rest: &mut [u8],
@@ -169,7 +169,7 @@ fn gather_native_tail<const NATIVE: bool>(
 /// The single-source AXPY remainder over what no tile or fused block
 /// covered.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 fn gather_remainder<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -189,7 +189,7 @@ fn gather_remainder<const NATIVE: bool>(
 /// the facet the multiply consumes: the raw byte for the native multiply, the
 /// affine map qword otherwise.
 #[inline]
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn factor_at<const NATIVE: bool>(coeffs: &(impl Coeffs + ?Sized), index: usize) -> __m256i {
     if NATIVE {
         _mm256_set1_epi8(coeffs.byte(index).cast_signed())

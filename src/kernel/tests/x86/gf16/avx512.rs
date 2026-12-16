@@ -42,6 +42,11 @@ fn kernels_avx512_match_reference() {
             entry(token, dst, src, DELTA_BYTE, AES_REDUCTION);
         });
     });
+    tier_gate::run_entry(x86::gf16::dot_product_avx512, |token, entry| {
+        check_gf16_dot_product("gf16 wide dot_product", |a, b| {
+            entry(token, a, b, DELTA_BYTE, AES_REDUCTION)
+        });
+    });
 }
 
 /// Misaligned destinations on both sides of the `mul_add` peel floor,

@@ -436,6 +436,7 @@ fn add_field<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str, family:
         ("mul_assign", "prepared", MID, 0),
         ("mul_elementwise_into", "unprepared", MID, 0),
         ("mul_elementwise_assign", "unprepared", MID, 0),
+        ("dot_product", "unprepared", MID, 0),
         ("add_assign", "unprepared", MID, 0),
         ("sub_assign", "unprepared", MID, 0),
         ("add_assign_scalar", "unprepared", MID, 0),
@@ -689,6 +690,7 @@ fn add_qm31_thresholds(cells: &mut Vec<Cell>) {
         "mul_into",
         "mul_elementwise_into",
         "mul_elementwise_assign",
+        "dot_product",
     ] {
         push_single::<fgf::extension::QuadMersenne31>(
             cells,
@@ -926,6 +928,7 @@ fn add_threshold_evidence_cells(cells: &mut Vec<Cell>) {
         "mul_into",
         "mul_elementwise_into",
         "mul_elementwise_assign",
+        "dot_product",
     ] {
         for row_len in [16, 32, 48] {
             push_single::<fgf::extension::QuadMersenne31>(
@@ -945,6 +948,7 @@ fn add_threshold_evidence_cells(cells: &mut Vec<Cell>) {
         ("mul_assign", "prepared"),
         ("mul_elementwise_into", "unprepared"),
         ("mul_elementwise_assign", "unprepared"),
+        ("dot_product", "unprepared"),
     ] {
         push_single::<fgf::extension::QuadMersenne31>(
             cells,
@@ -1479,6 +1483,22 @@ fn run_single<F: FieldBuffer>(cell: &Cell, ctx: &crate::Ctx) -> Option<f64> {
             |expected| oracle::elementwise_assign::<F>(expected, src),
             |dst| ops::mul_elementwise_assign::<F>(dst, src),
         ),
+        ("dot_product", "unprepared") => {
+            if ctx.check {
+                let actual = ops::dot_product::<F>(src, rhs);
+                let expected = oracle::dot_product::<F>(src, rhs);
+                let mut actual_bytes = vec![0u8; F::BYTES];
+                let mut expected_bytes = vec![0u8; F::BYTES];
+                F::encode(&mut actual_bytes, actual);
+                F::encode(&mut expected_bytes, expected);
+                check_result(cell, &actual_bytes, &expected_bytes);
+                None
+            } else {
+                Some(ctx.measure(|| {
+                    fixture::observe(ops::dot_product::<F>(src, rhs));
+                }))
+            }
+        }
         ("add_assign", "unprepared") => run_case(
             cell,
             ctx,

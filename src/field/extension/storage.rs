@@ -491,6 +491,9 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         src: &[u8],
     );
 
+    /// `KernelDispatch::dot_product`.
+    fn dot_product<F: StorageRow<B, D, Self>>(proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<F>;
+
     /// `KernelDispatch::horner_lanes_into`.
     fn horner_lanes_into<F: StorageRow<B, D, Self>>(
         _proof: RawDispatch,

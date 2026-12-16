@@ -223,6 +223,33 @@ fn kernels_gfni_match_reference() {
             entry(token, dst, src, DELTA_BYTE, AES_REDUCTION);
         });
     });
+    tier_gate::run_entry(x86::gf8::dot_product_gfni::<true>, |token, entry| {
+        check_gf8_dot_product::<AES>("gf8 gfni dot_product", |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<AES>(),
+                Polynomial::<AES>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_gfni::<false>, |token, entry| {
+        check_gf8_dot_product::<RS>("gf8 rs gfni dot_product", |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<RS>(),
+                Polynomial::<RS>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
+    tier_gate::run_entry(x86::gf16::dot_product_gfni, |token, entry| {
+        check_gf16_dot_product("gf16 gfni dot_product", |a, b| {
+            entry(token, a, b, DELTA_BYTE, AES_REDUCTION)
+        });
+    });
     // Level-2/3 tower kernels: the period-2 lane multiply one and two
     // levels up from the GF(2^16) kernel.
     check_tower_kernels_gfni();
@@ -460,6 +487,32 @@ fn kernels_avx2_match_reference() {
     tier_gate::run_entry(x86::gf16::mul_elementwise_assign_avx2, |token, entry| {
         check_elementwise_assign::<Rijndael16Field>("gf16 avx2 elementwise assign", |dst, src| {
             entry(token, dst, src, delta_table(), AES_REDUCTION);
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_avx2, |token, entry| {
+        check_gf8_dot_product::<AES>("gf8 avx2 dot_product", |a, b| {
+            entry(token, Polynomial::<AES>::REDUCTION_LOW, a, b)
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_avx2, |token, entry| {
+        check_gf8_dot_product::<RS>("gf8 rs avx2 dot_product", |a, b| {
+            entry(token, Polynomial::<RS>::REDUCTION_LOW, a, b)
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_gfni::<false>, |token, entry| {
+        check_gf8_dot_product::<RS>("gf8 rs gfni dot_product", |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<RS>(),
+                Polynomial::<RS>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
+    tier_gate::run_entry(x86::gf16::dot_product_avx2, |token, entry| {
+        check_gf16_dot_product("gf16 avx2 dot_product", |a, b| {
+            entry(token, a, b, delta_table(), AES_REDUCTION)
         });
     });
     check_fan_paar_kernels_avx2();
@@ -724,6 +777,21 @@ fn kernels_ssse3_match_reference() {
     tier_gate::run_entry(x86::gf16::mul_elementwise_assign_ssse3, |token, entry| {
         check_elementwise_assign::<Rijndael16Field>("gf16 ssse3 elementwise assign", |dst, src| {
             entry(token, dst, src, delta_table(), AES_REDUCTION);
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_ssse3, |token, entry| {
+        check_gf8_dot_product::<AES>("gf8 ssse3 dot_product", |a, b| {
+            entry(token, Polynomial::<AES>::REDUCTION_LOW, a, b)
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_ssse3, |token, entry| {
+        check_gf8_dot_product::<RS>("gf8 rs ssse3 dot_product", |a, b| {
+            entry(token, Polynomial::<RS>::REDUCTION_LOW, a, b)
+        });
+    });
+    tier_gate::run_entry(x86::gf16::dot_product_ssse3, |token, entry| {
+        check_gf16_dot_product("gf16 ssse3 dot_product", |a, b| {
+            entry(token, a, b, delta_table(), AES_REDUCTION)
         });
     });
     tier_gate::run_entry(x86::fan_paar::gf16::mul_add_ssse3, |token, entry| {

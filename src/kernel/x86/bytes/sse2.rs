@@ -7,7 +7,7 @@ use crate::kernel::scalar;
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_sse2(_token: archmage::X64V1Token, dst: &mut [u8], src: &[u8]) {
     assert_eq!(dst.len(), src.len());
     let (dst_tiles, dst_tail) = dst.as_chunks_mut::<64>();
@@ -37,7 +37,7 @@ pub fn xor_sse2(_token: archmage::X64V1Token, dst: &mut [u8], src: &[u8]) {
 /// # Panics
 /// Panics if `value_bytes` is empty or longer than 16 bytes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_broadcast_sse2(_token: archmage::X64V1Token, dst: &mut [u8], value_bytes: &[u8]) {
     assert!(
         !value_bytes.is_empty() && value_bytes.len() <= 16,

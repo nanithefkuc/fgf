@@ -178,6 +178,72 @@
       "macro": "prime_dispatch"
     },
     {
+      "call": "$crate::kernel::x86::$kernels::dot_product_avx2",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx2::dot_product_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::dot_product_avx2",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx2::dot_product_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::dot_product_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::dot_product_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::dot_product_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::dot_product_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::dot_product_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::sse42::dot_product_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::dot_product_sse42",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::sse42::dot_product_sse42",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
       "call": "$crate::kernel::x86::$kernels::is_equal_avx2",
       "caller": "",
       "count": 2,
@@ -980,6 +1046,22 @@
       "module": "fgf::kernel::quad_mersenne31"
     },
     {
+      "call": "crate::kernel::x86::quad_mersenne31::dot_product_avx2",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::dot_product_avx2",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
+      "call": "crate::kernel::x86::quad_mersenne31::dot_product_avx512",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::dot_product_avx512",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
       "call": "crate::kernel::x86::quad_mersenne31::mul_add_avx2",
       "caller": "mul_add",
       "count": 1,
@@ -1132,6 +1214,14 @@
       "module": "fgf::kernel::residue"
     },
     {
+      "call": "crate::kernel::x86::residue::avx2::single::u32::dot_product_avx2",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx2::single::u32::dot_product_avx2",
+      "file": "src/kernel/residue.rs",
+      "module": "fgf::kernel::residue"
+    },
+    {
       "call": "crate::kernel::x86::residue::avx2::single::u32::mul_add_avx2",
       "caller": "mul_add_prepared",
       "count": 1,
@@ -1226,6 +1316,22 @@
       "entry": "fgf::kernel::x86::residue::avx2::single::u8::mul_into_avx2",
       "file": "src/kernel/residue.rs",
       "module": "fgf::kernel::residue"
+    },
+    {
+      "call": "dot_product_gfni::<NATIVE>",
+      "caller": "dot_product_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::gf8::gfni::elementwise::dot_product_gfni",
+      "file": "src/kernel/x86/gf8/avx512/elementwise.rs",
+      "module": "fgf::kernel::x86::gf8::avx512::elementwise"
+    },
+    {
+      "call": "gfni::dot_product_gfni",
+      "caller": "dot_product_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::gf16::gfni::elementwise::dot_product_gfni",
+      "file": "src/kernel/x86/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::gf16::avx512"
     },
     {
       "call": "gfni::mul_add_gfni",
@@ -1532,6 +1638,14 @@
       "module": "fgf::kernel::x86::quad_mersenne31::avx512"
     },
     {
+      "call": "super::dot_product_avx2",
+      "caller": "dot_product_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::dot_product_avx2",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
+    },
+    {
       "call": "super::mul_add_avx2",
       "caller": "mul_add_avx512",
       "count": 1,
@@ -1604,6 +1718,22 @@
       "module": "fgf::kernel::x86::mersenne31::avx2"
     },
     {
+      "call": "super::ssse3::dot_product_ssse3",
+      "caller": "dot_product_avx2",
+      "count": 2,
+      "entry": "fgf::kernel::x86::gf16::ssse3::dot_product_ssse3",
+      "file": "src/kernel/x86/gf16/avx2.rs",
+      "module": "fgf::kernel::x86::gf16::avx2"
+    },
+    {
+      "call": "super::ssse3::dot_product_ssse3",
+      "caller": "dot_product_avx2",
+      "count": 2,
+      "entry": "fgf::kernel::x86::gf8::ssse3::dot_product_ssse3",
+      "file": "src/kernel/x86/gf8/avx2.rs",
+      "module": "fgf::kernel::x86::gf8::avx2"
+    },
+    {
       "call": "super::x86::bytes::count_ones_avx512",
       "caller": "whole_word_weight",
       "count": 1,
@@ -1624,6 +1754,14 @@
       "caller": "butterfly_dit_stage",
       "count": 1,
       "entry": "fgf::kernel::x86::residue::avx512::single::u32::butterfly_dit_stage_avx512",
+      "file": "src/kernel/x86/residue/avx512/single.rs",
+      "module": "fgf::kernel::x86::residue::avx512::single"
+    },
+    {
+      "call": "u32::dot_product_avx512",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::residue::avx512::single::u32::dot_product_avx512",
       "file": "src/kernel/x86/residue/avx512/single.rs",
       "module": "fgf::kernel::x86::residue::avx512::single"
     },
@@ -1924,6 +2062,38 @@
       "caller": "mul_into",
       "count": 1,
       "entry": "fgf::kernel::x86::fan_paar::gf16::ssse3::mul_into_ssse3",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::gf16::dot_product_avx2",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf16::avx2::dot_product_avx2",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::gf16::dot_product_avx512",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf16::avx512::dot_product_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::gf16::dot_product_gfni",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf16::gfni::elementwise::dot_product_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::gf16::dot_product_ssse3",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf16::ssse3::dot_product_ssse3",
       "file": "src/kernel/tower.rs",
       "module": "fgf::kernel::tower::gf16"
     },
@@ -2254,6 +2424,54 @@
       "entry": "fgf::kernel::x86::gf16::ssse3::mul_into_ssse3",
       "file": "src/kernel/tower.rs",
       "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::gf8::dot_product_avx2",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx2::dot_product_avx2",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::dot_product_avx512::<false>",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx512::elementwise::dot_product_avx512",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::dot_product_avx512::<true>",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::avx512::elementwise::dot_product_avx512",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::dot_product_gfni::<false>",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::gfni::elementwise::dot_product_gfni",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::dot_product_gfni::<true>",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::gfni::elementwise::dot_product_gfni",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::dot_product_ssse3",
+      "caller": "dot_product",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::ssse3::dot_product_ssse3",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
     },
     {
       "call": "x86::gf8::horner_lanes_gfni::<false>",

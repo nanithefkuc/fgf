@@ -26,7 +26,11 @@ mod matrix;
 mod scatter;
 mod single;
 
-pub use elementwise::{horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni};
+#[cfg(feature = "simd512")]
+pub(super) use elementwise::inverse_byte;
+pub use elementwise::{
+    dot_product_gfni, horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni,
+};
 pub use gather::mul_add_gather_gfni;
 pub use matrix::{
     mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
@@ -45,7 +49,7 @@ use core::arch::x86_64::*;
 
 /// Broadcast a coefficient into a 256-bit multiply factor.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(super) fn bfactor_gfni<const NATIVE: bool>(coeff: Prepared) -> __m256i {
     if NATIVE {
         _mm256_set1_epi8(coeff.byte().cast_signed())
@@ -56,7 +60,7 @@ pub(super) fn bfactor_gfni<const NATIVE: bool>(coeff: Prepared) -> __m256i {
 
 /// Broadcast a coefficient into a 128-bit multiply factor.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(super) fn bfactor_gfni_half<const NATIVE: bool>(coeff: Prepared) -> __m128i {
     if NATIVE {
         _mm_set1_epi8(coeff.byte().cast_signed())
@@ -67,7 +71,7 @@ pub(super) fn bfactor_gfni_half<const NATIVE: bool>(coeff: Prepared) -> __m128i 
 
 /// `coeff * x` over a 256-bit lane, one instruction.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(super) fn bmul_gfni<const NATIVE: bool>(x: __m256i, factor: __m256i) -> __m256i {
     if NATIVE {
         _mm256_gf2p8mul_epi8(x, factor)
@@ -78,7 +82,7 @@ pub(super) fn bmul_gfni<const NATIVE: bool>(x: __m256i, factor: __m256i) -> __m2
 
 /// `coeff * x` over a 128-bit lane, one instruction.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(super) fn bmul_gfni_half<const NATIVE: bool>(x: __m128i, factor: __m128i) -> __m128i {
     if NATIVE {
         _mm_gf2p8mul_epi8(x, factor)
@@ -92,9 +96,9 @@ pub(super) fn bmul_gfni_half<const NATIVE: bool>(x: __m128i, factor: __m128i) ->
 /// nibble bank.
 ///
 /// Runs in the row-group bodies' matching feature context, so it calls the
-/// shared `#[rite]` multiply body directly rather than the token-bearing
+/// shared `#[attune]` multiply body directly rather than the token-bearing
 /// entry.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(super) fn brem_gfni<const NATIVE: bool>(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
     single::mul_add_gfni_impl::<NATIVE, PeelBody>(dst, coeff, src);
 }
@@ -113,7 +117,7 @@ pub(super) fn factor_word_gfni<const NATIVE: bool>(coeff: Prepared) -> u64 {
 
 /// Broadcast a resolved factor word into a 256-bit multiply factor.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(super) fn wfactor_gfni<const NATIVE: bool>(word: u64) -> __m256i {
     let _ = NATIVE;
     _mm256_set1_epi64x(word.cast_signed())

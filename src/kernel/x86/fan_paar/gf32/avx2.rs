@@ -24,7 +24,7 @@ pub(in crate::kernel::x86::fan_paar) struct FanPaar32LanesAvx2 {
     swap2: __m256i,
 }
 
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(in crate::kernel::x86::fan_paar) fn fan_paar32_lanes_avx2(
     coeff: Elem<FanPaar32Field>,
 ) -> FanPaar32LanesAvx2 {
@@ -42,7 +42,7 @@ pub(in crate::kernel::x86::fan_paar) fn fan_paar32_lanes_avx2(
 }
 
 /// `coeff * src` for one 32-byte lane, given the precomputed fp16 lane tables.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(in crate::kernel::x86::fan_paar) fn scale_fan_paar32_avx2(
     x: __m256i,
     lanes: &FanPaar32LanesAvx2,
@@ -64,7 +64,7 @@ pub(in crate::kernel::x86::fan_paar) fn scale_fan_paar32_avx2(
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -103,7 +103,7 @@ pub fn mul_add_avx2(
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: Elem<FanPaar32Field>) {
     assert!(
         dst.len().is_multiple_of(4),
@@ -125,7 +125,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: Elem
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],

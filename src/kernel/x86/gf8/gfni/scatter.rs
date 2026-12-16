@@ -6,7 +6,7 @@
 //!
 //! The entries are safe [`archmage`] capability-token functions carrying the
 //! geometry contract; the row-group bodies keep the offset-addressed-row
-//! residue in [`archmage::rite`] helpers.
+//! residue in [`archmage::attune`] helpers.
 
 use super::{bfactor_gfni, bfactor_gfni_half, bmul_gfni, bmul_gfni_half, brem_gfni};
 use crate::kernel::gf8::{Coeffs, Prepared, mul_add_nibble};
@@ -25,7 +25,7 @@ use core::arch::x86_64::*;
 /// Panics unless `src.len() == row_len` and `rows` holds `coeffs.len()` rows
 /// of `row_len` bytes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -52,7 +52,7 @@ pub fn mul_add_scatter_gfni<const NATIVE: bool>(
 /// residue this body keeps. The entry asserts `coeffs.len() * row_len <=
 /// rows.len()` and `row_len == src.len()` before dispatch.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn mul_add_scatter_impl<const NATIVE: bool>(
     rows: &mut [u8],
     row_len: usize,
@@ -120,7 +120,7 @@ fn mul_add_scatter_impl<const NATIVE: bool>(
 /// Residue: the rows are addressed as runtime offsets into one region, staged
 /// and bounded by [`mul_add_scatter_impl`].
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scatter_rows4<const NATIVE: bool>(ptrs: [*mut u8; 4], coeffs: [Prepared; 4], src: &[u8]) {
     let len = src.len();
     // A half-lane row pitch alternates two destination alignments. Group
@@ -221,7 +221,7 @@ fn scatter_rows4<const NATIVE: bool>(ptrs: [*mut u8; 4], coeffs: [Prepared; 4], 
 ///
 /// Residue: as [`scatter_rows4`].
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scatter_rows2<const NATIVE: bool>(ptrs: [*mut u8; 2], coeffs: [Prepared; 2], src: &[u8]) {
     let factors = [
         bfactor_gfni::<NATIVE>(coeffs[0]),
@@ -315,7 +315,7 @@ fn scatter_rows2<const NATIVE: bool>(ptrs: [*mut u8; 2], coeffs: [Prepared; 2], 
 /// Residue: the rows arrive as runtime offsets into one region, staged and
 /// bounded by the caller; `start..end` lies within `0..=src.len()`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scatter_span<'a, const NATIVE: bool>(
     rows: impl Iterator<Item = (&'a *mut u8, &'a Prepared)>,
     start: usize,

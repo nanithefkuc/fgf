@@ -82,4 +82,14 @@ fn kernels_avx512_lane_edges_match_u128_model() {
             }
         },
     );
+    tier_gate::run_entry(
+        x86::goldilocks::dot_product_avx512,
+        |token: X64V4xToken, entry| {
+            let got = entry(token.v4(), &lhs_bytes, &rhs_bytes);
+            let want = lhs.iter().zip(&rhs).fold(0u128, |acc, (&l, &r)| {
+                (acc + (u128::from(l) % wide) * (u128::from(r) % wide) % wide) % wide
+            });
+            assert_eq!(u128::from(got), want, "gld avx512 dot lane edges");
+        },
+    );
 }

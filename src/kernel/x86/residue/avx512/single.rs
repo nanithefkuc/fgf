@@ -108,6 +108,17 @@ pub(crate) fn mul_elementwise_assign<const P: u64>(dst: &mut [u8], src: &[u8]) {
     );
 }
 
+/// Inner product over four-byte lanes after routing selects this field's `V4x` entry.
+#[inline]
+pub(crate) fn dot_product<const P: u64>(a: &[u8], b: &[u8]) -> u32 {
+    u32::dot_product_avx512(
+        crate::kernel::x86_v4_token(),
+        a,
+        b,
+        FiniteField::<P, 1, Residue>::U32_PARAMS,
+    )
+}
+
 /// Add four-byte lanes after routing selects this field's `V4x` entry.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]

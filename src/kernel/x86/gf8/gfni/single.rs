@@ -11,7 +11,7 @@
 //!
 //! Every entry is a safe [`archmage`] capability-token function over
 //! reference-based intrinsics. The fused `mul_into` bodies keep the
-//! non-temporal store residue in [`archmage::rite`] helpers, the one unsafe
+//! non-temporal store residue in [`archmage::attune`] helpers, the one unsafe
 //! dependency this family retains.
 
 use super::super::{BodySite, EntryBody};
@@ -24,7 +24,7 @@ use crate::kernel::routing::HALF_LANE_PEEL_MIN;
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -58,7 +58,7 @@ pub fn mul_add_gfni<const NATIVE: bool>(
 /// The `mul_add` body over equal-length slices, instantiated per [`BodySite`]:
 /// [`EntryBody`] for this file's entry, [`super::PeelBody`] for the blocked
 /// kernels' remainder seam `brem_gfni` and the 512-bit entries' peels.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 pub(in crate::kernel::x86::gf8) fn mul_add_gfni_impl<const NATIVE: bool, S: BodySite>(
     dst: &mut [u8],
     coeff: Prepared,
@@ -115,7 +115,7 @@ pub(in crate::kernel::x86::gf8) fn mul_add_gfni_impl<const NATIVE: bool, S: Body
 
 /// `dst = coeff * dst` over 32-byte lanes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -127,7 +127,7 @@ pub fn mul_assign_gfni<const NATIVE: bool>(
 /// The `mul_assign` body over one slice, instantiated per [`BodySite`]:
 /// [`EntryBody`] for this file's entry, [`super::PeelBody`] for the 512-bit
 /// entry's alignment peels.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 pub(in crate::kernel::x86::gf8) fn mul_assign_gfni_impl<const NATIVE: bool, S: BodySite>(
     dst: &mut [u8],
     coeff: Prepared,
@@ -171,7 +171,7 @@ pub(in crate::kernel::x86::gf8) fn mul_assign_gfni_impl<const NATIVE: bool, S: B
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_gfni<const NATIVE: bool>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -214,7 +214,7 @@ pub fn mul_into_gfni<const NATIVE: bool>(
 /// Loads and the sub-tile stores are reference-based; only the tile stores
 /// run through the crate's streaming-store primitive, which is the residue
 /// this body keeps.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 #[allow(unsafe_code)]
 pub(in crate::kernel::x86::gf8) fn mul_into_gfni_impl<
     const NATIVE: bool,

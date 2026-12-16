@@ -770,6 +770,19 @@ macro_rules! fallback_entry {
             $crate::kernel::fallback::canonicalize_assign::<Self>(dst)
         }
     };
+    (row dot_product) => {
+        #[inline]
+        fn dot_product(
+            _proof: $crate::field::dispatch::RawDispatch,
+            a: &[u8],
+            b: &[u8],
+        ) -> $crate::field::Elem<Self>
+        where
+            Self: $crate::field::FieldBuffer,
+        {
+            $crate::kernel::scalar::dot_product::<Self>(a, b)
+        }
+    };
 
     (storage backend) => {
         #[inline]
@@ -1120,6 +1133,16 @@ macro_rules! fallback_entry {
             dst: &mut [u8],
         ) {
             $crate::kernel::fallback::canonicalize_assign::<F>(dst)
+        }
+    };
+    (storage dot_product) => {
+        #[inline]
+        fn dot_product<F: $crate::field::extension::storage::StorageRow<B, D, Self>>(
+            _proof: $crate::field::dispatch::RawDispatch,
+            a: &[u8],
+            b: &[u8],
+        ) -> $crate::field::Elem<F> {
+            $crate::kernel::scalar::dot_product::<F>(a, b)
         }
     };
 }

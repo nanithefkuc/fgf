@@ -49,7 +49,7 @@ fn tables(c: u8, p: u8) -> ([u8; 32], [u8; 32]) {
 /// Panics unless `dst` and `src` have equal lengths, or when `p` exceeds
 /// 127.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], c: u8, p: u8) {
     assert!(p <= 127, "residue byte: modulus {p} exceeds 127");
     assert_eq!(
@@ -93,7 +93,7 @@ pub fn mul_into_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], c
 /// Panics unless `dst` and `src` have equal lengths, or when `p` exceeds
 /// 127.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], c: u8, p: u8) {
     assert!(p <= 127, "residue byte: modulus {p} exceeds 127");
     assert_eq!(
@@ -157,7 +157,7 @@ pub fn mul_add_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], c:
 /// Panics when `p` exceeds 127, or if `dst` holds a partial byte lane
 /// (unreachable: every byte is a lane).
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], c: u8, p: u8) {
     assert!(p <= 127, "residue byte: modulus {p} exceeds 127");
     let (lo, hi) = tables(c, p);

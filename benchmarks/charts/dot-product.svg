@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="632" viewBox="0 0 920 632">
+<title>Vector dot_product 4096-byte row throughput (GiB/s, higher is better)</title>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="sans-serif" font-size="12" fill="#111">
+<text x="15" y="20">ops::dot_product throughput (4096-byte rows; GiB/s = row bytes per second / 2^30, higher is better)</text>
+<rect x="15" y="32" width="12" height="12" fill="#94a3b8"/>
+<text x="33" y="43">Willow Cove before (v4x)</text>
+<rect x="325" y="32" width="12" height="12" fill="#2563eb"/>
+<text x="343" y="43">Willow Cove after (v4x)</text>
+<rect x="15" y="50" width="12" height="12" fill="#cbd5e1"/>
+<text x="33" y="61">Golden Cove before (v3_gfni_crypto)</text>
+<rect x="325" y="50" width="12" height="12" fill="#d97706"/>
+<text x="343" y="61">Golden Cove after (v3_gfni_crypto)</text>
+<path d="M170.00 78V617" stroke="#e2e8f0"/>
+<text x="170.00" y="74">0.0</text>
+<path d="M306.00 78V617" stroke="#e2e8f0"/>
+<text x="306.00" y="74">20.0</text>
+<path d="M442.00 78V617" stroke="#e2e8f0"/>
+<text x="442.00" y="74">40.1</text>
+<path d="M578.00 78V617" stroke="#e2e8f0"/>
+<text x="578.00" y="74">60.1</text>
+<path d="M714.00 78V617" stroke="#e2e8f0"/>
+<text x="714.00" y="74">80.2</text>
+<path d="M850.00 78V617" stroke="#e2e8f0"/>
+<text x="850.00" y="74">100.2</text>
+<text x="15" y="120">gf8-aes</text>
+<rect x="170" y="86" width="4.12" height="12" fill="#94a3b8"/>
+<text x="179.12" y="96" font-size="10">0.6</text>
+<rect x="170" y="101" width="591.30" height="12" fill="#2563eb"/>
+<text x="766.30" y="111" font-size="10">87.2</text>
+<rect x="170" y="116" width="8.09" height="12" fill="#cbd5e1"/>
+<text x="183.09" y="126" font-size="10">1.2</text>
+<rect x="170" y="131" width="466.38" height="12" fill="#d97706"/>
+<text x="641.38" y="141" font-size="10">68.7</text>
+<text x="15" y="196">gf8-rs</text>
+<rect x="170" y="162" width="4.13" height="12" fill="#94a3b8"/>
+<text x="179.13" y="172" font-size="10">0.6</text>
+<rect x="170" y="177" width="374.14" height="12" fill="#2563eb"/>
+<text x="549.14" y="187" font-size="10">55.1</text>
+<rect x="170" y="192" width="8.02" height="12" fill="#cbd5e1"/>
+<text x="183.02" y="202" font-size="10">1.2</text>
+<rect x="170" y="207" width="390.70" height="12" fill="#d97706"/>
+<text x="565.70" y="217" font-size="10">57.6</text>
+<text x="15" y="272">gf16-rijndael</text>
+<rect x="170" y="238" width="1.90" height="12" fill="#94a3b8"/>
+<text x="176.90" y="248" font-size="10">0.3</text>
+<rect x="170" y="253" width="437.55" height="12" fill="#2563eb"/>
+<text x="612.55" y="263" font-size="10">64.5</text>
+<rect x="170" y="268" width="4.00" height="12" fill="#cbd5e1"/>
+<text x="179.00" y="278" font-size="10">0.6</text>
+<rect x="170" y="283" width="357.62" height="12" fill="#d97706"/>
+<text x="532.62" y="293" font-size="10">52.7</text>
+<text x="15" y="348">m31</text>
+<rect x="170" y="314" width="3.68" height="12" fill="#94a3b8"/>
+<text x="178.68" y="324" font-size="10">0.5</text>
+<rect x="170" y="329" width="135.64" height="12" fill="#2563eb"/>
+<text x="310.64" y="339" font-size="10">20.0</text>
+<rect x="170" y="344" width="9.85" height="12" fill="#cbd5e1"/>
+<text x="184.85" y="354" font-size="10">1.5</text>
+<rect x="170" y="359" width="157.51" height="12" fill="#d97706"/>
+<text x="332.51" y="369" font-size="10">23.2</text>
+<text x="15" y="424">goldilocks</text>
+<rect x="170" y="390" width="11.13" height="12" fill="#94a3b8"/>
+<text x="186.13" y="400" font-size="10">1.6</text>
+<rect x="170" y="405" width="62.98" height="12" fill="#2563eb"/>
+<text x="237.98" y="415" font-size="10">9.3</text>
+<rect x="170" y="420" width="25.55" height="12" fill="#cbd5e1"/>
+<text x="200.55" y="430" font-size="10">3.8</text>
+<rect x="170" y="435" width="58.98" height="12" fill="#d97706"/>
+<text x="233.98" y="445" font-size="10">8.7</text>
+<text x="15" y="500">qm31</text>
+<rect x="170" y="466" width="5.15" height="12" fill="#94a3b8"/>
+<text x="180.15" y="476" font-size="10">0.8</text>
+<rect x="170" y="481" width="77.68" height="12" fill="#2563eb"/>
+<text x="252.68" y="491" font-size="10">11.4</text>
+<rect x="170" y="496" width="10.79" height="12" fill="#cbd5e1"/>
+<text x="185.79" y="506" font-size="10">1.6</text>
+<rect x="170" y="511" width="97.14" height="12" fill="#d97706"/>
+<text x="272.14" y="521" font-size="10">14.3</text>
+<text x="15" y="576">residue-1000000007</text>
+<rect x="170" y="542" width="7.60" height="12" fill="#94a3b8"/>
+<text x="182.60" y="552" font-size="10">1.1</text>
+<rect x="170" y="557" width="36.64" height="12" fill="#2563eb"/>
+<text x="211.64" y="567" font-size="10">5.4</text>
+<rect x="170" y="572" width="16.84" height="12" fill="#cbd5e1"/>
+<text x="191.84" y="582" font-size="10">2.5</text>
+<rect x="170" y="587" width="33.68" height="12" fill="#d97706"/>
+<text x="208.68" y="597" font-size="10">5.0</text>
+</g>
+</svg>

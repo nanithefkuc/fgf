@@ -21,7 +21,7 @@ use crate::kernel::routing::SCATTER_PEEL_MIN;
 /// Panics unless `src.len() == row_len` and `rows` holds `coeffs.len()` rows
 /// of `row_len` bytes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_avx512(
     _token: archmage::X64V4xToken,
     rows: &mut [u8],
@@ -59,7 +59,7 @@ struct Group<const N: usize> {
 /// zero coefficients leave gaps, so the rows are not adjacent — which is the
 /// residue this body keeps.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn mul_add_scatter_impl(rows: &mut [u8], coeffs: &(impl Coeffs + ?Sized), src: &[u8]) {
     let base = rows.as_mut_ptr();
     let row_len = src.len();
@@ -136,7 +136,7 @@ fn mul_add_scatter_impl(rows: &mut [u8], coeffs: &(impl Coeffs + ?Sized), src: &
 /// Residue: the rows are addressed as runtime offsets into one region, staged
 /// and bounded by [`mul_add_scatter_impl`].
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn scatter_rows4(group: &Group<4>, coeffs: &(impl Coeffs + ?Sized), src: &[u8]) {
     let ptrs = &group.ptrs;
     let factors = [
@@ -224,7 +224,7 @@ fn scatter_rows4(group: &Group<4>, coeffs: &(impl Coeffs + ?Sized), src: &[u8]) 
 ///
 /// Residue: as [`scatter_rows4`].
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn scatter_rows2(group: &Group<2>, coeffs: &(impl Coeffs + ?Sized), src: &[u8]) {
     let ptrs = &group.ptrs;
     let factors = [bfactor_avx512(group.maps[0]), bfactor_avx512(group.maps[1])];
@@ -308,7 +308,7 @@ fn scatter_rows2(group: &Group<2>, coeffs: &(impl Coeffs + ?Sized), src: &[u8]) 
 /// Residue: the rows arrive as runtime offsets into one region, staged and
 /// bounded by the caller; `start..end` lies within `0..=src.len()`.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn scatter_span<const N: usize>(
     group: &Group<N>,
     coeffs: &(impl Coeffs + ?Sized),

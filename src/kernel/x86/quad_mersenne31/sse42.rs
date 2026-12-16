@@ -26,7 +26,7 @@ use crate::kernel::x86::mersenne31::{P, min_chain_sse42};
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "quad_mersenne31::add_assign_sse42",
@@ -68,7 +68,7 @@ pub fn add_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "quad_mersenne31::sub_assign_sse42",
@@ -110,7 +110,7 @@ pub fn sub_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_scalar_sse42(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -149,7 +149,7 @@ pub fn add_assign_scalar_sse42(
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_scalar_sse42(
     _token: archmage::X64V2Token,
     dst: &mut [u8],

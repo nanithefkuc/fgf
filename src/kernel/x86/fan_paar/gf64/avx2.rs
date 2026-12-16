@@ -23,7 +23,7 @@ struct Lanes {
     swap4: __m256i,
 }
 
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn lanes(coeff: Elem<FanPaar64Field>) -> Lanes {
     let [c0, c1] = coeff.to_components();
     let a_coeff = c0;
@@ -39,7 +39,7 @@ fn lanes(coeff: Elem<FanPaar64Field>) -> Lanes {
 }
 
 /// `coeff * src` for one 32-byte lane, given the precomputed fp32 sub-scales.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn scale(x: __m256i, lanes: &Lanes) -> __m256i {
     // even fp32 lanes ← a·x, odd fp32 lanes ← b·x.
     let xa = scale_fan_paar32_avx2(x, &lanes.a);
@@ -58,7 +58,7 @@ fn scale(x: __m256i, lanes: &Lanes) -> __m256i {
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -96,7 +96,7 @@ pub fn mul_add_avx2(
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: Elem<FanPaar64Field>) {
     assert!(
         dst.len().is_multiple_of(8),
@@ -117,7 +117,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: Elem
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],

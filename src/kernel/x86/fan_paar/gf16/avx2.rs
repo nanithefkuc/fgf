@@ -12,7 +12,7 @@ use crate::kernel::x86::gf16::{nibble_ssse3, scale_ssse3};
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -62,7 +62,7 @@ pub fn mul_add_avx2(
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], tables: &FpTowerTables) {
     assert!(
         dst.len().is_multiple_of(2),
@@ -90,7 +90,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], tables: &Fp
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],

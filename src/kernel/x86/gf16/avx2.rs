@@ -42,7 +42,7 @@ pub(crate) struct NibbleAvx2 {
 ///
 /// Generic over [`NibbleFactors`] so the GF(2^16) (AES-base) and Fan–Paar
 /// (`fp8`-base) towers share this loader and the [`scale_avx2`] core.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 pub(crate) fn nibble_avx2<T: NibbleFactors>(tables: &T) -> NibbleAvx2 {
     let mut lo = [_mm256_setzero_si256(); 4];
     let mut hi = [_mm256_setzero_si256(); 4];
@@ -60,7 +60,7 @@ pub(crate) fn nibble_avx2<T: NibbleFactors>(tables: &T) -> NibbleAvx2 {
 }
 
 /// Split `value` into its low and high nibbles, both as byte indices.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn split(value: __m256i, nibble: __m256i) -> (__m256i, __m256i) {
     (
         _mm256_and_si256(value, nibble),
@@ -69,7 +69,7 @@ fn split(value: __m256i, nibble: __m256i) -> (__m256i, __m256i) {
 }
 
 /// One base-field byte multiply: two table lookups over pre-split nibbles.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn lookup(lo: __m256i, hi: __m256i, split: (__m256i, __m256i)) -> __m256i {
     _mm256_xor_si256(
         _mm256_shuffle_epi8(lo, split.0),
@@ -82,7 +82,7 @@ fn lookup(lo: __m256i, hi: __m256i, split: (__m256i, __m256i)) -> __m256i {
 /// The even and odd contributions are summed *before* masking rather than
 /// after: `AND` distributes over `XOR`, so grouping by lane parity halves the
 /// mask operations relative to grouping by direct/crossed.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(crate) fn scale_avx2(src: __m256i, tables: &NibbleAvx2) -> __m256i {
     let swapped = _mm256_shuffle_epi8(src, tables.swap);
     let direct = split(src, tables.nibble);
@@ -106,7 +106,7 @@ pub(crate) fn scale_avx2(src: __m256i, tables: &NibbleAvx2) -> __m256i {
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -150,7 +150,7 @@ pub fn mul_add_avx2(
 /// `dst = coeff * dst` with `PSHUFB` lookups over 32-byte lanes.
 ///
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], tables: &TowerTables) {
     check_elements("gf16::mul_assign_avx2", dst.len());
     let vectors = nibble_avx2(tables);
@@ -183,7 +183,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], tables: &To
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -217,7 +217,7 @@ pub fn mul_into_avx2(
 /// through the [`nt_split`] peel in [`mul_into_avx2`], which starts it
 /// on a 32-byte boundary, and the caller issues the matching `_mm_sfence`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn mul_into_impl<const NT: bool>(dst: &mut [u8], tables: &TowerTables, src: &[u8]) {
     let vectors = nibble_avx2(tables);
     let (dst_lanes, dst_rest) = dst.as_chunks_mut::<32>();
@@ -262,7 +262,7 @@ fn mul_into_impl<const NT: bool>(dst: &mut [u8], tables: &TowerTables, src: &[u8
 /// # Panics
 /// As [`mul_add_scatter_gfni`](super::mul_add_scatter_gfni).
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_avx2(
     token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -317,7 +317,7 @@ pub fn mul_add_scatter_avx2(
 /// The executing CPU must provide AVX2, `rows.len()` must be at least
 /// `coeffs.len() * row_len`, and `src.len()` must equal `row_len`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 unsafe fn scatter_rows(
     token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -409,7 +409,7 @@ unsafe fn scatter_rows(
 /// The tower product needs one multiply by the *constant* `DELTA`, which —
 /// unlike the two varying-operand products around it — does have a nibble
 /// table. Two shuffles beat eight shift/reduce rounds.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn scale_delta(v: __m256i, lo: __m256i, hi: __m256i, nibble: __m256i) -> __m256i {
     _mm256_xor_si256(
         _mm256_shuffle_epi8(lo, _mm256_and_si256(v, nibble)),
@@ -427,7 +427,7 @@ fn scale_delta(v: __m256i, lo: __m256i, hi: __m256i, nibble: __m256i) -> __m256i
 ///
 /// # Panics
 /// Panics unless all three buffers match in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx2(
     token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -490,7 +490,7 @@ pub fn mul_elementwise_avx2(
 ///
 /// # Panics
 /// Panics if the slices differ in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx2(
     token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -538,4 +538,63 @@ pub fn mul_elementwise_assign_avx2(
     }
     // AVX2 implies SSSE3, and the remainders keep equal lengths.
     mul_elementwise_assign_ssse3(token.v2(), dst_rest, src_rest, delta, reduction);
+}
+
+/// Inner product `sum(a[i] * b[i])` over interleaved `GF(2^16)` elements, AVX2.
+///
+/// Accumulates `[ac, bd]` and `[ad, bc]` separately over 32-byte lanes and
+/// folds the `DELTA * bd` reduction once horizontally before combining with
+/// the sub-32-byte SSSE3 tail.
+///
+/// # Panics
+/// Panics if the slices differ in length or contain a partial element.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx2(
+    token: archmage::X64V3Token,
+    a: &[u8],
+    b: &[u8],
+    delta: &'static ScaleTable,
+    reduction: u8,
+) -> u16 {
+    check_elements("gf16::dot_product_avx2", a.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "gf16::dot_product_avx2: a is {} bytes but b is {} bytes",
+        a.len(),
+        b.len(),
+    );
+    if a.len() < 32 {
+        return super::ssse3::dot_product_ssse3(token.v2(), a, b, delta, reduction);
+    }
+    let swap = swap_mask_avx2();
+    let mut direct_acc = _mm256_setzero_si256();
+    let mut crossed_acc = _mm256_setzero_si256();
+    let (a_lanes, a_rest) = a.as_chunks::<32>();
+    let (b_lanes, b_rest) = b.as_chunks::<32>();
+    for (x_lane, y_lane) in a_lanes.iter().zip(b_lanes) {
+        let x = _mm256_loadu_si256(x_lane);
+        let y = _mm256_loadu_si256(y_lane);
+        direct_acc = _mm256_xor_si256(direct_acc, gf8::multiply_vectors_avx2(x, y, reduction));
+        crossed_acc = _mm256_xor_si256(
+            crossed_acc,
+            gf8::multiply_vectors_avx2(x, _mm256_shuffle_epi8(y, swap), reduction),
+        );
+    }
+    let direct_half = _mm_xor_si128(
+        _mm256_castsi256_si128(direct_acc),
+        _mm256_extracti128_si256::<1>(direct_acc),
+    );
+    let crossed_half = _mm_xor_si128(
+        _mm256_castsi256_si128(crossed_acc),
+        _mm256_extracti128_si256::<1>(crossed_acc),
+    );
+    let [ac, bd] = super::ssse3::hxor_128_to_pair(direct_half);
+    let [ad, bc] = super::ssse3::hxor_128_to_pair(crossed_half);
+    let delta_bd = delta.lo[usize::from(bd & 0x0f)] ^ delta.hi[usize::from(bd >> 4)];
+    let mut sum = u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd]);
+    if !a_rest.is_empty() {
+        sum ^= super::ssse3::dot_product_ssse3(token.v2(), a_rest, b_rest, delta, reduction);
+    }
+    sum
 }

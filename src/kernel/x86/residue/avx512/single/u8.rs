@@ -30,7 +30,7 @@ use super::src_tail_avx512;
 /// Panics unless `dst` and `src` have equal lengths, or when `p` is zero
 /// or exceeds 127.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(_token: archmage::X64V4Token, dst: &mut [u8], src: &[u8], c: u8, p: u8) {
     assert!(p <= 127, "residue u8: modulus {p} exceeds 127");
     assert_eq!(
@@ -78,7 +78,7 @@ pub fn mul_into_avx512(_token: archmage::X64V4Token, dst: &mut [u8], src: &[u8],
 /// Panics unless `dst` and `src` have equal lengths, or when `p` is zero
 /// or exceeds 127.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(_token: archmage::X64V4Token, dst: &mut [u8], src: &[u8], c: u8, p: u8) {
     assert!(p <= 127, "residue u8: modulus {p} exceeds 127");
     assert_eq!(
@@ -143,7 +143,7 @@ pub fn mul_add_avx512(_token: archmage::X64V4Token, dst: &mut [u8], src: &[u8], 
 ///
 /// Panics when `p` is zero or exceeds 127.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx512(_token: archmage::X64V4Token, dst: &mut [u8], c: u8, p: u8) {
     assert!(p <= 127, "residue u8: modulus {p} exceeds 127");
     let (lo_table, hi_table) = tables(c, p);
@@ -172,7 +172,7 @@ pub fn mul_assign_avx512(_token: archmage::X64V4Token, dst: &mut [u8], c: u8, p:
 }
 
 /// Nibble products `lo[i] = c*i mod P` and `hi[i] = c*16*i mod P`.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn tables(c: u8, p: u8) -> (__m128i, __m128i) {
     let indices = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     let modulus = _mm512_set1_epi32(i32::from(p));
@@ -186,7 +186,7 @@ fn tables(c: u8, p: u8) -> (__m128i, __m128i) {
 }
 
 /// Reduce products below `2^16` through a reciprocal with one correction.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn table_residues(products: __m512i, reciprocal: __m512i, modulus: __m512i) -> __m128i {
     // The largest product is `255 * 16 * 15 < 2^16`. Its reciprocal
     // product fits u32, and the quotient undershoots by at most one.

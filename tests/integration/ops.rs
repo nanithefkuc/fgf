@@ -387,6 +387,12 @@ fn check_single_row_ops<F: FieldBuffer>(len: usize, coeffs: &[Elem<F>], seed: u6
     oracle_mul_elementwise::<F>(&mut want, &dst0, &src);
     assert_eq!(got, want, "{tag}: mul_elementwise_assign at {len}");
 
+    assert_eq!(
+        ops::dot_product::<F>(&src, &other),
+        oracle_dot_product::<F>(&src, &other),
+        "{tag}: dot_product at {len}"
+    );
+
     for &coeff in coeffs {
         // Accumulate, raw and prepared.
         let mut got = dst0.clone();
@@ -4735,4 +4741,62 @@ fn horner_lanes_into_matches_scalar_across_families() {
     check_horner_lanes_matches_scalar::<FiniteField<2, 16, Extension<Rijndael16, 2>>>();
     check_horner_lanes_matches_scalar::<Mersenne31>();
     check_horner_lanes_matches_scalar::<Goldilocks>();
+}
+
+fn check_dot_product_sweep<F: FieldBuffer>(counts: &[usize], seed: u64) {
+    assert_eq!(
+        ops::dot_product::<F>(&[], &[]),
+        Elem::<F>::ZERO,
+        "{}: empty dot_product",
+        F::NAME
+    );
+    for &count in counts {
+        let len = count * F::BYTES;
+        let a = noise(len, seed ^ (count as u64).wrapping_mul(0x9e37));
+        let b = noise(len, seed ^ (count as u64).wrapping_mul(0xbf58));
+        assert_eq!(
+            ops::dot_product::<F>(&a, &b),
+            oracle_dot_product::<F>(&a, &b),
+            "{}: dot_product count {count}",
+            F::NAME
+        );
+    }
+}
+
+#[test]
+fn dot_product_matches_oracle_across_representations() {
+    #[cfg(not(miri))]
+    let counts = [
+        0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1024,
+    ];
+    #[cfg(miri)]
+    let counts = [0, 1, 2, 15, 16, 17, 33, 65];
+    check_dot_product_sweep::<FiniteField<2, 8, Polynomial<AES>>>(&counts, 0xd001);
+    check_dot_product_sweep::<FiniteField<2, 8, Polynomial<RS>>>(&counts, 0xd002);
+    check_dot_product_sweep::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(&counts, 0xd003);
+    check_dot_product_sweep::<FiniteField<2, 8, Cantor<0x11B, 0x20>>>(&counts, 0xd004);
+    check_dot_product_sweep::<Gf16>(&counts, 0xd005);
+    check_dot_product_sweep::<Mersenne31>(&counts, 0xd006);
+    check_dot_product_sweep::<Goldilocks>(&counts, 0xd007);
+    check_dot_product_sweep::<QuadMersenne31>(&counts, 0xd008);
+    check_dot_product_sweep::<ResidueU32>(&counts, 0xd009);
+    check_dot_product_sweep::<Flat4>(&counts, 0xd00a);
+
+    // Gf1 bit-level inner product.
+    for &bits in &[0usize, 1, 7, 64, 65, 523] {
+        let byte_len = bits.div_ceil(8);
+        let a = noise(byte_len, 0xd101 ^ bits as u64);
+        let b = noise(byte_len, 0xd102 ^ bits as u64);
+        let mut want = 0u8;
+        for bit in 0..bits {
+            let av = (a[bit / 8] >> (bit % 8)) & 1;
+            let bv = (b[bit / 8] >> (bit % 8)) & 1;
+            want ^= av & bv;
+        }
+        assert_eq!(
+            ops::bits::dot_product(&a, &b, bits).to_raw(),
+            want,
+            "gf1 bits {bits}"
+        );
+    }
 }

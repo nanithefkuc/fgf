@@ -21,7 +21,7 @@ use crate::kernel::routing::GATHER_PEEL_MIN;
 /// Panics unless `srcs.len() == coeffs.len()` and every source matches `dst`
 /// in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gather_avx512(
     _token: archmage::X64V4xToken,
     dst: &mut [u8],
@@ -55,7 +55,7 @@ pub fn mul_add_gather_avx512(
 
 /// The main register-blocked tile loop: four 64-byte accumulators over whole
 /// tiles, every source folded in before the destination stores.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn gather_tiles(dst: &mut [u8], coeffs: &(impl Coeffs + ?Sized), srcs: &[&[u8]], base: usize) {
     let mut offset = base;
     for dtile in dst.chunks_exact_mut(256) {
@@ -89,7 +89,7 @@ fn gather_tiles(dst: &mut [u8], coeffs: &(impl Coeffs + ?Sized), srcs: &[&[u8]],
 }
 
 /// The single-source AXPY remainder over what no tile covered.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn gather_remainder(dst: &mut [u8], coeffs: &(impl Coeffs + ?Sized), srcs: &[&[u8]], tail: usize) {
     if dst.is_empty() {
         return;

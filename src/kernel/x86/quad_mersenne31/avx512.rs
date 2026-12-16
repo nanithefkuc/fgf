@@ -35,13 +35,13 @@ const SCREEN_LANES: usize = 4;
 
 /// Whether any 32-bit limb of `seen` carries bit 31, the one bit outside
 /// the `0..=p` limb range of [`cmul`] and [`cmul_vec`].
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn any_bit31(seen: __m512i) -> bool {
     _mm512_test_epi32_mask(seen, _mm512_set1_epi32(i32::MIN)) != 0
 }
 
 /// Duplicate each element's imaginary limb into both lanes of its pair.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn dup_im(x: __m512i) -> __m512i {
     _mm512_castps_si512(_mm512_movehdup_ps(_mm512_castsi512_ps(x)))
@@ -50,7 +50,7 @@ fn dup_im(x: __m512i) -> __m512i {
 /// Canonicalize arbitrary raw `u32` lanes below `p` in two unconditional
 /// subtract-and-min steps; every lane value fits `0..=2p + 1`
 /// (`u32::MAX == 2p + 1`).
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn min_chain(x: __m512i, p: __m512i) -> __m512i {
     let u = _mm512_min_epu32(x, _mm512_sub_epi32(x, p));
@@ -58,7 +58,7 @@ fn min_chain(x: __m512i, p: __m512i) -> __m512i {
 }
 
 /// `a + b (mod p)` over sixteen lanes (`0..=p` in, canonical out).
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn addmod(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
     let t = _mm512_add_epi32(a, b);
@@ -70,7 +70,7 @@ fn addmod(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
 /// pairs: the even dwords carry the real part and the odd dwords the
 /// imaginary part, each split against `2^31 ≡ 1 (mod p)` and canonicalized
 /// with the min chain.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn reduce_pair(re: __m512i, im: __m512i, p: __m512i) -> __m512i {
     let hi = _mm512_mask_blend_epi32(
@@ -92,7 +92,7 @@ fn reduce_pair(re: __m512i, im: __m512i, p: __m512i) -> __m512i {
 /// The real lanes accumulate `re*cr + im*(p-ci) ≡ re*cr - im*ci` and the
 /// imaginary lanes `im*cr + re*ci`, both deferred at 64 bits for
 /// [`reduce_pair`].
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn cmul(x: __m512i, cr: __m512i, ci: __m512i, nci: __m512i, p: __m512i) -> __m512i {
     let xi = dup_im(x);
@@ -105,7 +105,7 @@ fn cmul(x: __m512i, cr: __m512i, ci: __m512i, nci: __m512i, p: __m512i) -> __m51
 /// `(ar*br - ai*bi, ar*bi + ai*br)` per element, negating the duplicated
 /// imaginary limbs of `b` by XOR with `p` (exact on `0..=p`) and reducing
 /// the deferred 64-bit accumulators.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn cmul_vec(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
     let ai = dup_im(a);
@@ -121,7 +121,7 @@ fn cmul_vec(a: __m512i, b: __m512i, p: __m512i) -> __m512i {
 /// imaginary product — zero when `ci` is zero, so the negated product
 /// vanishes exactly and the accumulators stay inside [`cmul`]'s proven
 /// range. Both limbs enter canonical.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn coeff_vectors(cr: u32, ci: u32) -> (__m512i, __m512i, __m512i) {
     let nci = if ci == 0 { 0 } else { mersenne31::MODULUS - ci };
     (
@@ -142,7 +142,7 @@ fn coeff_vectors(cr: u32, ci: u32) -> (__m512i, __m512i, __m512i) {
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(
     token: archmage::X64V4Token,
     dst: &mut [u8],
@@ -191,7 +191,7 @@ pub fn mul_into_avx512(
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(
     token: archmage::X64V4Token,
     dst: &mut [u8],
@@ -262,7 +262,7 @@ pub fn mul_add_avx512(
 ///
 /// # Panics
 /// Panics unless all three buffers match in length (whole elements).
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[u8], b: &[u8]) {
     check_equal(
         "quad_mersenne31::mul_elementwise_avx512",
@@ -302,6 +302,78 @@ pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[
     if !dst_tail.is_empty() {
         super::mul_elementwise_avx2(token.v3(), dst_tail, a_tail, b_tail);
     }
+}
+
+/// Inner product `sum(a[i] * b[i])` in `GF((2^31 - 1)^2)`, AVX-512.
+///
+/// Every input limb bit pattern is legal; output `[re, im]` limbs are
+/// canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial element.
+#[allow(clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx512(token: archmage::X64V4Token, a: &[u8], b: &[u8]) -> [u32; 2] {
+    check_equal(
+        "quad_mersenne31::dot_product_avx512",
+        "a",
+        a.len(),
+        "b",
+        b.len(),
+    );
+    check_elem_multiple("quad_mersenne31::dot_product_avx512", a.len(), 8);
+    if a.len() < 64 {
+        return super::dot_product_avx2(token.v3(), a, b);
+    }
+    let p = _mm512_set1_epi32(P);
+    let mut acc0 = _mm512_setzero_si512();
+    let mut acc1 = _mm512_setzero_si512();
+    let (a_pairs, a_rest) = a.as_chunks::<128>();
+    let (b_pairs, b_rest) = b.as_chunks::<128>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<64>();
+        let (b_lanes, _) = b_pair.as_chunks::<64>();
+        let mut va0 = _mm512_loadu_si512(&a_lanes[0]);
+        let mut vb0 = _mm512_loadu_si512(&b_lanes[0]);
+        let mut va1 = _mm512_loadu_si512(&a_lanes[1]);
+        let mut vb1 = _mm512_loadu_si512(&b_lanes[1]);
+        let seen = _mm512_or_si512(_mm512_or_si512(va0, vb0), _mm512_or_si512(va1, vb1));
+        if any_bit31(seen) {
+            va0 = min_chain(va0, p);
+            vb0 = min_chain(vb0, p);
+            va1 = min_chain(va1, p);
+            vb1 = min_chain(vb1, p);
+        }
+        acc0 = addmod(acc0, cmul_vec(va0, vb0, p), p);
+        acc1 = addmod(acc1, cmul_vec(va1, vb1, p), p);
+    }
+    let mut acc = addmod(acc0, acc1, p);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<64>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<64>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let mut va = _mm512_loadu_si512(a_lane);
+        let mut vb = _mm512_loadu_si512(b_lane);
+        if any_bit31(_mm512_or_si512(va, vb)) {
+            va = min_chain(va, p);
+            vb = min_chain(vb, p);
+        }
+        acc = addmod(acc, cmul_vec(va, vb, p), p);
+    }
+    let mut lanes = [0u8; 64];
+    _mm512_storeu_si512(&mut lanes, acc);
+    let tail = if a_tail.is_empty() {
+        [0u32; 2]
+    } else {
+        super::dot_product_avx2(token.v3(), a_tail, b_tail)
+    };
+    let mut re = u64::from(tail[0]);
+    let mut im = u64::from(tail[1]);
+    for chunk in lanes.chunks_exact(8) {
+        re += u64::from(u32::from_le_bytes(chunk[..4].try_into().unwrap()));
+        im += u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+    }
+    let p64 = u64::from(mersenne31::MODULUS);
+    [(re % p64) as u32, (im % p64) as u32]
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +420,7 @@ fn tail_butterfly(low: &mut [u8], high: &mut [u8], tw: Elem<QuadMersenne31>) {
 /// coefficient broadcasts at most `p - 1`. The deferred complex product
 /// and the single-step add and borrow-aware subtract complete both
 /// outputs, matching the AVX2 stage limb for limb.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn butterfly_lanes(
     u_raw: __m512i,
@@ -382,7 +454,7 @@ fn butterfly_lanes(
 /// Both raw elements canonicalize through the full min chain — the
 /// subtract must see limbs below `p` — and the single-step add and
 /// subtract complete both outputs.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn butterfly_lanes_unit(u_raw: __m512i, v_raw: __m512i, p: __m512i) -> (__m512i, __m512i) {
     let u = min_chain(u_raw, p);
@@ -405,7 +477,7 @@ fn butterfly_lanes_unit(u_raw: __m512i, v_raw: __m512i, p: __m512i) -> (__m512i,
 /// at `b == 0`. The single-step add and subtract stay exact there: the
 /// wrapped `u − p` regains `u` when its `+p` fixup crosses `2^32`, so the
 /// product limb needs no extra reduction.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 fn butterfly_lanes_imag(
     u_raw: __m512i,
@@ -457,7 +529,7 @@ fn butterfly_lanes_imag(
 /// `half` is zero, or if `rows.len()` is not a whole number of
 /// `2 * half * row_len`-byte blocks.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn butterfly_dit_stage_avx512(
     _token: archmage::X64V4Token,
     rows: &mut [u8],

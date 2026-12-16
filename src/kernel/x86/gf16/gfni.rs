@@ -14,7 +14,11 @@ mod matrix;
 mod scatter;
 mod single;
 
-pub use elementwise::{horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni};
+#[cfg(feature = "simd512")]
+pub(super) use elementwise::aes_mul_byte;
+pub use elementwise::{
+    dot_product_gfni, horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni,
+};
 pub use gather::mul_add_gather_gfni;
 pub use matrix::{
     mul_add_matrix_gfni, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
@@ -30,7 +34,7 @@ use core::arch::x86_64::*;
 ///
 /// The exchange is the caller's job so that the multi-row kernels can shuffle
 /// once and reuse the result for every destination row.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scale_gfni(src: __m256i, swapped: __m256i, same: __m256i, cross: __m256i) -> __m256i {
     _mm256_xor_si256(
         _mm256_gf2p8mul_epi8(src, same),

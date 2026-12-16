@@ -25,7 +25,7 @@ use crate::kernel::routing::{MATRIX_PEEL_MIN, MATRIX_RESOLVE_MIN};
 /// every term supplies a `row_len`-byte source. Coefficient counts per term
 /// are the provider's contract.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_avx512_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V4xToken,
     rows: &mut [u8],
@@ -58,7 +58,7 @@ pub fn mul_add_matrix_avx512_with<M: Matrix<Prepared> + ?Sized>(
 /// # Panics
 /// As [`mul_add_matrix_avx512_with`].
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_avx512_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V4xToken,
     rows: &mut [u8],
@@ -101,7 +101,7 @@ pub fn mul_into_matrix_avx512_with<M: Matrix<Prepared> + ?Sized>(
 /// The first block ends where row 0 reaches a 64-byte boundary, so later
 /// blocks start aligned in every row whose pitch is a multiple of 64.
 /// Otherwise the row groups run over whole rows.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn mul_add_matrix_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     rows: &mut [u8],
     row_len: usize,
@@ -116,7 +116,7 @@ fn mul_add_matrix_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 }
 
 /// Column-blocked or whole-row resolved matrix walk.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 #[inline(never)]
 fn matrix_long<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     rows: &mut [u8],
@@ -150,7 +150,7 @@ fn aligned_head(first: *const u8, pitch: usize) -> usize {
 /// `block_start..block_start + block_len` span of each of `nrows` rows that
 /// sit `pitch` bytes apart, against sources that span the block.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
     rows: &mut [u8],
     pitch: usize,
@@ -221,7 +221,7 @@ fn matrix_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIREC
 }
 
 /// Provider-generic four-row fold.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_rows4<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
     ptrs: [*mut u8; 4],
     row_len: usize,
@@ -259,7 +259,7 @@ fn matrix_rows4<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIREC
 }
 
 /// Provider-generic two-row fold.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_rows2<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
     ptrs: [*mut u8; 2],
     row_len: usize,
@@ -298,7 +298,7 @@ fn matrix_rows2<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIREC
 
 /// Provider-generic one-row fold.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_rows1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
     ptr: *mut u8,
     row_len: usize,
@@ -349,7 +349,7 @@ fn matrix_rows1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIREC
 
 /// Provider-generic four-row tile.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_tile4<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptrs: [*mut u8; 4],
     tile: usize,
@@ -420,7 +420,7 @@ fn rows_tile4<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 
 /// Provider-generic four-row lane.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_lane4<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptrs: [*mut u8; 4],
     tile: usize,
@@ -468,7 +468,7 @@ fn rows_lane4<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 
 /// Provider-generic two-row tile.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_tile2<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptrs: [*mut u8; 2],
     tile: usize,
@@ -532,7 +532,7 @@ fn rows_tile2<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 
 /// Provider-generic two-row lane.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_lane2<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptrs: [*mut u8; 2],
     tile: usize,
@@ -580,7 +580,7 @@ fn rows_lane2<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 
 /// One row by one 256-byte tile.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_tile1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptr: *mut u8,
     tile: usize,
@@ -629,7 +629,7 @@ fn rows_tile1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 
 /// One row by one 64-byte lane.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_lane1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptr: *mut u8,
     tile: usize,
@@ -676,7 +676,7 @@ fn rows_lane1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 /// policy; every later chunk accumulates into what the earlier ones wrote.
 /// `head <= vector_len`.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_resolved<M: Matrix<Prepared> + ?Sized, const ROWS: usize, const OVERWRITE: bool>(
     ptrs: [*mut u8; ROWS],
     head: usize,
@@ -762,7 +762,7 @@ fn rows_resolved<M: Matrix<Prepared> + ?Sized, const ROWS: usize, const OVERWRIT
 /// staged them asserted each row in-bounds and pairwise disjoint, and
 /// `rows_resolved` asserted every staged source spans at least `end` bytes.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn rows_body<const ROWS: usize, const OVERWRITE: bool>(
     ptrs: [*mut u8; ROWS],
     head: usize,
@@ -956,7 +956,7 @@ fn rows_body<const ROWS: usize, const OVERWRITE: bool>(
 /// for contiguous rows), `tile` is the vector-covered prefix, and only one
 /// tail borrow is live at a time.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_tail<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptrs: &[*mut u8],
     row_len: usize,
@@ -1004,7 +1004,7 @@ fn matrix_tail<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 /// pairwise disjoint, and every term supplies a `row_len`-byte source.
 /// Coefficient counts per term are the provider's contract.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_at_avx512_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V4xToken,
     dst: &mut [u8],
@@ -1033,7 +1033,7 @@ pub fn mul_add_matrix_at_avx512_with<M: Matrix<Prepared> + ?Sized>(
 /// As [`mul_add_matrix_at_avx512_with`], except an empty term list still
 /// writes the zeroed sum.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_at_avx512_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V4xToken,
     dst: &mut [u8],
@@ -1066,7 +1066,7 @@ pub fn mul_into_matrix_at_avx512_with<M: Matrix<Prepared> + ?Sized>(
 /// Scattered matrix walk: the same column blocking as
 /// [`mul_add_matrix_impl`], with each row starting at an arbitrary disjoint
 /// offset and the first block aligning the first row.
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn mul_add_matrix_at_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     dst: &mut [u8],
     row_len: usize,
@@ -1095,7 +1095,7 @@ fn mul_add_matrix_at_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 /// Residue: the rows are addressed at runtime offsets the caller proved
 /// in-bounds and pairwise disjoint, which no safe primitive expresses.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_at_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
     dst: &mut [u8],
     row_len: usize,
@@ -1168,7 +1168,7 @@ fn matrix_at_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DI
 /// # Panics
 /// Panics unless every destination and source slice has equal length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_rows_avx512_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V4xToken,
     dsts: &mut [&mut [u8]],
@@ -1195,7 +1195,7 @@ pub fn mul_add_matrix_rows_avx512_with<M: Matrix<Prepared> + ?Sized>(
 /// # Panics
 /// Panics unless every destination and source slice has equal length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_rows_avx512_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V4xToken,
     dsts: &mut [&mut [u8]],
@@ -1223,7 +1223,7 @@ pub fn mul_into_matrix_rows_avx512_with<M: Matrix<Prepared> + ?Sized>(
     mul_matrix_rows_impl::<M, true>(dsts, row_len, terms);
 }
 
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn mul_matrix_rows_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     dsts: &mut [&mut [u8]],
     row_len: usize,
@@ -1249,7 +1249,7 @@ fn mul_matrix_rows_impl<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
 /// Residue: stages raw `*mut u8` pointers for each group's slices into the
 /// shared `matrix_rows4`/`matrix_rows2`/`matrix_rows1` bodies.
 #[allow(unsafe_code)]
-#[archmage::rite(v4x, import_intrinsics)]
+#[archmage::attune(v4x, import_intrinsics)]
 fn matrix_rows_block<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIRECT: bool>(
     dsts: &mut [&mut [u8]],
     row_len: usize,

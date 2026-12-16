@@ -34,7 +34,7 @@ const fn pack_word_d(w: i16) -> i32 {
 /// Panics unless `rows` holds at least `nrows` rows of `row_len` bytes,
 /// every term supplies `nrows` coefficients, and every source is `row_len`
 /// bytes.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_gfni<E>(
     token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -65,7 +65,7 @@ pub fn mul_add_matrix_gfni<E>(
 /// # Panics
 /// Panics when row geometry overflows or the destination cannot hold the
 /// requested rows.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -83,7 +83,7 @@ pub fn mul_add_matrix_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
 /// # Panics
 /// Panics when row geometry overflows or the destination cannot hold the
 /// requested rows.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -95,7 +95,7 @@ pub fn mul_into_matrix_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
 }
 
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn mul_matrix_contiguous_gfni<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     rows: &mut [u8],
     row_len: usize,
@@ -187,7 +187,7 @@ fn mul_matrix_contiguous_gfni<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Si
 /// # Panics
 /// Panics unless every destination and source slice shares the same even byte
 /// length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_rows_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V3GfniCryptoToken,
     dsts: &mut [&mut [u8]],
@@ -201,7 +201,7 @@ pub fn mul_add_matrix_rows_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
 /// # Panics
 /// Panics unless every destination and source slice shares the same even byte
 /// length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_rows_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V3GfniCryptoToken,
     dsts: &mut [&mut [u8]],
@@ -211,7 +211,7 @@ pub fn mul_into_matrix_rows_gfni_with<M: Matrix<TowerCoeff> + ?Sized>(
 }
 
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn mul_matrix_rows_gfni<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     dsts: &mut [&mut [u8]],
     terms: &M,
@@ -299,7 +299,7 @@ fn mul_matrix_rows_gfni<const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
 /// `rows[m]`, every term must supply more than `first + N - 1` coefficients,
 /// and `span` must not exceed any term's source length.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 unsafe fn matrix_group<const N: usize, const OVERWRITE: bool, M: Matrix<TowerCoeff> + ?Sized>(
     token: archmage::X64V3GfniCryptoToken,
     rows: [*mut u8; N],

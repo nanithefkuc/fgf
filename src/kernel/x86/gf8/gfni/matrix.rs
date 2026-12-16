@@ -9,7 +9,7 @@
 //!
 //! Every entry is a safe [`archmage`] capability-token function carrying the
 //! geometry contract. The row-group walks keep the offset-addressed-row
-//! residue in [`archmage::rite`] helpers, and the `_with` forms trust the
+//! residue in [`archmage::attune`] helpers, and the `_with` forms trust the
 //! [`Matrix`](crate::kernel::Matrix) provider for per-term coefficient counts
 //! — the one provider-callback residue in this family.
 
@@ -41,7 +41,7 @@ use crate::kernel::gf8::Prepared;
 /// supplies a source of `row_len` bytes. Coefficient counts per term are the
 /// provider's contract.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -76,7 +76,7 @@ pub fn mul_add_matrix_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized
 /// # Panics
 /// As [`mul_add_matrix_gfni_with`].
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3GfniCryptoToken,
     rows: &mut [u8],
@@ -106,7 +106,7 @@ pub fn mul_into_matrix_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Size
 /// so each later pass re-reads sources and destination blocks that are still
 /// cached. Up to one chunk the row groups run over whole rows, where the
 /// source prefetch in `rows` keeps the streams fed.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn mul_add_matrix_impl<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     rows: &mut [u8],
     row_len: usize,
@@ -132,7 +132,7 @@ fn mul_add_matrix_impl<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const O
 /// runs, the block lies inside one row, and the `_with` provider contract
 /// covers per-term coefficient counts.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn matrix_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     rows: &mut [u8],
     pitch: usize,
@@ -181,7 +181,7 @@ fn matrix_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRIT
 /// pairwise disjoint, and every term supplies a `row_len`-byte source.
 /// Coefficient counts per term are the provider's contract.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_at_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -213,7 +213,7 @@ pub fn mul_add_matrix_at_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Si
 /// As [`mul_add_matrix_at_gfni_with`], except an empty term list still writes
 /// the zeroed sum.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_at_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -236,7 +236,7 @@ pub fn mul_into_matrix_at_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?S
 /// Scattered matrix walk: the same column blocking as
 /// [`mul_add_matrix_impl`], with each row starting at an arbitrary disjoint
 /// offset.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn mul_add_matrix_at_impl<
     const NATIVE: bool,
     M: Matrix<Prepared> + ?Sized,
@@ -272,7 +272,7 @@ fn gfni_column_blocked(nrows: usize, row_len: usize, nterms: usize) -> bool {
 /// Residue: the rows are addressed at runtime offsets the caller proved
 /// in-bounds and pairwise disjoint, which no safe primitive expresses.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn matrix_at_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     dst: &mut [u8],
     row_len: usize,
@@ -315,7 +315,7 @@ fn matrix_at_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERW
 /// # Panics
 /// Panics unless every destination and source slice has equal length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_rows_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3GfniCryptoToken,
     dsts: &mut [&mut [u8]],
@@ -342,7 +342,7 @@ pub fn mul_add_matrix_rows_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?
 /// # Panics
 /// Panics unless every destination and source slice has equal length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_rows_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V3GfniCryptoToken,
     dsts: &mut [&mut [u8]],
@@ -370,7 +370,7 @@ pub fn mul_into_matrix_rows_gfni_with<const NATIVE: bool, M: Matrix<Prepared> + 
     mul_matrix_rows_impl::<NATIVE, M, true>(dsts, row_len, terms);
 }
 
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn mul_matrix_rows_impl<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     dsts: &mut [&mut [u8]],
     row_len: usize,
@@ -391,7 +391,7 @@ fn mul_matrix_rows_impl<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const 
 /// Residue: stages raw `*mut u8` pointers for each group's slices into the
 /// shared `matrix_group` body.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn matrix_rows_block<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     dsts: &mut [&mut [u8]],
     row_len: usize,

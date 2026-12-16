@@ -26,7 +26,7 @@ use super::src_tail_avx512;
 /// Panics unless both buffers match in length (whole eight-byte lanes),
 /// `p` is odd, and `c_mont` is below `p`.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx512(
     _token: archmage::X64V4Token,
     dst: &mut [u8],
@@ -81,7 +81,7 @@ pub fn mul_into_avx512(
 /// Panics unless both buffers match in length (whole eight-byte lanes),
 /// `p` is odd, and `c_mont` is below `p`.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx512(
     _token: archmage::X64V4Token,
     dst: &mut [u8],
@@ -149,7 +149,7 @@ pub fn mul_add_avx512(
 /// Panics unless `dst` holds whole eight-byte lanes, `p` is odd, and
 /// `c_mont` is below `p`.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx512(_token: archmage::X64V4Token, dst: &mut [u8], c_mont: u64, p: u64) {
     assert_eq!(
         dst.len() % 8,
@@ -208,7 +208,7 @@ fn redc64_scalar(t: u128, p: u64, ninv: u64) -> u64 {
 }
 
 /// Unsigned `a > b` over eight u64 lanes.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn gt_epu64(a: __m512i, b: __m512i) -> __m512i {
     let mask = _mm512_cmp_epu64_mask::<{ _MM_CMPINT_NLE }>(a, b);
     _mm512_maskz_set1_epi64(mask, -1)
@@ -217,7 +217,7 @@ fn gt_epu64(a: __m512i, b: __m512i) -> __m512i {
 /// Full 64x64->128 product over eight lanes via four `vpmuludq` partials.
 /// Each partial sum is bounded below `2^64` by construction, so no wrap is
 /// hidden. Returns `(hi, lo)`.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn mul_wide(x: __m512i, y: __m512i) -> (__m512i, __m512i) {
     let x_hi = _mm512_castps_si512(_mm512_movehdup_ps(_mm512_castsi512_ps(x)));
     let y_hi = _mm512_castps_si512(_mm512_movehdup_ps(_mm512_castsi512_ps(y)));
@@ -246,7 +246,7 @@ fn mul_wide(x: __m512i, y: __m512i) -> (__m512i, __m512i) {
 /// 65th bit of the shifted result, and joins the unsigned comparison in
 /// the subtract mask. The shifted result is below `2P`, so one
 /// conditional subtract canonicalizes.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn redc64_lanes(t_hi: __m512i, t_lo: __m512i, ninv: __m512i, p: __m512i, pm1: __m512i) -> __m512i {
     let m = _mm512_mullo_epi64(t_lo, ninv);
     let (mp_hi, mp_lo) = mul_wide(m, p);
@@ -265,7 +265,7 @@ fn redc64_lanes(t_hi: __m512i, t_lo: __m512i, ninv: __m512i, p: __m512i, pm1: __
 /// Canonical modular add of two values below `P` over 64-bit lanes: the
 /// sum wraps exactly where it borrows, so the wrapped comparison selects
 /// the representative and one subtract canonicalizes.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn addmod64(a: __m512i, b: __m512i, p: __m512i, pm1: __m512i) -> __m512i {
     let sum = _mm512_add_epi64(a, b);
     let borrow = gt_epu64(sum, pm1);
@@ -282,7 +282,7 @@ fn addmod64(a: __m512i, b: __m512i, p: __m512i, pm1: __m512i) -> __m512i {
 /// then one conditional subtract. Exact for every odd `P`: `mu` holds
 /// `floor(2^64 / P)` and the raw-word reciprocal estimate undershoots by
 /// at most one, so `q*P <= x` and the subtraction cannot borrow.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn normalize64(x: __m512i, mu: __m512i, p: __m512i, pm1: __m512i) -> __m512i {
     let q = mul_wide(x, mu).0;
     let qp_lo = _mm512_mullo_epi64(q, p);

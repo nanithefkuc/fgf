@@ -12,7 +12,7 @@ pub mod matrix;
 pub mod single;
 
 /// One conditional subtract of `p` over eight packed 64-bit lanes.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 fn subtract_p(r: __m512i, p: __m512i) -> __m512i {
     let ge = _mm512_cmp_epu64_mask::<{ _MM_CMPINT_NLT }>(r, p);
     _mm512_mask_sub_epi64(r, ge, r, p)
@@ -28,7 +28,7 @@ fn subtract_p(r: __m512i, p: __m512i) -> __m512i {
 /// product contributes only its high 32 bits, the second product is already
 /// a high half, and their sum holds the full intermediate without
 /// overflow.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 pub(super) fn narrow_avx512(t: __m512i, mu: __m512i, p: __m512i, shift: i32) -> __m512i {
     let mid = _mm512_add_epi64(
         _mm512_srli_epi64::<32>(_mm512_mul_epu32(t, mu)),
@@ -43,7 +43,7 @@ pub(super) fn narrow_avx512(t: __m512i, mu: __m512i, p: __m512i, shift: i32) -> 
 /// value below `2P` and one unsigned-min correction canonicalizes it,
 /// including for `P > 2^31`, where the wrapping subtraction still selects
 /// the canonical representative through the unsigned min.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 pub(super) fn normalize_avx512(x: __m512i, norm_mu: __m512i, p32: __m512i) -> __m512i {
     let e = _mm512_srli_epi64::<32>(_mm512_mul_epu32(x, norm_mu));
     let o = _mm512_srli_epi64::<32>(_mm512_mul_epu32(_mm512_srli_epi64::<32>(x), norm_mu));
@@ -54,7 +54,7 @@ pub(super) fn normalize_avx512(x: __m512i, norm_mu: __m512i, p32: __m512i) -> __
 
 /// Interleave eight `u32` results per lane set from the even and odd
 /// widened lane sets into element order.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 #[must_use]
 pub(super) fn combine_halves_avx512(ev: __m512i, od: __m512i) -> __m512i {
     _mm512_or_si512(ev, _mm512_slli_epi64::<32>(od))
@@ -64,7 +64,7 @@ pub(super) fn combine_halves_avx512(ev: __m512i, od: __m512i) -> __m512i {
 /// wrapping difference borrows exactly when `b` exceeds `a`, and one
 /// unsigned comparison adds `p` back. `p64` holds `p` in each 64-bit lane.
 /// The result is sixteen canonical lanes in element order.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 pub(super) fn sub_mod_avx512(a: __m512i, b: __m512i, p64: __m512i) -> __m512i {
     let p = _mm512_shuffle_epi32::<0xa0>(p64);
     let borrow = _mm512_cmp_epu32_mask::<{ _MM_CMPINT_LT }>(a, b);
@@ -77,7 +77,7 @@ pub(super) fn sub_mod_avx512(a: __m512i, b: __m512i, p64: __m512i) -> __m512i {
 /// does, and one subtraction of `p` canonicalizes it. `p64` and `p_m1`
 /// hold `p` and `p - 1` in each 64-bit lane. The result is sixteen
 /// canonical lanes in element order.
-#[archmage::rite(v4)]
+#[archmage::attune(v4)]
 pub(super) fn add_mod_avx512(a: __m512i, b: __m512i, p64: __m512i, p_m1: __m512i) -> __m512i {
     let p = _mm512_shuffle_epi32::<0xa0>(p64);
     let limit = _mm512_shuffle_epi32::<0xa0>(p_m1);

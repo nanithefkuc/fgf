@@ -327,6 +327,16 @@ fn check_elementwise<F: FieldBuffer>(coeffs: &[Elem<F>]) {
         oracle_mul_elementwise::<F>(&mut want, &src, &other);
         assert_eq!(got, want);
 
+        let mut want_dot = Elem::<F>::ZERO;
+        for (x, y) in src.chunks_exact(F::BYTES).zip(other.chunks_exact(F::BYTES)) {
+            want_dot = want_dot.add(F::decode(x).mul(F::decode(y)));
+        }
+        assert_eq!(
+            ops::dot_product::<F>(&src, &other),
+            want_dot,
+            "dot len {len}"
+        );
+
         for &coeff in coeffs {
             for &(name, packed, oracle) in &coeff_ops {
                 let (mut got, mut want) = (dst0.clone(), dst0.clone());
