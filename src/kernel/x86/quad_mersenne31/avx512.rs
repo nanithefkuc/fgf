@@ -304,6 +304,78 @@ pub fn mul_elementwise_avx512(token: archmage::X64V4Token, dst: &mut [u8], a: &[
     }
 }
 
+/// Inner product `sum(a[i] * b[i])` in `GF((2^31 - 1)^2)`, AVX-512.
+///
+/// Every input limb bit pattern is legal; output `[re, im]` limbs are
+/// canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial element.
+#[allow(clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx512(token: archmage::X64V4Token, a: &[u8], b: &[u8]) -> [u32; 2] {
+    check_equal(
+        "quad_mersenne31::dot_product_avx512",
+        "a",
+        a.len(),
+        "b",
+        b.len(),
+    );
+    check_elem_multiple("quad_mersenne31::dot_product_avx512", a.len(), 8);
+    if a.len() < 64 {
+        return super::dot_product_avx2(token.v3(), a, b);
+    }
+    let p = _mm512_set1_epi32(P);
+    let mut acc0 = _mm512_setzero_si512();
+    let mut acc1 = _mm512_setzero_si512();
+    let (a_pairs, a_rest) = a.as_chunks::<128>();
+    let (b_pairs, b_rest) = b.as_chunks::<128>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<64>();
+        let (b_lanes, _) = b_pair.as_chunks::<64>();
+        let mut va0 = _mm512_loadu_si512(&a_lanes[0]);
+        let mut vb0 = _mm512_loadu_si512(&b_lanes[0]);
+        let mut va1 = _mm512_loadu_si512(&a_lanes[1]);
+        let mut vb1 = _mm512_loadu_si512(&b_lanes[1]);
+        let seen = _mm512_or_si512(_mm512_or_si512(va0, vb0), _mm512_or_si512(va1, vb1));
+        if any_bit31(seen) {
+            va0 = min_chain(va0, p);
+            vb0 = min_chain(vb0, p);
+            va1 = min_chain(va1, p);
+            vb1 = min_chain(vb1, p);
+        }
+        acc0 = addmod(acc0, cmul_vec(va0, vb0, p), p);
+        acc1 = addmod(acc1, cmul_vec(va1, vb1, p), p);
+    }
+    let mut acc = addmod(acc0, acc1, p);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<64>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<64>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let mut va = _mm512_loadu_si512(a_lane);
+        let mut vb = _mm512_loadu_si512(b_lane);
+        if any_bit31(_mm512_or_si512(va, vb)) {
+            va = min_chain(va, p);
+            vb = min_chain(vb, p);
+        }
+        acc = addmod(acc, cmul_vec(va, vb, p), p);
+    }
+    let mut lanes = [0u8; 64];
+    _mm512_storeu_si512(&mut lanes, acc);
+    let tail = if a_tail.is_empty() {
+        [0u32; 2]
+    } else {
+        super::dot_product_avx2(token.v3(), a_tail, b_tail)
+    };
+    let mut re = u64::from(tail[0]);
+    let mut im = u64::from(tail[1]);
+    for chunk in lanes.chunks_exact(8) {
+        re += u64::from(u32::from_le_bytes(chunk[..4].try_into().unwrap()));
+        im += u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+    }
+    let p64 = u64::from(mersenne31::MODULUS);
+    [(re % p64) as u32, (im % p64) as u32]
+}
+
 // ---------------------------------------------------------------------------
 // Radix-2 DIT butterfly stage
 // ---------------------------------------------------------------------------

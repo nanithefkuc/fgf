@@ -14,7 +14,11 @@ mod matrix;
 mod scatter;
 mod single;
 
-pub use elementwise::{horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni};
+#[cfg(feature = "simd512")]
+pub(super) use elementwise::aes_mul_byte;
+pub use elementwise::{
+    dot_product_gfni, horner_lanes_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni,
+};
 pub use gather::mul_add_gather_gfni;
 pub use matrix::{
     mul_add_matrix_gfni, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,

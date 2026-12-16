@@ -360,3 +360,46 @@ fn kernels_avx512_geometry_validation_precedes_writes() {
         x86::quad_mersenne31::mul_elementwise_avx512(token, d, &full_src, &short_src);
     });
 }
+
+#[test]
+fn dot_product_avx512_matches_independent_model() {
+    tier_gate::run_entry(x86::quad_mersenne31::dot_product_avx512, |token, entry| {
+        for elems in [0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33] {
+            let len = elems * 8;
+            for (src, b2) in [
+                (
+                    canonical(len, 0xa1 + len as u64),
+                    canonical(len, 0xc3 + len as u64),
+                ),
+                (edges(len), edges(len)),
+            ] {
+                let got = entry(token, &src, &b2);
+                let mut want_re = 0u64;
+                let mut want_im = 0u64;
+                for (x, y) in src.chunks_exact(8).zip(b2.chunks_exact(8)) {
+                    let xr = u32::from_le_bytes(x[..4].try_into().unwrap());
+                    let xi = u32::from_le_bytes(x[4..].try_into().unwrap());
+                    let yr = u32::from_le_bytes(y[..4].try_into().unwrap());
+                    let yi = u32::from_le_bytes(y[4..].try_into().unwrap());
+                    let [pr, pi] = model_elem_mul(
+                        Elem::<QuadMersenne31>::from_raw([xr, xi]),
+                        Elem::<QuadMersenne31>::from_raw([yr, yi]),
+                    )
+                    .to_raw();
+                    want_re =
+                        (want_re + u64::from(pr)) % u64::from(crate::field::mersenne31::MODULUS);
+                    want_im =
+                        (want_im + u64::from(pi)) % u64::from(crate::field::mersenne31::MODULUS);
+                }
+                assert_eq!(
+                    got,
+                    [
+                        u32::try_from(want_re).unwrap(),
+                        u32::try_from(want_im).unwrap(),
+                    ],
+                    "dot_product_avx512 len {len}"
+                );
+            }
+        }
+    });
+}

@@ -549,3 +549,41 @@ pub fn mul_elementwise_assign_ssse3(
         *d = gf_mul_ref(*d, s, reduction);
     }
 }
+
+/// Collapse sixteen `GF(2^8)` lanes by XOR into one scalar byte.
+#[inline]
+#[archmage::attune(v2)]
+pub(super) fn hxor_128_to_u8(v: __m128i) -> u8 {
+    let v = _mm_xor_si128(v, _mm_srli_si128::<8>(v));
+    let v = _mm_xor_si128(v, _mm_srli_si128::<4>(v));
+    let v = _mm_xor_si128(v, _mm_srli_si128::<2>(v));
+    let v = _mm_xor_si128(v, _mm_srli_si128::<1>(v));
+    _mm_cvtsi128_si32(v).to_le_bytes()[0]
+}
+
+/// Inner product `sum(a[i] * b[i])` in `GF(2^8)` over 16-byte lanes.
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_ssse3(_token: archmage::X64V2Token, reduction: u8, a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "dot_product_ssse3: a and b differ in length"
+    );
+    let mut acc = _mm_setzero_si128();
+    let (a_lanes, a_rest) = a.as_chunks::<16>();
+    let (b_lanes, b_rest) = b.as_chunks::<16>();
+    for (alane, blane) in a_lanes.iter().zip(b_lanes) {
+        let x = _mm_loadu_si128(alane);
+        let y = _mm_loadu_si128(blane);
+        acc = _mm_xor_si128(acc, multiply_vectors_ssse3(x, y, reduction));
+    }
+    let mut sum = hxor_128_to_u8(acc);
+    for (&x, &y) in a_rest.iter().zip(b_rest) {
+        sum ^= gf_mul_ref(x, y, reduction);
+    }
+    sum
+}

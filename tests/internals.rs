@@ -1379,7 +1379,38 @@ fn proven_residue_u32_lane_arithmetic_matches_oracle() {
                     let aw = &a[offset..offset + row];
                     let bw = &b[offset..offset + row];
                     let want_mul = u32_mul_oracle(aw, bw, p);
+                    let want_dot =
+                        aw.chunks_exact(4)
+                            .zip(bw.chunks_exact(4))
+                            .fold(0u64, |acc, (x, y)| {
+                                let xv = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % p;
+                                let yv = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % p;
+                                (acc + (xv * yv) % p) % p
+                            }) as u32;
                     let (want_add, want_sub) = u32_addsub_oracle(aw, bw, p);
+                    match token {
+                        VectorToken::Avx2(..) => tier_gate::run_entry(
+                            res_avx2::single::u32::dot_product_avx2,
+                            |t, entry| {
+                                assert_eq!(
+                                    entry(t, aw, bw, params),
+                                    want_dot,
+                                    "residue dot avx2 p {p} lanes {lanes} off {offset}"
+                                );
+                            },
+                        ),
+                        #[cfg(feature = "simd512")]
+                        VectorToken::Avx512(..) => tier_gate::run_entry(
+                            res_avx512::single::u32::dot_product_avx512,
+                            |t, entry| {
+                                assert_eq!(
+                                    entry(t, aw, bw, params),
+                                    want_dot,
+                                    "residue dot avx512 p {p} lanes {lanes} off {offset}"
+                                );
+                            },
+                        ),
+                    }
                     // Elementwise product into a fresh window, then in place
                     // over `a`'s raw lanes.
                     let mut d = noise_window(0x5e6f + p + lanes as u64, offset, row, 4);

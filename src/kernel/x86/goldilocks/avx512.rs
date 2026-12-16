@@ -11,12 +11,12 @@
 //! here; the remainder descends through the matching AVX2 entry.
 
 use super::{
-    EPS, P, TwiddleKind, add_assign_avx2, add_assign_scalar_avx2, mul_add_avx2, mul_assign_avx2,
-    mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2, sub_assign_avx2,
-    sub_assign_scalar_avx2,
+    EPS, P, TwiddleKind, add_assign_avx2, add_assign_scalar_avx2, dot_product_avx2, mul_add_avx2,
+    mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
+    sub_assign_avx2, sub_assign_scalar_avx2,
 };
 use crate::field::Elem;
-use crate::field::goldilocks::Goldilocks;
+use crate::field::goldilocks::{self, Goldilocks};
 use crate::kernel::proven_checks::{check_elem_multiple, check_equal};
 
 #[cfg(target_arch = "x86_64")]
@@ -333,6 +333,60 @@ pub fn mul_elementwise_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8]
     if !dst_tail.is_empty() {
         mul_elementwise_assign_avx2(token.v3(), dst_tail, src_tail);
     }
+}
+
+/// Inner product `sum(a[i] * b[i]) (mod p)`, Goldilocks, AVX-512.
+///
+/// Every input lane bit pattern is legal; output is canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial lane.
+#[allow(clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx512(token: archmage::X64V4Token, a: &[u8], b: &[u8]) -> u64 {
+    check_equal("goldilocks::dot_product_avx512", "a", a.len(), "b", b.len());
+    check_elem_multiple("goldilocks::dot_product_avx512", a.len(), 8);
+    if a.len() < 64 {
+        return dot_product_avx2(token.v3(), a, b);
+    }
+    let c = consts();
+    let mut acc0 = _mm512_setzero_si512();
+    let mut acc1 = _mm512_setzero_si512();
+    let (a_pairs, a_rest) = a.as_chunks::<128>();
+    let (b_pairs, b_rest) = b.as_chunks::<128>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<64>();
+        let (b_lanes, _) = b_pair.as_chunks::<64>();
+        let p0 = mulmod(
+            _mm512_loadu_si512(&a_lanes[0]),
+            _mm512_loadu_si512(&b_lanes[0]),
+            c,
+        );
+        acc0 = addmod(acc0, p0, c);
+        let p1 = mulmod(
+            _mm512_loadu_si512(&a_lanes[1]),
+            _mm512_loadu_si512(&b_lanes[1]),
+            c,
+        );
+        acc1 = addmod(acc1, p1, c);
+    }
+    let mut acc = addmod(acc0, acc1, c);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<64>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<64>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let prod = mulmod(_mm512_loadu_si512(a_lane), _mm512_loadu_si512(b_lane), c);
+        acc = addmod(acc, prod, c);
+    }
+    let mut lanes = [0u8; 64];
+    _mm512_storeu_si512(&mut lanes, acc);
+    let mut sum = 0u128;
+    for chunk in lanes.chunks_exact(8) {
+        sum += u128::from(u64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    if !a_tail.is_empty() {
+        sum += u128::from(dot_product_avx2(token.v3(), a_tail, b_tail));
+    }
+    (sum % u128::from(goldilocks::MODULUS)) as u64
 }
 
 /// `dst[i] += value (mod p)`, Goldilocks, AVX-512. The raw `value` word is

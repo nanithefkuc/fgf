@@ -44,27 +44,29 @@ pub(crate) use ssse3::multiply_vectors_ssse3;
 #[cfg(any(test, feature = "internals"))]
 pub use avx2::mul_add_gather_avx2;
 pub use avx2::{
-    mul_add_avx2, mul_add_matrix_avx2_with, mul_add_scatter_avx2, mul_assign_avx2,
-    mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
+    dot_product_avx2, mul_add_avx2, mul_add_matrix_avx2_with, mul_add_scatter_avx2,
+    mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    mul_add_avx512, mul_add_gather_avx512, mul_add_matrix_at_avx512_with,
+    dot_product_avx512, mul_add_avx512, mul_add_gather_avx512, mul_add_matrix_at_avx512_with,
     mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with, mul_add_scatter_avx512,
     mul_assign_avx512, mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
     mul_into_matrix_at_avx512_with, mul_into_matrix_avx512_with, mul_into_matrix_rows_avx512_with,
 };
 pub use gfni::{
-    horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_at_gfni_with,
-    mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with, mul_add_scatter_gfni, mul_assign_gfni,
-    mul_elementwise_assign_gfni, mul_elementwise_gfni, mul_into_gfni, mul_into_matrix_at_gfni_with,
-    mul_into_matrix_gfni_with, mul_into_matrix_rows_gfni_with,
+    dot_product_gfni, horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni,
+    mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
+    mul_add_scatter_gfni, mul_assign_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni,
+    mul_into_gfni, mul_into_matrix_at_gfni_with, mul_into_matrix_gfni_with,
+    mul_into_matrix_rows_gfni_with,
 };
 #[cfg(test)]
 pub(crate) use rows::MATRIX_PREFETCH_MIN;
 pub use ssse3::{
-    mul_add_gather_ssse3, mul_add_matrix_ssse3_with, mul_add_scatter_ssse3, mul_add_ssse3,
-    mul_assign_ssse3, mul_elementwise_assign_ssse3, mul_elementwise_ssse3, mul_into_ssse3,
+    dot_product_ssse3, mul_add_gather_ssse3, mul_add_matrix_ssse3_with, mul_add_scatter_ssse3,
+    mul_add_ssse3, mul_assign_ssse3, mul_elementwise_assign_ssse3, mul_elementwise_ssse3,
+    mul_into_ssse3,
 };
 
 /// The sealed instantiation selectors of the shared GF(2^8) single-row

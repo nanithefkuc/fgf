@@ -539,3 +539,62 @@ pub fn mul_elementwise_assign_avx2(
     // AVX2 implies SSSE3, and the remainders keep equal lengths.
     mul_elementwise_assign_ssse3(token.v2(), dst_rest, src_rest, delta, reduction);
 }
+
+/// Inner product `sum(a[i] * b[i])` over interleaved `GF(2^16)` elements, AVX2.
+///
+/// Accumulates `[ac, bd]` and `[ad, bc]` separately over 32-byte lanes and
+/// folds the `DELTA * bd` reduction once horizontally before combining with
+/// the sub-32-byte SSSE3 tail.
+///
+/// # Panics
+/// Panics if the slices differ in length or contain a partial element.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx2(
+    token: archmage::X64V3Token,
+    a: &[u8],
+    b: &[u8],
+    delta: &'static ScaleTable,
+    reduction: u8,
+) -> u16 {
+    check_elements("gf16::dot_product_avx2", a.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "gf16::dot_product_avx2: a is {} bytes but b is {} bytes",
+        a.len(),
+        b.len(),
+    );
+    if a.len() < 32 {
+        return super::ssse3::dot_product_ssse3(token.v2(), a, b, delta, reduction);
+    }
+    let swap = swap_mask_avx2();
+    let mut direct_acc = _mm256_setzero_si256();
+    let mut crossed_acc = _mm256_setzero_si256();
+    let (a_lanes, a_rest) = a.as_chunks::<32>();
+    let (b_lanes, b_rest) = b.as_chunks::<32>();
+    for (x_lane, y_lane) in a_lanes.iter().zip(b_lanes) {
+        let x = _mm256_loadu_si256(x_lane);
+        let y = _mm256_loadu_si256(y_lane);
+        direct_acc = _mm256_xor_si256(direct_acc, gf8::multiply_vectors_avx2(x, y, reduction));
+        crossed_acc = _mm256_xor_si256(
+            crossed_acc,
+            gf8::multiply_vectors_avx2(x, _mm256_shuffle_epi8(y, swap), reduction),
+        );
+    }
+    let direct_half = _mm_xor_si128(
+        _mm256_castsi256_si128(direct_acc),
+        _mm256_extracti128_si256::<1>(direct_acc),
+    );
+    let crossed_half = _mm_xor_si128(
+        _mm256_castsi256_si128(crossed_acc),
+        _mm256_extracti128_si256::<1>(crossed_acc),
+    );
+    let [ac, bd] = super::ssse3::hxor_128_to_pair(direct_half);
+    let [ad, bc] = super::ssse3::hxor_128_to_pair(crossed_half);
+    let delta_bd = delta.lo[usize::from(bd & 0x0f)] ^ delta.hi[usize::from(bd >> 4)];
+    let mut sum = u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd]);
+    if !a_rest.is_empty() {
+        sum ^= super::ssse3::dot_product_ssse3(token.v2(), a_rest, b_rest, delta, reduction);
+    }
+    sum
+}

@@ -42,6 +42,9 @@ const GLD_COEFFS: [u64; 8] = [
 // 16- and 24-byte SSE remainder.
 const M31_QUERY_LANES: &[usize] = &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33, 36, 37, 38, 39];
 const GLD_QUERY_LANES: &[usize] = &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33, 34, 35];
+const DOT_ELEM_COUNTS: &[usize] = &[
+    0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
+];
 
 const M31_P: u64 = 0x7FFF_FFFF;
 const GLD_P: u64 = 0xFFFF_FFFF_0000_0001;
@@ -177,6 +180,45 @@ fn drive_canonicalize<F: FieldBuffer>(
         let mut got = row.clone();
         run(&mut got);
         assert_eq!(got, expected, "{count} distinct lanes");
+    }
+}
+
+fn drive_dot<F: FieldBuffer>(
+    aliases: &[&[u64]],
+    label: &str,
+    run: impl Fn(&[u8], &[u8]) -> Elem<F>,
+) {
+    for &count in DOT_ELEM_COUNTS {
+        let byte_len = count * F::BYTES;
+        let a = noise(byte_len, 0x3a00 + count as u64);
+        let b = noise(byte_len, 0x7b00 + count as u64);
+        let want = scalar::dot_product::<F>(&a, &b);
+        assert_eq!(run(&a, &b), want, "{label}: noise {count}");
+        for &values in aliases {
+            let lhs = packed_row::<F>(values, count);
+            let rhs = packed_row::<F>(values, count);
+            let want_edge = scalar::dot_product::<F>(&lhs, &rhs);
+            assert_eq!(
+                run(&lhs, &rhs),
+                want_edge,
+                "{label}: alias {count} {values:?}"
+            );
+            if count > 0 {
+                // Canonical body with a single non-canonical final element.
+                let mut tail_a = packed_row::<F>(DISTINCT_LANES, count);
+                let mut tail_b = packed_row::<F>(DISTINCT_LANES, count);
+                let tail_off = (count - 1) * F::BYTES;
+                tail_a[tail_off..].copy_from_slice(&values[0].to_le_bytes()[..F::BYTES]);
+                tail_b[tail_off..]
+                    .copy_from_slice(&values[values.len() - 1].to_le_bytes()[..F::BYTES]);
+                let want_tail = scalar::dot_product::<F>(&tail_a, &tail_b);
+                assert_eq!(
+                    run(&tail_a, &tail_b),
+                    want_tail,
+                    "{label}: tail alias {count} {values:?}"
+                );
+            }
+        }
     }
 }
 
@@ -344,6 +386,13 @@ fn kernels_avx2_match_reference() {
             );
         },
     );
+    tier_gate::run_entry(x86::mersenne31::dot_product_avx2, |token, entry| {
+        drive_dot::<Mersenne31>(
+            &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+            "m31 avx2 dot_product",
+            |a, b| Elem::<Mersenne31>::from_raw(entry(token, a, b)),
+        );
+    });
     tier_gate::run_entry(x86::mersenne31::mul_add_avx2, |token, entry| {
         drive_prime_scalar::<Mersenne31, u32>(
             M31_LENS,
@@ -459,6 +508,13 @@ fn kernels_avx2_match_reference() {
             );
         },
     );
+    tier_gate::run_entry(x86::goldilocks::dot_product_avx2, |token, entry| {
+        drive_dot::<Goldilocks>(
+            &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+            "gld avx2 dot_product",
+            |a, b| Elem::<Goldilocks>::from_raw(entry(token, a, b)),
+        );
+    });
     tier_gate::run_entry(x86::goldilocks::mul_add_avx2, |token, entry| {
         drive_prime_scalar::<Goldilocks, u64>(
             GLD_LENS,
@@ -579,6 +635,13 @@ fn kernels_sse42_match_reference() {
             );
         },
     );
+    tier_gate::run_entry(x86::mersenne31::dot_product_sse42, |token, entry| {
+        drive_dot::<Mersenne31>(
+            &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+            "m31 sse4.2 dot_product",
+            |a, b| Elem::<Mersenne31>::from_raw(entry(token, a, b)),
+        );
+    });
     tier_gate::run_entry(x86::mersenne31::mul_add_sse42, |token, entry| {
         drive_prime_scalar::<Mersenne31, u32>(
             M31_LENS,
@@ -694,6 +757,13 @@ fn kernels_sse42_match_reference() {
             );
         },
     );
+    tier_gate::run_entry(x86::goldilocks::dot_product_sse42, |token, entry| {
+        drive_dot::<Goldilocks>(
+            &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+            "gld sse4.2 dot_product",
+            |a, b| Elem::<Goldilocks>::from_raw(entry(token, a, b)),
+        );
+    });
     tier_gate::run_entry(x86::goldilocks::mul_add_sse42, |token, entry| {
         drive_prime_scalar::<Goldilocks, u64>(
             GLD_LENS,
@@ -828,6 +898,16 @@ fn kernels_avx512_match_reference() {
                 },
                 "m31 avx512",
                 "mul_elementwise_assign",
+            );
+        },
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::dot_product_avx512,
+        |token: X64V4xToken, entry| {
+            drive_dot::<Mersenne31>(
+                &[M31_ZERO_ALIASES, M31_ONE_ALIASES, M31_PM1_ALIASES],
+                "m31 avx512 dot_product",
+                |a, b| Elem::<Mersenne31>::from_raw(entry(token.v4(), a, b)),
             );
         },
     );
@@ -967,6 +1047,16 @@ fn kernels_avx512_match_reference() {
                 },
                 "gld avx512",
                 "mul_elementwise_assign",
+            );
+        },
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::dot_product_avx512,
+        |token: X64V4xToken, entry| {
+            drive_dot::<Goldilocks>(
+                &[GLD_ZERO_ALIASES, GLD_ONE_ALIASES, GLD_MAX_ALIASES],
+                "gld avx512 dot_product",
+                |a, b| Elem::<Goldilocks>::from_raw(entry(token.v4(), a, b)),
             );
         },
     );

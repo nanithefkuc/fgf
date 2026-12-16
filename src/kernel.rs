@@ -775,6 +775,46 @@ macro_rules! prime_dispatch {
                 $crate::kernel::scalar::mul_elementwise_assign::<$field>(dst, src);
             }
 
+            fn dot_product(
+                _proof: $crate::field::dispatch::RawDispatch,
+                a: &[u8],
+                b: &[u8],
+            ) -> $crate::field::Elem<$field> {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        return $crate::field::Elem::<$field>::from_raw(
+                            $crate::kernel::x86::$kernels::dot_product_avx512(
+                                $crate::kernel::x86_v4_token(),
+                                a,
+                                b,
+                            ),
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                        return $crate::field::Elem::<$field>::from_raw(
+                            $crate::kernel::x86::$kernels::dot_product_avx2(
+                                $crate::kernel::x86_v3_token(),
+                                a,
+                                b,
+                            ),
+                        );
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Sse42 {
+                        return $crate::field::Elem::<$field>::from_raw(
+                            $crate::kernel::x86::$kernels::dot_product_sse42(
+                                $crate::kernel::x86_v2_token(),
+                                a,
+                                b,
+                            ),
+                        );
+                    }
+                }
+                $crate::kernel::scalar::dot_product::<$field>(a, b)
+            }
+
             fn add_assign_scalar(
                 _proof: $crate::field::dispatch::RawDispatch,
                 dst: &mut [u8],

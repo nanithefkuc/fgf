@@ -10,6 +10,7 @@
 //! `X64V4xToken`.
 
 use super::gfni;
+use super::ssse3::hxor_128_to_pair;
 use super::{broadcast_words, check_elements};
 use crate::kernel::Matrix;
 use crate::kernel::proven_checks::check_terms;
@@ -282,6 +283,71 @@ pub fn mul_elementwise_assign_avx512(
         _mm512_storeu_si512(d, multiply(x, _mm512_loadu_si512(s), swap, even, delta));
     }
     gfni::mul_elementwise_assign_gfni(token.v3_gfni_crypto(), drest, srest, b_raw, reduction);
+}
+
+/// Inner product `sum(a[i] * b[i])` over interleaved `GF(2^16)` elements, AVX-512 GFNI.
+///
+/// Accumulates `[ac, bd]` and `[ad, bc]` separately across 64-byte lanes,
+/// folds the `DELTA * bd` reduction once at the end, and delegates any
+/// sub-64-byte remainder to [`gfni::dot_product_gfni`].
+///
+/// # Panics
+/// Panics if the slices differ in length or contain a partial element.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx512(
+    token: archmage::X64V4xToken,
+    a: &[u8],
+    b: &[u8],
+    b_raw: u8,
+    reduction: u8,
+) -> u16 {
+    check_elements("gf16::dot_product_avx512", a.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "gf16::dot_product_avx512: a and b lengths differ"
+    );
+    if a.len() < 64 {
+        return gfni::dot_product_gfni(token.v3_gfni_crypto(), a, b, b_raw, reduction);
+    }
+    let swap = swap_mask();
+    let mut direct512 = _mm512_setzero_si512();
+    let mut crossed512 = _mm512_setzero_si512();
+    let (alanes, arest) = a.as_chunks::<64>();
+    let (blanes, brest) = b.as_chunks::<64>();
+    for (alane, blane) in alanes.iter().zip(blanes) {
+        let x = _mm512_loadu_si512(alane);
+        let y = _mm512_loadu_si512(blane);
+        direct512 = _mm512_xor_si512(direct512, _mm512_gf2p8mul_epi8(x, y));
+        crossed512 = _mm512_xor_si512(
+            crossed512,
+            _mm512_gf2p8mul_epi8(x, _mm512_shuffle_epi8(y, swap)),
+        );
+    }
+    let direct256 = _mm256_xor_si256(
+        _mm512_castsi512_si256(direct512),
+        _mm512_extracti64x4_epi64::<1>(direct512),
+    );
+    let crossed256 = _mm256_xor_si256(
+        _mm512_castsi512_si256(crossed512),
+        _mm512_extracti64x4_epi64::<1>(crossed512),
+    );
+    let direct128 = _mm_xor_si128(
+        _mm256_castsi256_si128(direct256),
+        _mm256_extracti128_si256::<1>(direct256),
+    );
+    let crossed128 = _mm_xor_si128(
+        _mm256_castsi256_si128(crossed256),
+        _mm256_extracti128_si256::<1>(crossed256),
+    );
+    let [ac, bd] = hxor_128_to_pair(direct128);
+    let [ad, bc] = hxor_128_to_pair(crossed128);
+    let delta_bd = gfni::aes_mul_byte(bd, b_raw);
+    let mut sum = u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd]);
+    if !arest.is_empty() {
+        sum ^= gfni::dot_product_gfni(token.v3_gfni_crypto(), arest, brest, b_raw, reduction);
+    }
+    sum
 }
 
 /// Accumulates every `(coefficients, source)` term into destination rows.

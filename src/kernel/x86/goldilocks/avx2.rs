@@ -414,6 +414,82 @@ pub fn mul_elementwise_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8],
     scalar::mul_elementwise_assign::<Goldilocks>(dst_tail, src_tail);
 }
 
+/// `(x * y) mod p` over four `u64` lanes, canonical.
+#[inline]
+#[archmage::attune(v3)]
+fn mulmod_avx2(x: __m256i, y: __m256i, eps: __m256i, sign: __m256i, sp_c: __m256i) -> __m256i {
+    let (hi, lo) = mul_wide(x, y);
+    let res_s = reduce_wide_s(hi, lo, eps);
+    let mask = _mm256_cmpgt_epi64(sp_c, res_s);
+    _mm256_xor_si256(
+        _mm256_add_epi64(res_s, _mm256_andnot_si256(mask, eps)),
+        sign,
+    )
+}
+
+/// Inner product `sum(a[i] * b[i]) (mod p)`, Goldilocks, AVX2.
+///
+/// Every input lane bit pattern is legal; output is canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial lane.
+#[allow(clippy::used_underscore_binding, clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx2(_token: archmage::X64V3Token, a: &[u8], b: &[u8]) -> u64 {
+    check_equal("goldilocks::dot_product_avx2", "a", a.len(), "b", b.len());
+    check_elem_multiple("goldilocks::dot_product_avx2", a.len(), 8);
+    let pcst = _mm256_set1_epi64x(P);
+    let pm1 = _mm256_set1_epi64x(PM1);
+    let eps = _mm256_set1_epi64x(EPS);
+    let sign = _mm256_set1_epi64x(SIGN);
+    let sp_c = _mm256_set1_epi64x(SHIFTED_P);
+    let mut acc0 = _mm256_setzero_si256();
+    let mut acc1 = _mm256_setzero_si256();
+    let (a_pairs, a_rest) = a.as_chunks::<64>();
+    let (b_pairs, b_rest) = b.as_chunks::<64>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<32>();
+        let (b_lanes, _) = b_pair.as_chunks::<32>();
+        let p0 = mulmod_avx2(
+            _mm256_loadu_si256(&a_lanes[0]),
+            _mm256_loadu_si256(&b_lanes[0]),
+            eps,
+            sign,
+            sp_c,
+        );
+        acc0 = addmod(acc0, p0, pcst, pm1, eps);
+        let p1 = mulmod_avx2(
+            _mm256_loadu_si256(&a_lanes[1]),
+            _mm256_loadu_si256(&b_lanes[1]),
+            eps,
+            sign,
+            sp_c,
+        );
+        acc1 = addmod(acc1, p1, pcst, pm1, eps);
+    }
+    let mut acc = addmod(acc0, acc1, pcst, pm1, eps);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<32>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<32>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let prod = mulmod_avx2(
+            _mm256_loadu_si256(a_lane),
+            _mm256_loadu_si256(b_lane),
+            eps,
+            sign,
+            sp_c,
+        );
+        acc = addmod(acc, prod, pcst, pm1, eps);
+    }
+    let mut lanes = [0u8; 32];
+    _mm256_storeu_si256(&mut lanes, acc);
+    let mut sum = 0u128;
+    for chunk in lanes.chunks_exact(8) {
+        sum += u128::from(u64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    sum += u128::from(scalar::dot_product::<Goldilocks>(a_tail, b_tail).to_raw());
+    (sum % u128::from(crate::field::goldilocks::MODULUS)) as u64
+}
+
 /// `dst[i] += value (mod p)`, Goldilocks, AVX2. The raw `value` word is
 /// canonicalized once on entry.
 ///

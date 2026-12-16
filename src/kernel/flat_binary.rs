@@ -33,7 +33,7 @@ macro_rules! flat_dispatch {
                 mul_add_matrix_plan, mul_into_matrix_plan, mul_add_matrix_at_plan,
                 mul_into_matrix_at_plan, add_assign_scalar, sub_assign_scalar,
                 is_zero, is_equal, canonicalize_assign, butterfly_dit_stage,
-                butterfly_dit_stage_with,
+                butterfly_dit_stage_with, dot_product,
             );
 
             #[inline]

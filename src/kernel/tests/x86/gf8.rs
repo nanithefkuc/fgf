@@ -242,6 +242,17 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
             );
         },
     );
+    tier_gate::run_entry(x86::gf8::dot_product_gfni::<NATIVE>, |token, entry| {
+        check_gf8_dot_product::<POLY>(&format!("{name} gfni dot_product"), |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<POLY>(),
+                Polynomial::<POLY>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
 
     // AVX2 and SSSE3: nibble tables from the polynomial's own bank.
     tier_gate::run_entry(x86::gf8::mul_add_avx2, |token, entry| {
@@ -267,6 +278,11 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
             },
         );
     });
+    tier_gate::run_entry(x86::gf8::dot_product_avx2, |token, entry| {
+        check_gf8_dot_product::<POLY>(&format!("{name} avx2 dot_product"), |a, b| {
+            entry(token, Polynomial::<POLY>::REDUCTION_LOW, a, b)
+        });
+    });
     tier_gate::run_entry(x86::gf8::mul_add_ssse3, |token, entry| {
         check_gf8_mul_add::<POLY>(&format!("{name} ssse3"), &coeffs, |dst, table, src| {
             entry(token, dst, table, src);
@@ -289,6 +305,11 @@ fn check_gf8_polynomial_kernels<const POLY: u128, const NATIVE: bool>(name: &str
                 entry(token, Polynomial::<POLY>::REDUCTION_LOW, dst, src);
             },
         );
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_ssse3, |token, entry| {
+        check_gf8_dot_product::<POLY>(&format!("{name} ssse3 dot_product"), |a, b| {
+            entry(token, Polynomial::<POLY>::REDUCTION_LOW, a, b)
+        });
     });
 
     // AVX-512: the affine multiply at 64-byte lanes over the prepared
@@ -365,6 +386,17 @@ fn check_gf8_polynomial_avx512<const POLY: u128, const NATIVE: bool>(
             );
         },
     );
+    tier_gate::run_entry(x86::gf8::dot_product_avx512::<NATIVE>, |token, entry| {
+        check_gf8_dot_product::<POLY>(&format!("{name} avx512 dot_product"), |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<POLY>(),
+                Polynomial::<POLY>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
 }
 
 #[test]

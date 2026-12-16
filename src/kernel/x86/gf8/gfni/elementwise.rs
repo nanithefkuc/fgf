@@ -111,6 +111,85 @@ pub fn mul_elementwise_gfni<const NATIVE: bool>(
     }
 }
 
+/// Apply the inverse AES isomorphism to one accumulated byte in GFNI context.
+#[inline]
+#[archmage::attune(v3_gfni_crypto)]
+pub(in crate::kernel::x86::gf8) fn inverse_byte(aes_byte: u8, inverse: u64) -> u8 {
+    let v = _mm_cvtsi32_si128(i32::from(aes_byte));
+    let inv = _mm_set1_epi64x(inverse.cast_signed());
+    _mm_cvtsi128_si32(_mm_gf2p8affine_epi64_epi8::<0>(v, inv)).to_le_bytes()[0]
+}
+
+/// `sum(a[i] * b[i])` in `GF(2^8)` using GFNI, accumulating products in AES
+/// space and applying at most one deferred inverse isomorphism at the end.
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_gfni<const NATIVE: bool>(
+    _token: archmage::X64V3GfniCryptoToken,
+    iso: Isomorphism,
+    _reduction: u8,
+    a: &[u8],
+    b: &[u8],
+) -> u8 {
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "dot_product_gfni: a and b differ in length"
+    );
+    let forward256 = _mm256_set1_epi64x(iso.forward.cast_signed());
+    let mut acc256 = _mm256_setzero_si256();
+    let (a_lanes, a_rest) = a.as_chunks::<32>();
+    let (b_lanes, b_rest) = b.as_chunks::<32>();
+    for (alane, blane) in a_lanes.iter().zip(b_lanes) {
+        let mut x = _mm256_loadu_si256(alane);
+        let mut y = _mm256_loadu_si256(blane);
+        if !NATIVE {
+            x = _mm256_gf2p8affine_epi64_epi8::<0>(x, forward256);
+            y = _mm256_gf2p8affine_epi64_epi8::<0>(y, forward256);
+        }
+        acc256 = _mm256_xor_si256(acc256, _mm256_gf2p8mul_epi8(x, y));
+    }
+    let mut acc128 = _mm_xor_si128(
+        _mm256_castsi256_si128(acc256),
+        _mm256_extracti128_si256::<1>(acc256),
+    );
+    let forward128 = _mm_set1_epi64x(iso.forward.cast_signed());
+    let (a16, a_tail) = a_rest.as_chunks::<16>();
+    let (b16, b_tail) = b_rest.as_chunks::<16>();
+    for (alane, blane) in a16.iter().zip(b16) {
+        let mut x = _mm_loadu_si128(alane);
+        let mut y = _mm_loadu_si128(blane);
+        if !NATIVE {
+            x = _mm_gf2p8affine_epi64_epi8::<0>(x, forward128);
+            y = _mm_gf2p8affine_epi64_epi8::<0>(y, forward128);
+        }
+        acc128 = _mm_xor_si128(acc128, _mm_gf2p8mul_epi8(x, y));
+    }
+    if !a_tail.is_empty() {
+        let len = a_tail.len();
+        let mut x_buf = [0u8; 16];
+        let mut y_buf = [0u8; 16];
+        x_buf[..len].copy_from_slice(a_tail);
+        y_buf[..len].copy_from_slice(b_tail);
+        let mut x = _mm_loadu_si128(&x_buf);
+        let mut y = _mm_loadu_si128(&y_buf);
+        if !NATIVE {
+            x = _mm_gf2p8affine_epi64_epi8::<0>(x, forward128);
+            y = _mm_gf2p8affine_epi64_epi8::<0>(y, forward128);
+        }
+        acc128 = _mm_xor_si128(acc128, _mm_gf2p8mul_epi8(x, y));
+    }
+    let aes_byte = super::super::ssse3::hxor_128_to_u8(acc128);
+    if NATIVE {
+        aes_byte
+    } else {
+        inverse_byte(aes_byte, iso.inverse)
+    }
+}
+
 /// `dst[i] = dst[i] * src[i]`.
 ///
 /// # Panics

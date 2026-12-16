@@ -18,7 +18,7 @@ mod matrix;
 mod scatter;
 mod single;
 
-pub use elementwise::{mul_elementwise_assign_avx512, mul_elementwise_avx512};
+pub use elementwise::{dot_product_avx512, mul_elementwise_assign_avx512, mul_elementwise_avx512};
 pub use gather::mul_add_gather_avx512;
 pub use matrix::{
     mul_add_matrix_at_avx512_with, mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with,

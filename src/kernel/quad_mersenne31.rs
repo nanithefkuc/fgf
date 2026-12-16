@@ -402,6 +402,39 @@ pub(crate) fn mul_elementwise(dst: &mut [u8], a: &[u8], b: &[u8]) {
     }
 }
 
+/// Inner product `sum(a[i] * b[i])` for `QuadMersenne31`.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+pub(crate) fn dot_product(a: &[u8], b: &[u8]) -> Elem<QuadMersenne31> {
+    debug_assert_eq!(a.len(), b.len());
+    match quad_mersenne_strategy() {
+        #[cfg(feature = "simd512")]
+        QuadMersenneStrategy::Avx512
+            if a.len() >= crate::kernel::routing::QUAD_VECTOR_MUL_MIN_BYTES =>
+        {
+            return Elem::<QuadMersenne31>::from_raw(
+                crate::kernel::x86::quad_mersenne31::dot_product_avx512(
+                    crate::kernel::x86_v4_token(),
+                    a,
+                    b,
+                ),
+            );
+        }
+        QuadMersenneStrategy::Avx2
+            if a.len() >= crate::kernel::routing::QUAD_VECTOR_MUL_MIN_BYTES =>
+        {
+            return Elem::<QuadMersenne31>::from_raw(
+                crate::kernel::x86::quad_mersenne31::dot_product_avx2(
+                    crate::kernel::x86_v3_token(),
+                    a,
+                    b,
+                ),
+            );
+        }
+        _ => {}
+    }
+    scalar::dot_product::<QuadMersenne31>(a, b)
+}
+
 /// `dst[i] *= src[i]`.
 pub(crate) fn mul_elementwise_assign(dst: &mut [u8], src: &[u8]) {
     match quad_mersenne_strategy() {

@@ -65,3 +65,14 @@ pub(crate) fn xor_broadcast_bytes(dst: &mut [u8], value_bytes: &[u8]) {
         *d ^= v;
     }
 }
+
+/// Field inner product `sum(a[i] * b[i])`, elementwise.
+#[must_use]
+pub fn dot_product<F: crate::field::FieldBuffer>(a: &[u8], b: &[u8]) -> crate::field::Elem<F> {
+    debug_assert_eq!(a.len(), b.len());
+    let mut acc = crate::field::Elem::<F>::ZERO;
+    for (x, y) in a.chunks_exact(F::BYTES).zip(b.chunks_exact(F::BYTES)) {
+        acc = acc.add(F::decode(x).mul(F::decode(y)));
+    }
+    acc
+}

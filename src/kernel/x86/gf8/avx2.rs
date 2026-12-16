@@ -770,3 +770,36 @@ pub fn mul_elementwise_assign_avx2(
     // AVX2 implies SSSE3; the remainders keep equal lengths.
     mul_elementwise_assign_ssse3(_token.v2(), reduction, dst_rest, src_rest);
 }
+
+/// Inner product `sum(a[i] * b[i])` in `GF(2^8)` over 32-byte lanes.
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx2(token: archmage::X64V3Token, reduction: u8, a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "dot_product_avx2: a and b differ in length"
+    );
+    if a.len() < 32 {
+        return super::ssse3::dot_product_ssse3(token.v2(), reduction, a, b);
+    }
+    let mut acc = _mm256_setzero_si256();
+    let (a_lanes, a_rest) = a.as_chunks::<32>();
+    let (b_lanes, b_rest) = b.as_chunks::<32>();
+    for (alane, blane) in a_lanes.iter().zip(b_lanes) {
+        let x = _mm256_loadu_si256(alane);
+        let y = _mm256_loadu_si256(blane);
+        acc = _mm256_xor_si256(acc, multiply_vectors_avx2(x, y, reduction));
+    }
+    let half = _mm_xor_si128(
+        _mm256_castsi256_si128(acc),
+        _mm256_extracti128_si256::<1>(acc),
+    );
+    let mut sum = super::ssse3::hxor_128_to_u8(half);
+    if !a_rest.is_empty() {
+        sum ^= super::ssse3::dot_product_ssse3(token.v2(), reduction, a_rest, b_rest);
+    }
+    sum
+}
