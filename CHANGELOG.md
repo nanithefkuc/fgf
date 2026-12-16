@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Relaxed dependency requirements in `Cargo.toml` from exact (`=`) pins to SemVer caret floors and migrated all x86 SIMD kernels from `#[archmage::arcane]`/`#[archmage::rite]` to `#[archmage::attune]`.
-- Accelerated `ops::dot_product` across `GF(2^8)`, `GF(2^16)`, `Mersenne31`, `Goldilocks`, `QuadMersenne31`, and four-byte `Residue` fields with safe AVX-512, GFNI, AVX2, and SSSE3/SSE4.2 SIMD kernels.
+- Accelerated `ops::dot_product` across `GF(2^8)`, `GF(2^16)`, `Mersenne31`, `Goldilocks`, `QuadMersenne31`, and four-byte `Residue` fields with safe AVX-512, GFNI, AVX2, and SSSE3/SSE4.2 SIMD kernels, with paired measurements recorded in `benchmarks/dot-product.md`. [#234](https://github.com/nanithefkuc/fgf/issues/234).
 
 ## [4.5.0] - 2026-12-14
 

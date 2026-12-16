@@ -4,6 +4,11 @@
 include the same-session comparison, cutoff tradeoffs, reproduction commands,
 and raw public-API samples for [#220](https://github.com/nanithefkuc/fgf/issues/220).
 
+[Vector dot product paired measurements](benchmarks/dot-product.md) include the
+same-session Willow Cove and Golden Cove comparisons, short-row checks,
+reproduction commands, and raw public-API samples for
+[#234](https://github.com/nanithefkuc/fgf/issues/234).
+
 ## Hosts
 
 | Host | Available | CPU | OS | Pinned core | Sessions |
