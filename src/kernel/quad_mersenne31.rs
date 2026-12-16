@@ -402,6 +402,48 @@ pub(crate) fn mul_elementwise(dst: &mut [u8], a: &[u8], b: &[u8]) {
     }
 }
 
+/// Inner product `sum(a[i] * b[i])` for `QuadMersenne31`.
+pub(crate) fn dot_product(a: &[u8], b: &[u8]) -> Elem<QuadMersenne31> {
+    debug_assert_eq!(a.len(), b.len());
+    match quad_mersenne_strategy() {
+        #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+        QuadMersenneStrategy::Avx512
+            if a.len() >= crate::kernel::routing::QUAD_VECTOR_MUL_MIN_BYTES =>
+        {
+            return Elem::<QuadMersenne31>::from_raw(
+                crate::kernel::x86::quad_mersenne31::dot_product_avx512(
+                    crate::kernel::x86_v4_token(),
+                    a,
+                    b,
+                ),
+            );
+        }
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        QuadMersenneStrategy::Avx2
+            if a.len() >= crate::kernel::routing::QUAD_VECTOR_MUL_MIN_BYTES =>
+        {
+            return Elem::<QuadMersenne31>::from_raw(
+                crate::kernel::x86::quad_mersenne31::dot_product_avx2(
+                    crate::kernel::x86_v3_token(),
+                    a,
+                    b,
+                ),
+            );
+        }
+        _ => {}
+    }
+    let mut re = 0u32;
+    let mut im = 0u32;
+    for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+        let xa = QuadMersenne31::decode(x).to_raw();
+        let xb = QuadMersenne31::decode(y).to_raw();
+        let prod = qmul(canon(xa[0]), canon(xa[1]), canon(xb[0]), canon(xb[1])).to_raw();
+        re = raw_add(re, prod[0]);
+        im = raw_add(im, prod[1]);
+    }
+    Elem::<QuadMersenne31>::from_raw([re, im])
+}
+
 /// `dst[i] *= src[i]`.
 pub(crate) fn mul_elementwise_assign(dst: &mut [u8], src: &[u8]) {
     match quad_mersenne_strategy() {

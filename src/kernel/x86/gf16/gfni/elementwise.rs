@@ -147,6 +147,96 @@ pub fn mul_elementwise_assign_gfni(
     }
 }
 
+/// Multiply two AES-basis `GF(2^8)` bytes using one GFNI instruction.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+pub(in crate::kernel::x86::gf16) fn aes_mul_byte(a: u8, b: u8) -> u8 {
+    let prod = _mm_gf2p8mul_epi8(
+        _mm_cvtsi32_si128(i32::from(a)),
+        _mm_cvtsi32_si128(i32::from(b)),
+    );
+    _mm_cvtsi128_si32(prod).to_le_bytes()[0]
+}
+
+/// Inner product `sum(a[i] * b[i])` over interleaved `GF(2^16)` elements
+/// using GFNI.
+///
+/// Accumulates `[ac, bd]` and `[ad, bc]` separately across 32-byte and 16-byte
+/// lanes and computes the single `DELTA * bd` factor at horizontal reduction.
+///
+/// # Panics
+/// Panics if the slices differ in length or contain a partial element.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_gfni(
+    _token: archmage::X64V3GfniCryptoToken,
+    a: &[u8],
+    b: &[u8],
+    b_raw: u8,
+    _reduction: u8,
+) -> u16 {
+    check_elements("gf16::dot_product_gfni", a.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "gf16::dot_product_gfni: a is {} bytes but b is {} bytes",
+        a.len(),
+        b.len(),
+    );
+    let swap256 = swap_mask_avx2();
+    let swap128 = _mm256_castsi256_si128(swap256);
+    let mut direct256 = _mm256_setzero_si256();
+    let mut crossed256 = _mm256_setzero_si256();
+    let (a_lanes, a_rest) = a.as_chunks::<32>();
+    let (b_lanes, b_rest) = b.as_chunks::<32>();
+    for (x_lane, y_lane) in a_lanes.iter().zip(b_lanes) {
+        let x = _mm256_loadu_si256(x_lane);
+        let y = _mm256_loadu_si256(y_lane);
+        direct256 = _mm256_xor_si256(direct256, _mm256_gf2p8mul_epi8(x, y));
+        crossed256 = _mm256_xor_si256(
+            crossed256,
+            _mm256_gf2p8mul_epi8(x, _mm256_shuffle_epi8(y, swap256)),
+        );
+    }
+    let mut direct128 = _mm_xor_si128(
+        _mm256_castsi256_si128(direct256),
+        _mm256_extracti128_si256::<1>(direct256),
+    );
+    let mut crossed128 = _mm_xor_si128(
+        _mm256_castsi256_si128(crossed256),
+        _mm256_extracti128_si256::<1>(crossed256),
+    );
+    let (a16, a_tail) = a_rest.as_chunks::<16>();
+    let (b16, b_tail) = b_rest.as_chunks::<16>();
+    for (x_lane, y_lane) in a16.iter().zip(b16) {
+        let x = _mm_loadu_si128(x_lane);
+        let y = _mm_loadu_si128(y_lane);
+        direct128 = _mm_xor_si128(direct128, _mm_gf2p8mul_epi8(x, y));
+        crossed128 = _mm_xor_si128(
+            crossed128,
+            _mm_gf2p8mul_epi8(x, _mm_shuffle_epi8(y, swap128)),
+        );
+    }
+    if !a_tail.is_empty() {
+        let len = a_tail.len();
+        let mut x_buf = [0u8; 16];
+        let mut y_buf = [0u8; 16];
+        x_buf[..len].copy_from_slice(a_tail);
+        y_buf[..len].copy_from_slice(b_tail);
+        let x = _mm_loadu_si128(&x_buf);
+        let y = _mm_loadu_si128(&y_buf);
+        direct128 = _mm_xor_si128(direct128, _mm_gf2p8mul_epi8(x, y));
+        crossed128 = _mm_xor_si128(
+            crossed128,
+            _mm_gf2p8mul_epi8(x, _mm_shuffle_epi8(y, swap128)),
+        );
+    }
+    let [ac, bd] = super::super::ssse3::hxor_128_to_pair(direct128);
+    let [ad, bc] = super::super::ssse3::hxor_128_to_pair(crossed128);
+    let delta_bd = aes_mul_byte(bd, b_raw);
+    u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd])
+}
+
 /// Fused register-resident lane-Horner evaluation over interleaved `GF(2^16)`
 /// tower elements using GFNI.
 ///

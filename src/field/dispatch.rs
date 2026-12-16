@@ -440,6 +440,11 @@ pub(crate) trait KernelDispatch: Field {
     /// `dst[i] *= src[i]`, elementwise, in place.
     fn mul_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
+    /// Field inner product `sum(a[i] * b[i])`, returning the canonical element.
+    fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self>
+    where
+        Self: crate::field::FieldBuffer;
+
     /// Fused lane-parallel Horner evaluation: evaluates the polynomial with
     /// packed little-endian coefficients `coeffs` (low-degree first) at every
     /// packed point in `points`, writing the canonical results into `dst`.

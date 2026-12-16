@@ -613,6 +613,28 @@ fn kernels_avx512_match_reference() {
             );
         },
     );
+    tier_gate::run_entry(x86::gf8::dot_product_avx512::<true>, |token, entry| {
+        check_gf8_dot_product::<AES>("gf8 aes avx512 dot_product", |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<AES>(),
+                Polynomial::<AES>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
+    tier_gate::run_entry(x86::gf8::dot_product_avx512::<false>, |token, entry| {
+        check_gf8_dot_product::<RS>("gf8 rs avx512 dot_product", |a, b| {
+            entry(
+                token,
+                isomorphism_to_aes::<RS>(),
+                Polynomial::<RS>::REDUCTION_LOW,
+                a,
+                b,
+            )
+        });
+    });
     // The `_with` provider path over the flat test-slice terms.
     for &row_len in ROW_LENS {
         for &nrows in ROW_COUNTS {

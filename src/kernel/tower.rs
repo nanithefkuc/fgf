@@ -281,7 +281,7 @@ macro_rules! wide_tower_dispatch {
                 storage: mul_add_scatter_plan, mul_add_gather_plan,
                 mul_add_matrix_plan, mul_elementwise_assign, add_assign_scalar,
                 sub_assign_scalar, is_zero, is_equal, canonicalize_assign,
-                butterfly_dit_stage, butterfly_dit_stage_with,
+                butterfly_dit_stage, butterfly_dit_stage_with, dot_product,
             );
         }
     };
@@ -1634,6 +1634,72 @@ pub mod gf16 {
                     &Self::prepare::<F>(RawDispatch, value),
                 );
             }
+        }
+
+        fn dot_product<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            a: &[u8],
+            b: &[u8],
+        ) -> Elem<F> {
+            if !rijndael16::<F>() {
+                return scalar::dot_product::<F>(a, b);
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            let b_raw = RIJNDAEL16_B;
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            let reduction = <Polynomial<AES> as ByteReprData>::REDUCTION_LOW;
+            match tower16_strategy() {
+                #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+                Tower16Strategy::Avx512 => {
+                    return Elem {
+                        raw: x86::gf16::dot_product_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            a,
+                            b,
+                            b_raw,
+                            reduction,
+                        ),
+                    };
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Tower16Strategy::Gfni => {
+                    return Elem {
+                        raw: x86::gf16::dot_product_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            a,
+                            b,
+                            b_raw,
+                            reduction,
+                        ),
+                    };
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Tower16Strategy::Avx2 => {
+                    return Elem {
+                        raw: x86::gf16::dot_product_avx2(
+                            crate::kernel::x86_v3_token(),
+                            a,
+                            b,
+                            &AES_BANK[RIJNDAEL16_B as usize],
+                            reduction,
+                        ),
+                    };
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Tower16Strategy::Ssse3 => {
+                    return Elem {
+                        raw: x86::gf16::dot_product_ssse3(
+                            crate::kernel::x86_v2_token(),
+                            a,
+                            b,
+                            &AES_BANK[RIJNDAEL16_B as usize],
+                            reduction,
+                        ),
+                    };
+                }
+                _ => {}
+            }
+            scalar::dot_product::<F>(a, b)
         }
 
         fallback_entries!(

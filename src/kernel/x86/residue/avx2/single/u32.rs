@@ -199,6 +199,69 @@ pub fn mul_elementwise_assign_avx2(
     tail_mul_assign(dst_tail, src_tail, params.p);
 }
 
+/// Inner product `sum(a[i] * b[i]) (mod p)` over four-byte residue lanes, AVX2.
+///
+/// Eight lanes per vector through the narrow Barrett form and modular lane
+/// accumulator. Every input lane bit pattern is legal and the scalar result
+/// is canonical `< p`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial four-byte lane.
+#[allow(
+    clippy::used_underscore_binding,
+    clippy::cast_possible_wrap,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation
+)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx2(
+    _token: archmage::X64V3Token,
+    a: &[u8],
+    b: &[u8],
+    params: U32Params,
+) -> u32 {
+    check_equal(
+        "residue::avx2::single::u32::dot_product_avx2",
+        "a",
+        a.len(),
+        "b",
+        b.len(),
+    );
+    assert!(
+        a.len().is_multiple_of(4),
+        "residue::avx2::single::u32::dot_product_avx2: lane width is 4 bytes but the buffer is {} bytes",
+        a.len()
+    );
+    let wide = u64::from(params.p);
+    let p64 = _mm256_set1_epi64x(wide as i64);
+    let p_m1 = _mm256_set1_epi64x((wide - 1) as i64);
+    let mu = _mm256_set1_epi64x(params.barrett_mu as u64 as i64);
+    let norm_mu = _mm256_set1_epi64x(u64::from(params.norm_mu) as i64);
+    let p32 = _mm256_set1_epi32(params.p as i32);
+    let shift = params.shift as i32;
+    let mut acc = _mm256_setzero_si256();
+    let (a_lanes, a_tail) = a.as_chunks::<32>();
+    let (b_lanes, b_tail) = b.as_chunks::<32>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let va = _mm256_loadu_si256(a_lane);
+        let vb = normalize_avx2(_mm256_loadu_si256(b_lane), norm_mu, p32);
+        let prod = multiply(va, vb, mu, p64, shift);
+        acc = add_mod_avx2(acc, prod, p64, p_m1);
+    }
+    let mut lanes = [0u8; 32];
+    _mm256_storeu_si256(&mut lanes, acc);
+    let mut sum = 0u64;
+    for chunk in lanes.chunks_exact(4) {
+        sum += u64::from(u32::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    for (x, y) in a_tail.chunks_exact(4).zip(b_tail.chunks_exact(4)) {
+        let x = u64::from(u32::from_le_bytes(x.try_into().unwrap())) % wide;
+        let y = u64::from(u32::from_le_bytes(y.try_into().unwrap())) % wide;
+        sum += (x * y) % wide;
+    }
+    (sum % wide) as u32
+}
+
 // ---------------------------------------------------------------------------
 // Word fixed-coefficient (Shoup)
 // ---------------------------------------------------------------------------

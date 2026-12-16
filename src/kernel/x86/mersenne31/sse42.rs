@@ -7,7 +7,7 @@
 
 use super::P;
 use crate::field::Elem;
-use crate::field::mersenne31::Mersenne31;
+use crate::field::mersenne31::{self, Mersenne31};
 use crate::kernel::proven_checks::{check_elem_multiple, check_equal};
 use crate::kernel::{prime, scalar};
 
@@ -345,6 +345,64 @@ pub fn mul_elementwise_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8]
         _mm_storeu_si128(dst_lane, mulmod(vd, vs, p));
     }
     scalar::mul_elementwise_assign::<Mersenne31>(dst_tail, src_tail);
+}
+
+/// `(a + b) mod p` for canonical `0..p` inputs over four lanes.
+#[inline]
+#[archmage::attune(v2)]
+pub(super) fn addmod_sse42(a: __m128i, b: __m128i, p: __m128i) -> __m128i {
+    let sum = _mm_add_epi32(a, b);
+    _mm_min_epu32(sum, _mm_sub_epi32(sum, p))
+}
+
+/// Horizontal sum modulo `p` over four canonical `u32` lanes.
+#[inline]
+#[archmage::attune(v2)]
+pub(super) fn hsum_128_mod(acc: __m128i, p: __m128i) -> u32 {
+    let s = addmod_sse42(acc, _mm_shuffle_epi32::<0b01_00_11_10>(acc), p);
+    let s = addmod_sse42(s, _mm_shuffle_epi32::<0b10_11_00_01>(s), p);
+    _mm_cvtsi128_si32(s).cast_unsigned()
+}
+
+/// Inner product `sum(a[i] * b[i]) (mod p)`, Mersenne31, SSE4.2.
+///
+/// Every input lane bit pattern is legal; output is canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial lane.
+#[allow(clippy::used_underscore_binding, clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_sse42(_token: archmage::X64V2Token, a: &[u8], b: &[u8]) -> u32 {
+    check_equal("mersenne31::dot_product_sse42", "a", a.len(), "b", b.len());
+    check_elem_multiple("mersenne31::dot_product_sse42", a.len(), 4);
+    let p = _mm_set1_epi32(P);
+    let mut acc0 = _mm_setzero_si128();
+    let mut acc1 = _mm_setzero_si128();
+    let (a_pairs, a_rest) = a.as_chunks::<32>();
+    let (b_pairs, b_rest) = b.as_chunks::<32>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<16>();
+        let (b_lanes, _) = b_pair.as_chunks::<16>();
+        let va0 = mul_input(_mm_loadu_si128(&a_lanes[0]), p);
+        let vb0 = mul_input(_mm_loadu_si128(&b_lanes[0]), p);
+        acc0 = addmod_sse42(acc0, mulmod(va0, vb0, p), p);
+        let va1 = mul_input(_mm_loadu_si128(&a_lanes[1]), p);
+        let vb1 = mul_input(_mm_loadu_si128(&b_lanes[1]), p);
+        acc1 = addmod_sse42(acc1, mulmod(va1, vb1, p), p);
+    }
+    let mut acc = addmod_sse42(acc0, acc1, p);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<16>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<16>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let va = mul_input(_mm_loadu_si128(a_lane), p);
+        let vb = mul_input(_mm_loadu_si128(b_lane), p);
+        acc = addmod_sse42(acc, mulmod(va, vb, p), p);
+    }
+    let vec_sum = hsum_128_mod(acc, p);
+    let tail_sum = scalar::dot_product::<Mersenne31>(a_tail, b_tail).to_raw();
+    let total = u64::from(vec_sum) + u64::from(tail_sum);
+    let p64 = u64::from(mersenne31::MODULUS);
+    (if total >= p64 { total - p64 } else { total }) as u32
 }
 
 /// `dst[i] += value (mod p)`, Mersenne31, SSE4.2. The raw `value` word is

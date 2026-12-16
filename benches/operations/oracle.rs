@@ -60,6 +60,16 @@ pub fn elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+pub fn dot_product<F: FieldBuffer>(a: &[u8], b: &[u8]) -> Elem<F> {
+    assert_width::<F>("oracle::dot_product", a.len());
+    assert_eq!(a.len(), b.len(), "oracle::dot_product: lengths differ");
+    let mut acc = Elem::<F>::ZERO;
+    for (left, right) in a.chunks_exact(F::BYTES).zip(b.chunks_exact(F::BYTES)) {
+        acc = acc.add(F::decode(left).mul(F::decode(right)));
+    }
+    acc
+}
+
 pub fn add_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
     assert_width::<F>("oracle::add_assign", dst.len());
     for (lane, source) in dst

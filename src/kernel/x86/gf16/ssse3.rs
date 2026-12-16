@@ -696,3 +696,72 @@ pub fn mul_elementwise_assign_ssse3(
         dst_rest.copy_from_slice(&out_buf[..len]);
     }
 }
+
+/// Collapse eight `GF(2^16)` elements by XOR into one `[lo, hi]` pair.
+#[inline]
+#[archmage::attune(v2)]
+pub(super) fn hxor_128_to_pair(v: __m128i) -> [u8; 2] {
+    let v = _mm_xor_si128(v, _mm_srli_si128::<8>(v));
+    let v = _mm_xor_si128(v, _mm_srli_si128::<4>(v));
+    let v = _mm_xor_si128(v, _mm_srli_si128::<2>(v));
+    let bytes = _mm_cvtsi128_si32(v).to_le_bytes();
+    [bytes[0], bytes[1]]
+}
+
+/// Inner product `sum(a[i] * b[i])` over interleaved `GF(2^16)` elements, SSSE3.
+///
+/// Accumulates `[ac, bd]` and `[ad, bc]` separately across all lanes and
+/// evaluates the single `DELTA * bd` reduction once at the end.
+///
+/// # Panics
+/// Panics if the slices differ in length or contain a partial element.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_ssse3(
+    _token: archmage::X64V2Token,
+    a: &[u8],
+    b: &[u8],
+    delta: &'static ScaleTable,
+    reduction: u8,
+) -> u16 {
+    check_elements("gf16::dot_product_ssse3", a.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "gf16::dot_product_ssse3: a is {} bytes but b is {} bytes",
+        a.len(),
+        b.len(),
+    );
+    let swap = swap_mask_ssse3();
+    let mut direct_acc = _mm_setzero_si128();
+    let mut crossed_acc = _mm_setzero_si128();
+    let (a_lanes, a_rest) = a.as_chunks::<16>();
+    let (b_lanes, b_rest) = b.as_chunks::<16>();
+    for (x_lane, y_lane) in a_lanes.iter().zip(b_lanes) {
+        let x = _mm_loadu_si128(x_lane);
+        let y = _mm_loadu_si128(y_lane);
+        direct_acc = _mm_xor_si128(direct_acc, gf8::multiply_vectors_ssse3(x, y, reduction));
+        crossed_acc = _mm_xor_si128(
+            crossed_acc,
+            gf8::multiply_vectors_ssse3(x, _mm_shuffle_epi8(y, swap), reduction),
+        );
+    }
+    if !a_rest.is_empty() {
+        let len = a_rest.len();
+        let mut x_buf = [0u8; 16];
+        let mut y_buf = [0u8; 16];
+        x_buf[..len].copy_from_slice(a_rest);
+        y_buf[..len].copy_from_slice(b_rest);
+        let x = _mm_loadu_si128(&x_buf);
+        let y = _mm_loadu_si128(&y_buf);
+        direct_acc = _mm_xor_si128(direct_acc, gf8::multiply_vectors_ssse3(x, y, reduction));
+        crossed_acc = _mm_xor_si128(
+            crossed_acc,
+            gf8::multiply_vectors_ssse3(x, _mm_shuffle_epi8(y, swap), reduction),
+        );
+    }
+    let [ac, bd] = hxor_128_to_pair(direct_acc);
+    let [ad, bc] = hxor_128_to_pair(crossed_acc);
+    let delta_bd = delta.lo[usize::from(bd & 0x0f)] ^ delta.hi[usize::from(bd >> 4)];
+    u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd])
+}

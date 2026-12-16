@@ -7,7 +7,8 @@
 //! [`bits::dot_product`](crate::ops::bits::dot_product), which folds an AND
 //! parity over live bits rather than a field sum over lanes.
 
-use crate::field::{Elem, FieldBuffer, FieldElem};
+use crate::field::dispatch::RawDispatch;
+use crate::field::{Elem, FieldBuffer};
 
 use super::geometry::{check_pair, check_width};
 
@@ -25,9 +26,8 @@ use super::geometry::{check_pair, check_width};
 pub fn dot_product<F: FieldBuffer>(a: &[u8], b: &[u8]) -> Elem<F> {
     check_pair::<F>("dot_product", "a", a.len(), "b", b.len());
     check_width::<F>("dot_product", "a", a.len());
-    let mut acc = Elem::<F>::ZERO;
-    for (x, y) in a.chunks_exact(F::BYTES).zip(b.chunks_exact(F::BYTES)) {
-        acc = acc.add(F::decode(x).mul(F::decode(y)));
+    if a.is_empty() {
+        return Elem::<F>::ZERO;
     }
-    acc
+    F::dot_product(RawDispatch, a, b)
 }

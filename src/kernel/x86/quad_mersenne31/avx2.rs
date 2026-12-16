@@ -508,6 +508,60 @@ pub fn mul_elementwise_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8],
     scalar::mul_elementwise_assign::<QuadMersenne31>(dst_tail, src_tail);
 }
 
+/// Inner product `sum(a[i] * b[i])` in `GF((2^31 - 1)^2)`, AVX2.
+///
+/// Every input limb bit pattern is legal; output `[re, im]` limbs are
+/// canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial element.
+#[allow(clippy::used_underscore_binding, clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_avx2(_token: archmage::X64V3Token, a: &[u8], b: &[u8]) -> [u32; 2] {
+    check_equal(
+        "quad_mersenne31::dot_product_avx2",
+        "a",
+        a.len(),
+        "b",
+        b.len(),
+    );
+    check_elem_multiple("quad_mersenne31::dot_product_avx2", a.len(), 8);
+    let p = _mm256_set1_epi32(P);
+    let mut acc0 = _mm256_setzero_si256();
+    let mut acc1 = _mm256_setzero_si256();
+    let (a_pairs, a_rest) = a.as_chunks::<64>();
+    let (b_pairs, b_rest) = b.as_chunks::<64>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<32>();
+        let (b_lanes, _) = b_pair.as_chunks::<32>();
+        let va0 = mul_input(_mm256_loadu_si256(&a_lanes[0]), p);
+        let vb0 = mul_input(_mm256_loadu_si256(&b_lanes[0]), p);
+        acc0 = addmod(acc0, cmul_vec(va0, vb0, p), p);
+        let va1 = mul_input(_mm256_loadu_si256(&a_lanes[1]), p);
+        let vb1 = mul_input(_mm256_loadu_si256(&b_lanes[1]), p);
+        acc1 = addmod(acc1, cmul_vec(va1, vb1, p), p);
+    }
+    let mut acc = addmod(acc0, acc1, p);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<32>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<32>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let va = mul_input(_mm256_loadu_si256(a_lane), p);
+        let vb = mul_input(_mm256_loadu_si256(b_lane), p);
+        acc = addmod(acc, cmul_vec(va, vb, p), p);
+    }
+    let mut lanes = [0u8; 32];
+    _mm256_storeu_si256(&mut lanes, acc);
+    let tail = scalar::dot_product::<QuadMersenne31>(a_tail, b_tail).to_raw();
+    let mut re = u64::from(tail[0]);
+    let mut im = u64::from(tail[1]);
+    for chunk in lanes.chunks_exact(8) {
+        re += u64::from(u32::from_le_bytes(chunk[..4].try_into().unwrap()));
+        im += u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+    }
+    let p64 = u64::from(mersenne31::MODULUS);
+    [(re % p64) as u32, (im % p64) as u32]
+}
+
 /// `dst[i] += value` in GF((2^31 - 1)^2), AVX2. The raw `value` limbs are
 /// canonicalized once on entry.
 ///

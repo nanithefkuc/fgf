@@ -409,6 +409,11 @@ where
     }
 
     #[inline]
+    fn dot_product(proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::dot_product::<Self>(proof, a, b)
+    }
+
+    #[inline]
     fn horner_lanes_into(proof: RawDispatch, dst: &mut [u8], points: &[u8], coeffs: &[u8]) {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::horner_lanes_into::<Self>(
             proof, dst, points, coeffs,
@@ -939,7 +944,7 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
     fallback_defaults!(
         storage: mul_elementwise_assign, add_assign_scalar, sub_assign_scalar,
         is_zero, is_equal, canonicalize_assign,
-        butterfly_dit_stage, butterfly_dit_stage_with,
+        butterfly_dit_stage, butterfly_dit_stage_with, dot_product,
     );
 }
 
@@ -1118,6 +1123,15 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
             return quad_mersenne31::mul_elementwise_assign(dst, src);
         }
         scalar::mul_elementwise_assign::<F>(dst, src);
+    }
+
+    fn dot_product<F: StorageRow<B, D, Self>>(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<F> {
+        if is_quad_mersenne::<F>() {
+            let mut bytes = [0u8; 8];
+            QuadMersenne31::encode(&mut bytes, quad_mersenne31::dot_product(a, b));
+            return F::decode(&bytes);
+        }
+        scalar::dot_product::<F>(a, b)
     }
 
     /// Modular broadcast addition. The explicit override keeps every

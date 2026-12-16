@@ -431,6 +431,27 @@ impl<const P: u64> KernelDispatch for FiniteField<P, 1, Residue> {
         scalar::mul_elementwise_assign::<Self>(dst, src);
     }
 
+    fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        match routing::single_row_backend(Self::BYTES, P, a.len(), routing::VectorOp::Elementwise) {
+            #[cfg(feature = "simd512")]
+            ResidueStrategy::Avx512 => {
+                return Elem::<Self>::from_raw(u64::from(avx512::single::dot_product::<P>(a, b)));
+            }
+            ResidueStrategy::Avx2 => {
+                let raw = crate::kernel::x86::residue::avx2::single::u32::dot_product_avx2(
+                    crate::kernel::x86_v3_token(),
+                    a,
+                    b,
+                    Self::U32_PARAMS,
+                );
+                return Elem::<Self>::from_raw(u64::from(raw));
+            }
+            _ => {}
+        }
+        scalar::dot_product::<Self>(a, b)
+    }
+
     /// Modular broadcast addition. The explicit override keeps every
     /// characteristic, `P = 2` included, off the binary XOR default.
     fn add_assign_scalar(_proof: RawDispatch, dst: &mut [u8], value: &Self::Prepared) {

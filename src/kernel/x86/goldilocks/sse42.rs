@@ -331,6 +331,69 @@ pub fn mul_elementwise_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8]
     scalar::mul_elementwise_assign::<Goldilocks>(dst_tail, src_tail);
 }
 
+/// Inner product `sum(a[i] * b[i]) (mod p)`, Goldilocks, SSE4.2.
+///
+/// Every input lane bit pattern is legal; output is canonical `< P`.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial lane.
+#[allow(clippy::used_underscore_binding, clippy::cast_possible_truncation)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn dot_product_sse42(_token: archmage::X64V2Token, a: &[u8], b: &[u8]) -> u64 {
+    check_equal("goldilocks::dot_product_sse42", "a", a.len(), "b", b.len());
+    check_elem_multiple("goldilocks::dot_product_sse42", a.len(), 8);
+    let pcst = _mm_set1_epi64x(P);
+    let pm1 = _mm_set1_epi64x(PM1);
+    let eps = _mm_set1_epi64x(EPS);
+    let m32 = _mm_set1_epi64x(M32);
+    let mut acc0 = _mm_setzero_si128();
+    let mut acc1 = _mm_setzero_si128();
+    let (a_pairs, a_rest) = a.as_chunks::<32>();
+    let (b_pairs, b_rest) = b.as_chunks::<32>();
+    for (a_pair, b_pair) in a_pairs.iter().zip(b_pairs) {
+        let (a_lanes, _) = a_pair.as_chunks::<16>();
+        let (b_lanes, _) = b_pair.as_chunks::<16>();
+        let p0 = mulmod(
+            _mm_loadu_si128(&a_lanes[0]),
+            _mm_loadu_si128(&b_lanes[0]),
+            m32,
+            eps,
+            pcst,
+            pm1,
+        );
+        acc0 = addmod(acc0, p0, pcst, pm1, eps);
+        let p1 = mulmod(
+            _mm_loadu_si128(&a_lanes[1]),
+            _mm_loadu_si128(&b_lanes[1]),
+            m32,
+            eps,
+            pcst,
+            pm1,
+        );
+        acc1 = addmod(acc1, p1, pcst, pm1, eps);
+    }
+    let mut acc = addmod(acc0, acc1, pcst, pm1, eps);
+    let (a_lanes, a_tail) = a_rest.as_chunks::<16>();
+    let (b_lanes, b_tail) = b_rest.as_chunks::<16>();
+    for (a_lane, b_lane) in a_lanes.iter().zip(b_lanes) {
+        let prod = mulmod(
+            _mm_loadu_si128(a_lane),
+            _mm_loadu_si128(b_lane),
+            m32,
+            eps,
+            pcst,
+            pm1,
+        );
+        acc = addmod(acc, prod, pcst, pm1, eps);
+    }
+    let mut lanes = [0u8; 16];
+    _mm_storeu_si128(&mut lanes, acc);
+    let mut sum = u128::from(u64::from_le_bytes(lanes[..8].try_into().unwrap()))
+        + u128::from(u64::from_le_bytes(lanes[8..].try_into().unwrap()));
+    sum += u128::from(scalar::dot_product::<Goldilocks>(a_tail, b_tail).to_raw());
+    (sum % u128::from(crate::field::goldilocks::MODULUS)) as u64
+}
+
 /// `dst[i] += value (mod p)`, Goldilocks, SSE4.2. The raw `value` word is
 /// canonicalized once on entry.
 ///
