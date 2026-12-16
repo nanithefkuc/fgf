@@ -42,7 +42,7 @@ pub(crate) struct NibbleAvx2 {
 ///
 /// Generic over [`NibbleFactors`] so the GF(2^16) (AES-base) and Fan–Paar
 /// (`fp8`-base) towers share this loader and the [`scale_avx2`] core.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 pub(crate) fn nibble_avx2<T: NibbleFactors>(tables: &T) -> NibbleAvx2 {
     let mut lo = [_mm256_setzero_si256(); 4];
     let mut hi = [_mm256_setzero_si256(); 4];
@@ -60,7 +60,7 @@ pub(crate) fn nibble_avx2<T: NibbleFactors>(tables: &T) -> NibbleAvx2 {
 }
 
 /// Split `value` into its low and high nibbles, both as byte indices.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn split(value: __m256i, nibble: __m256i) -> (__m256i, __m256i) {
     (
         _mm256_and_si256(value, nibble),
@@ -69,7 +69,7 @@ fn split(value: __m256i, nibble: __m256i) -> (__m256i, __m256i) {
 }
 
 /// One base-field byte multiply: two table lookups over pre-split nibbles.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn lookup(lo: __m256i, hi: __m256i, split: (__m256i, __m256i)) -> __m256i {
     _mm256_xor_si256(
         _mm256_shuffle_epi8(lo, split.0),
@@ -82,7 +82,7 @@ fn lookup(lo: __m256i, hi: __m256i, split: (__m256i, __m256i)) -> __m256i {
 /// The even and odd contributions are summed *before* masking rather than
 /// after: `AND` distributes over `XOR`, so grouping by lane parity halves the
 /// mask operations relative to grouping by direct/crossed.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(crate) fn scale_avx2(src: __m256i, tables: &NibbleAvx2) -> __m256i {
     let swapped = _mm256_shuffle_epi8(src, tables.swap);
     let direct = split(src, tables.nibble);
@@ -106,7 +106,7 @@ pub(crate) fn scale_avx2(src: __m256i, tables: &NibbleAvx2) -> __m256i {
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -150,7 +150,7 @@ pub fn mul_add_avx2(
 /// `dst = coeff * dst` with `PSHUFB` lookups over 32-byte lanes.
 ///
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], tables: &TowerTables) {
     check_elements("gf16::mul_assign_avx2", dst.len());
     let vectors = nibble_avx2(tables);
@@ -183,7 +183,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], tables: &To
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -217,7 +217,7 @@ pub fn mul_into_avx2(
 /// through the [`nt_split`] peel in [`mul_into_avx2`], which starts it
 /// on a 32-byte boundary, and the caller issues the matching `_mm_sfence`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn mul_into_impl<const NT: bool>(dst: &mut [u8], tables: &TowerTables, src: &[u8]) {
     let vectors = nibble_avx2(tables);
     let (dst_lanes, dst_rest) = dst.as_chunks_mut::<32>();
@@ -262,7 +262,7 @@ fn mul_into_impl<const NT: bool>(dst: &mut [u8], tables: &TowerTables, src: &[u8
 /// # Panics
 /// As [`mul_add_scatter_gfni`](super::mul_add_scatter_gfni).
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_avx2(
     token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -317,7 +317,7 @@ pub fn mul_add_scatter_avx2(
 /// The executing CPU must provide AVX2, `rows.len()` must be at least
 /// `coeffs.len() * row_len`, and `src.len()` must equal `row_len`.
 #[allow(unsafe_code)]
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 unsafe fn scatter_rows(
     token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -409,7 +409,7 @@ unsafe fn scatter_rows(
 /// The tower product needs one multiply by the *constant* `DELTA`, which —
 /// unlike the two varying-operand products around it — does have a nibble
 /// table. Two shuffles beat eight shift/reduce rounds.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn scale_delta(v: __m256i, lo: __m256i, hi: __m256i, nibble: __m256i) -> __m256i {
     _mm256_xor_si256(
         _mm256_shuffle_epi8(lo, _mm256_and_si256(v, nibble)),
@@ -427,7 +427,7 @@ fn scale_delta(v: __m256i, lo: __m256i, hi: __m256i, nibble: __m256i) -> __m256i
 ///
 /// # Panics
 /// Panics unless all three buffers match in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx2(
     token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -490,7 +490,7 @@ pub fn mul_elementwise_avx2(
 ///
 /// # Panics
 /// Panics if the slices differ in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx2(
     token: archmage::X64V3Token,
     dst: &mut [u8],

@@ -26,7 +26,7 @@ use core::arch::x86_64::*;
 /// 16..31-byte remainder is not multiplied a byte at a time. The feature list
 /// is the callers' — every one of them is already `avx2,gfni`, and that also
 /// guarantees the SSE2 baseline on 32-bit x86.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scale_half(src: __m128i, swapped: __m128i, same: __m128i, cross: __m128i) -> __m128i {
     _mm_xor_si128(
         _mm_gf2p8mul_epi8(src, same),
@@ -43,7 +43,7 @@ fn scale_half(src: __m128i, swapped: __m128i, same: __m128i, cross: __m128i) -> 
 /// [`scale_half`] pair the lane bodies run, with no staging array and no
 /// out-of-line call.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn scale_one(word: u16, coeff: TowerCoeff) -> u16 {
     let (same_word, cross_word) = broadcast_words(coeff);
     let same_half = _mm256_castsi256_si128(_mm256_set1_epi16(same_word));
@@ -58,7 +58,7 @@ fn scale_one(word: u16, coeff: TowerCoeff) -> u16 {
 ///
 /// A zero-padded staging array carries the bytes through the same
 /// `GF2P8MULB` pair the lanes use; the padding is never copied back.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn scale_tail(
     bytes: &[u8],
     same_half: __m128i,
@@ -80,7 +80,7 @@ fn scale_tail(
 /// staged [`scale_tail`] multiply covers it, and its padding is never copied
 /// back. Entries call this through a `core::hint::black_box`ed function
 /// pointer, so the staging arrays stay out of the entry bodies.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn mul_add_tail(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
     let (same_word, cross_word) = broadcast_words(coeff);
     let (same_half, cross_half, swap_half) = (
@@ -100,7 +100,7 @@ fn mul_add_tail(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
 /// staged [`scale_tail`] multiply covers it and replaces the remainder.
 /// Entries call this through a `core::hint::black_box`ed function pointer,
 /// so the staging arrays stay out of the entry bodies.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn mul_assign_tail(dst: &mut [u8], coeff: TowerCoeff) {
     let (same_word, cross_word) = broadcast_words(coeff);
     let (same_half, cross_half, swap_half) = (
@@ -118,7 +118,7 @@ fn mul_assign_tail(dst: &mut [u8], coeff: TowerCoeff) {
 /// staged [`scale_tail`] multiply covers it and replaces the destination
 /// remainder. Entries call this through a `core::hint::black_box`ed function
 /// pointer, so the staging arrays stay out of the entry bodies.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn mul_into_tail(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
     let (same_word, cross_word) = broadcast_words(coeff);
     let (same_half, cross_half, swap_half) = (
@@ -135,7 +135,7 @@ fn mul_into_tail(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -183,7 +183,7 @@ pub fn mul_add_gfni(
 }
 
 /// The `mul_add` lanes over the slices the entry hands them.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn mul_add_impl(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
     let (same_word, cross_word) = broadcast_words(coeff);
     let same = _mm256_set1_epi16(same_word);
@@ -241,7 +241,7 @@ fn mul_add_impl(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
 /// `dst = coeff * dst` with `GF2P8MULB` over 32-byte lanes.
 ///
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_gfni(_token: archmage::X64V3GfniCryptoToken, dst: &mut [u8], coeff: TowerCoeff) {
     check_elements("gf16::mul_assign_gfni", dst.len());
     // A one-element row is entirely sub-lane tail: one in-line lane
@@ -277,7 +277,7 @@ pub fn mul_assign_gfni(_token: archmage::X64V3GfniCryptoToken, dst: &mut [u8], c
 }
 
 /// The `mul_assign` lanes over the slices the entry hands them.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn mul_assign_impl(dst: &mut [u8], coeff: TowerCoeff) {
     let (same_word, cross_word) = broadcast_words(coeff);
     let same = _mm256_set1_epi16(same_word);
@@ -323,7 +323,7 @@ fn mul_assign_impl(dst: &mut [u8], coeff: TowerCoeff) {
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -386,7 +386,7 @@ pub fn mul_into_gfni(
 /// This operation has no panic conditions beyond those established by the
 /// entrypoint.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn mul_into_impl<const NT: bool>(dst: &mut [u8], coeff: TowerCoeff, src: &[u8]) {
     let (same_word, cross_word) = broadcast_words(coeff);
     let same = _mm256_set1_epi16(same_word);

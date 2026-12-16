@@ -9,7 +9,7 @@
 //! `crate::kernel::prime` path, which is also the differential oracle.
 //! Entries are safe capability-token functions taking the exact token their
 //! instructions require and validating their own geometry before the first
-//! lane; lane helpers are `#[rite]` functions.
+//! lane; lane helpers are `#[attune]` functions.
 
 mod avx2;
 #[cfg(feature = "simd512")]

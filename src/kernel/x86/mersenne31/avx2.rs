@@ -22,7 +22,7 @@ use core::arch::x86_64::*;
 /// subtract-and-min steps. Every lane value fits `0..=2p + 1`
 /// (`u32::MAX == 2p + 1`): `min(x, x - p)` lands in `0..=p + 1`, and the
 /// second step lands in `0..=p - 1`.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 pub(in crate::kernel::x86) fn min_chain_avx2(x: __m256i, p: __m256i) -> __m256i {
     let u = _mm256_min_epu32(x, _mm256_sub_epi32(x, p));
     _mm256_min_epu32(u, _mm256_sub_epi32(u, p))
@@ -32,7 +32,7 @@ pub(in crate::kernel::x86) fn min_chain_avx2(x: __m256i, p: __m256i) -> __m256i 
 ///
 /// Lanes without their high bit set already meet `mulmod_avx2`'s range.
 /// Other vectors canonicalize before the product, including raw aliases.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 #[must_use]
 fn mul_input(x: __m256i, p: __m256i) -> __m256i {
     if _mm256_movemask_ps(_mm256_castsi256_ps(x)) == 0 {
@@ -48,7 +48,7 @@ fn mul_input(x: __m256i, p: __m256i) -> __m256i {
 /// shifted down 31 (doubling them), blend-based recombination, one Mersenne
 /// fold and one conditional subtract. Twelve arithmetic ops per vector; the
 /// odd-lane gather is a port-5 `movehdup`, not a shift.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 #[must_use]
 pub(in crate::kernel::x86) fn mulmod_avx2(a: __m256i, b: __m256i, p: __m256i) -> __m256i {
     let a_odd = _mm256_srli_epi64::<31>(a); // odd lanes, doubled
@@ -73,7 +73,7 @@ pub(in crate::kernel::x86) fn mulmod_avx2(a: __m256i, b: __m256i, p: __m256i) ->
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "mersenne31::add_assign_avx2",
@@ -118,7 +118,7 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "mersenne31::sub_assign_avx2",
@@ -164,7 +164,7 @@ pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: u32, src: &[u8]) {
     check_equal(
         "mersenne31::mul_add_avx2",
@@ -222,7 +222,7 @@ pub fn mul_add_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: u32, sr
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: u32) {
     check_elem_multiple("mersenne31::mul_assign_avx2", dst.len(), 4);
     // Reduce the raw word once; the unit check runs on the value, matching
@@ -263,7 +263,7 @@ pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: u32)
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: u32, src: &[u8]) {
     check_equal(
         "mersenne31::mul_into_avx2",
@@ -313,7 +313,7 @@ pub fn mul_into_avx2(_token: archmage::X64V3Token, dst: &mut [u8], coeff: u32, s
 /// # Panics
 /// Panics unless all three buffers match in length (whole lanes).
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_avx2(_token: archmage::X64V3Token, dst: &mut [u8], a: &[u8], b: &[u8]) {
     check_equal(
         "mersenne31::mul_elementwise_avx2",
@@ -383,7 +383,7 @@ pub fn mul_elementwise_avx2(_token: archmage::X64V3Token, dst: &mut [u8], a: &[u
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "mersenne31::mul_elementwise_assign_avx2",
@@ -425,7 +425,7 @@ pub fn mul_elementwise_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8],
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_scalar_avx2(_token: archmage::X64V3Token, dst: &mut [u8], value: u32) {
     check_elem_multiple("mersenne31::add_assign_scalar_avx2", dst.len(), 4);
     let p = _mm256_set1_epi32(P);
@@ -459,7 +459,7 @@ pub fn add_assign_scalar_avx2(_token: archmage::X64V3Token, dst: &mut [u8], valu
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_scalar_avx2(_token: archmage::X64V3Token, dst: &mut [u8], value: u32) {
     check_elem_multiple("mersenne31::sub_assign_scalar_avx2", dst.len(), 4);
     let p = _mm256_set1_epi32(P);
@@ -487,7 +487,7 @@ pub fn sub_assign_scalar_avx2(_token: archmage::X64V3Token, dst: &mut [u8], valu
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn is_zero_avx2(_token: archmage::X64V3Token, row: &[u8]) -> bool {
     check_elem_multiple("mersenne31::is_zero_avx2", row.len(), 4);
     let p = _mm256_set1_epi32(P);
@@ -506,7 +506,7 @@ pub fn is_zero_avx2(_token: archmage::X64V3Token, row: &[u8]) -> bool {
 /// # Panics
 /// Panics unless both buffers hold the same whole number of lanes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn is_equal_avx2(_token: archmage::X64V3Token, left: &[u8], right: &[u8]) -> bool {
     check_equal(
         "mersenne31::is_equal_avx2",
@@ -534,7 +534,7 @@ pub fn is_equal_avx2(_token: archmage::X64V3Token, left: &[u8], right: &[u8]) ->
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn canonicalize_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8]) {
     check_elem_multiple("mersenne31::canonicalize_assign_avx2", dst.len(), 4);
     let p = _mm256_set1_epi32(P);
@@ -552,7 +552,7 @@ pub fn canonicalize_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8]) {
 /// Panics unless `coeffs.len() == srcs.len()` and every slice has equal
 /// whole-element length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gather_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -568,7 +568,7 @@ pub fn mul_add_gather_avx2(
 /// Panics unless `coeffs.len() == srcs.len()` and every slice has equal
 /// whole-element length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_gather_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -578,7 +578,7 @@ pub fn mul_into_gather_avx2(
     gather_impl_avx2::<true>(dst, coeffs, srcs);
 }
 
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn gather_impl_avx2<const OVERWRITE: bool>(
     dst: &mut [u8],
     coeffs: &[Elem<Mersenne31>],
@@ -648,7 +648,7 @@ fn gather_impl_avx2<const OVERWRITE: bool>(
 /// Panics unless geometry matches and all slices share equal whole-element
 /// length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_avx2(
     _token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -667,7 +667,7 @@ pub fn mul_add_matrix_avx2(
 /// Panics unless geometry matches and all slices share equal whole-element
 /// length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_avx2(
     _token: archmage::X64V3Token,
     rows: &mut [u8],
@@ -679,7 +679,7 @@ pub fn mul_into_matrix_avx2(
     matrix_contiguous_impl_avx2::<true>(rows, row_len, nrows, coeffs, srcs);
 }
 
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn matrix_contiguous_impl_avx2<const OVERWRITE: bool>(
     rows: &mut [u8],
     row_len: usize,
@@ -731,7 +731,7 @@ fn matrix_contiguous_impl_avx2<const OVERWRITE: bool>(
 /// Panics unless geometry matches and all slices share equal whole-element
 /// length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_rows_avx2(
     _token: archmage::X64V3Token,
     dsts: &mut [&mut [u8]],
@@ -748,7 +748,7 @@ pub fn mul_add_matrix_rows_avx2(
 /// Panics unless geometry matches and all slices share equal whole-element
 /// length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_matrix_rows_avx2(
     _token: archmage::X64V3Token,
     dsts: &mut [&mut [u8]],
@@ -758,7 +758,7 @@ pub fn mul_into_matrix_rows_avx2(
     matrix_rows_impl_avx2::<true>(dsts, coeffs, srcs);
 }
 
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn matrix_rows_impl_avx2<const OVERWRITE: bool>(
     dsts: &mut [&mut [u8]],
     coeffs: &[Elem<Mersenne31>],
@@ -813,7 +813,7 @@ fn matrix_rows_impl_avx2<const OVERWRITE: bool>(
     }
 }
 
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn matrix_group_avx2<const N: usize, const OVERWRITE: bool>(
     mut rows: [&mut [u8]; N],
     first: usize,

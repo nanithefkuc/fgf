@@ -5,7 +5,7 @@
 //! sub-lane remainder from the terms themselves. The scattered and contiguous
 //! matrix walks share these bodies and the [`group_rows`] split.
 //!
-//! The bodies are safe [`archmage::rite`] helpers. What unsafe remains is
+//! The bodies are safe [`archmage::attune`] helpers. What unsafe remains is
 //! residue, per item: the rows arrive as runtime offsets into one region —
 //! staged by the callers, which assert the row geometry — and the resolve
 //! scratch is a `MaybeUninit` staging array whose occupied prefix is written
@@ -37,7 +37,7 @@ pub(crate) const MATRIX_PREFETCH_MIN: usize = 8192;
 /// Fold one term's source lanes `x` into a `ROWS` x `LANES` accumulator tile:
 /// `acc[row][lane] ^= map[row] * x[lane]`, or `=` when `first` is set.
 #[inline]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn fold_term<const NATIVE: bool, const ROWS: usize, const LANES: usize>(
     acc: &mut [[__m256i; LANES]; ROWS],
     map: &[u64; ROWS],
@@ -70,7 +70,7 @@ fn fold_term<const NATIVE: bool, const ROWS: usize, const LANES: usize>(
 /// equivalent) against the region length, and `rows_resolved` asserted every
 /// staged source spans the `vector_len` the caller passes.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn rows_body<
     const NATIVE: bool,
     const ROWS: usize,
@@ -228,7 +228,7 @@ fn rows_body<
 /// source prefetch; more terms than that already re-stream the destination
 /// per chunk, and the column-blocked walk serves them instead.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn rows_resolved<
     const NATIVE: bool,
     M: Matrix<Prepared> + ?Sized,
@@ -383,7 +383,7 @@ pub(in crate::kernel::x86::gf8) fn group_rows(nrows: usize, done: usize, nterms:
 ///
 /// The caller stages one to [`MAX_GROUP_ROWS`] pairwise-disjoint row windows of
 /// `row_len` bytes each, the first being row `g` of the matrix.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 pub(in crate::kernel::x86::gf8) fn matrix_group<
     const NATIVE: bool,
     M: Matrix<Prepared> + ?Sized,
@@ -424,7 +424,7 @@ pub(in crate::kernel::x86::gf8) fn matrix_group<
 /// that staged the rows asserted the row geometry, `tile` is the vector-covered
 /// prefix, and only one tail borrow is live at a time.
 #[allow(unsafe_code)]
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn matrix_tail<const NATIVE: bool, M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool>(
     ptrs: &[*mut u8],
     row_len: usize,

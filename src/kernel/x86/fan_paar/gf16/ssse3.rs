@@ -9,7 +9,7 @@ use crate::kernel::x86::gf16::{nibble_ssse3, scale_ssse3};
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -45,7 +45,7 @@ pub fn mul_add_ssse3(
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_ssse3(_token: archmage::X64V2Token, dst: &mut [u8], tables: &FpTowerTables) {
     assert!(
         dst.len().is_multiple_of(2),
@@ -66,7 +66,7 @@ pub fn mul_assign_ssse3(_token: archmage::X64V2Token, dst: &mut [u8], tables: &F
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],

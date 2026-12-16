@@ -35,7 +35,7 @@
 //! Every public kernel is a safe [`archmage`] entrypoint taking the exact
 //! capability token its instructions require (`X64V4xToken` for AVX-512,
 //! `X64V3GfniCryptoToken` for GFNI, `X64V3Token` for AVX2, and `X64V2Token`
-//! for SSSE3) and validating its geometry. Inner helpers are `#[rite]`.
+//! for SSSE3) and validating its geometry. Inner helpers are `#[attune]`.
 //!
 //! Owned unsafe is confined to the narrow non-temporal stores and the
 //! offset-addressed scatter and matrix groups. Wide matrix groups borrow
@@ -122,13 +122,13 @@ fn broadcast_words(coeff: TowerCoeff) -> (i16, i16) {
 }
 
 /// Load the 32-byte adjacent-exchange shuffle control.
-#[archmage::rite(v3, import_intrinsics)]
+#[archmage::attune(v3, import_intrinsics)]
 fn swap_mask_avx2() -> __m256i {
     _mm256_loadu_si256(&SWAP_ADJACENT_AVX2)
 }
 
 /// Load the 16-byte adjacent-exchange shuffle control.
-#[archmage::rite(v2, import_intrinsics)]
+#[archmage::attune(v2, import_intrinsics)]
 fn swap_mask_ssse3() -> __m128i {
     _mm_loadu_si128(&SWAP_ADJACENT)
 }

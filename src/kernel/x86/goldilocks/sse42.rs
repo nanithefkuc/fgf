@@ -18,21 +18,21 @@ use core::arch::x86_64::*;
 const M32: i64 = 0xFFFF_FFFF;
 
 /// Unsigned `a > b` over two 64-bit lanes, via a sign-bit flip.
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 fn gt_epu64(a: __m128i, b: __m128i) -> __m128i {
     let bias = _mm_set1_epi64x(i64::MIN);
     _mm_cmpgt_epi64(_mm_xor_si128(a, bias), _mm_xor_si128(b, bias))
 }
 
 /// Canonicalize two raw `u64` lanes to `0..p` (one conditional subtract).
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 fn canon(x: __m128i, pcst: __m128i, pm1: __m128i) -> __m128i {
     let ge = gt_epu64(x, pm1);
     _mm_sub_epi64(x, _mm_and_si128(ge, pcst))
 }
 
 /// `a + b (mod p)` over two canonicalized `u64` lanes.
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 fn addmod(a: __m128i, b: __m128i, pcst: __m128i, pm1: __m128i, eps: __m128i) -> __m128i {
     let s = _mm_add_epi64(a, b);
     let carry = gt_epu64(a, s);
@@ -42,7 +42,7 @@ fn addmod(a: __m128i, b: __m128i, pcst: __m128i, pm1: __m128i, eps: __m128i) -> 
 }
 
 /// `a - b (mod p)` over two canonicalized `u64` lanes.
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 fn submod(a: __m128i, b: __m128i, pcst: __m128i, eps: __m128i) -> __m128i {
     let d = _mm_sub_epi64(a, b);
     let borrow = gt_epu64(b, a);
@@ -53,7 +53,7 @@ fn submod(a: __m128i, b: __m128i, pcst: __m128i, eps: __m128i) -> __m128i {
 
 /// `a * b (mod p)` over two lanes: `vpmuludq` half-products, bignum
 /// assembly, then the split fold in the unshifted domain.
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 fn mulmod(
     a: __m128i,
     b: __m128i,
@@ -99,7 +99,7 @@ fn mulmod(
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "goldilocks::add_assign_sse42",
@@ -127,7 +127,7 @@ pub fn add_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "goldilocks::sub_assign_sse42",
@@ -158,7 +158,7 @@ pub fn sub_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_sse42(_token: archmage::X64V2Token, dst: &mut [u8], coeff: u64, src: &[u8]) {
     check_equal(
         "goldilocks::mul_add_sse42",
@@ -202,7 +202,7 @@ pub fn mul_add_sse42(_token: archmage::X64V2Token, dst: &mut [u8], coeff: u64, s
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], coeff: u64) {
     check_elem_multiple("goldilocks::mul_assign_sse42", dst.len(), 8);
     // Reduce the raw word once; the unit check runs on the value, matching
@@ -236,7 +236,7 @@ pub fn mul_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], coeff: u64
 /// # Panics
 /// Panics unless all three buffers match in length (whole lanes).
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_sse42(_token: archmage::X64V2Token, dst: &mut [u8], a: &[u8], b: &[u8]) {
     check_equal(
         "goldilocks::mul_elementwise_sse42",
@@ -273,7 +273,7 @@ pub fn mul_elementwise_sse42(_token: archmage::X64V2Token, dst: &mut [u8], a: &[
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_sse42(_token: archmage::X64V2Token, dst: &mut [u8], coeff: u64, src: &[u8]) {
     check_equal(
         "goldilocks::mul_into_sse42",
@@ -307,7 +307,7 @@ pub fn mul_into_sse42(_token: archmage::X64V2Token, dst: &mut [u8], coeff: u64, 
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8], src: &[u8]) {
     check_equal(
         "goldilocks::mul_elementwise_assign_sse42",
@@ -340,7 +340,7 @@ pub fn mul_elementwise_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8]
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn add_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], value: u64) {
     check_elem_multiple("goldilocks::add_assign_scalar_sse42", dst.len(), 8);
     let pcst = _mm_set1_epi64x(P);
@@ -365,7 +365,7 @@ pub fn add_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], val
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn sub_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], value: u64) {
     check_elem_multiple("goldilocks::sub_assign_scalar_sse42", dst.len(), 8);
     let pcst = _mm_set1_epi64x(P);
@@ -385,7 +385,7 @@ pub fn sub_assign_scalar_sse42(_token: archmage::X64V2Token, dst: &mut [u8], val
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn is_zero_sse42(_token: archmage::X64V2Token, row: &[u8]) -> bool {
     check_elem_multiple("goldilocks::is_zero_sse42", row.len(), 8);
     let (lanes, rest) = row.as_chunks::<16>();
@@ -408,7 +408,7 @@ pub fn is_zero_sse42(_token: archmage::X64V2Token, row: &[u8]) -> bool {
 /// # Panics
 /// Panics unless both buffers hold the same whole number of lanes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn is_equal_sse42(_token: archmage::X64V2Token, left: &[u8], right: &[u8]) -> bool {
     check_equal(
         "goldilocks::is_equal_sse42",
@@ -437,7 +437,7 @@ pub fn is_equal_sse42(_token: archmage::X64V2Token, left: &[u8], right: &[u8]) -
 /// # Panics
 /// Panics on a partial trailing lane.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn canonicalize_assign_sse42(_token: archmage::X64V2Token, dst: &mut [u8]) {
     check_elem_multiple("goldilocks::canonicalize_assign_sse42", dst.len(), 8);
     let (lanes, rest) = dst.as_chunks_mut::<16>();

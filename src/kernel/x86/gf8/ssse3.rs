@@ -9,7 +9,7 @@
 //! Every entry is a safe [`archmage`] capability-token function taking an
 //! `X64V2Token`. The fused `mul_into` body keeps the non-temporal store
 //! residue, and the row windows the offset-addressed-row residue, in
-//! [`archmage::rite`] helpers with per-block proofs.
+//! [`archmage::attune`] helpers with per-block proofs.
 
 use super::check_gather;
 use crate::kernel::Matrix;
@@ -24,7 +24,7 @@ use core::arch::x86_64::*;
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -52,7 +52,7 @@ pub fn mul_add_ssse3(
 
 /// `dst = coeff * dst` by nibble shuffle over 16-byte lanes.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_ssse3(_token: archmage::X64V2Token, dst: &mut [u8], table: &impl NibbleTable) {
     let (lo, hi) = table.halves();
     let lo_tbl = _mm_loadu_si128(lo);
@@ -77,7 +77,7 @@ pub fn mul_assign_ssse3(_token: archmage::X64V2Token, dst: &mut [u8], table: &im
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_ssse3(
     _token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -102,7 +102,7 @@ pub fn mul_into_ssse3(
 /// `NT`-selected stores.
 ///
 /// As [`mul_into_impl`], at the 16-byte lane width.
-#[archmage::rite(v2, import_intrinsics)]
+#[archmage::attune(v2, import_intrinsics)]
 #[allow(unsafe_code)]
 pub(super) fn mul_into_ssse3_impl<const NT: bool>(
     dst: &mut [u8],
@@ -145,7 +145,7 @@ pub(super) fn mul_into_ssse3_impl<const NT: bool>(
 /// As [`mul_add_scatter_avx2`](super::mul_add_scatter_avx2).
 #[allow(clippy::used_underscore_binding)]
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_scatter_ssse3(
     _token: archmage::X64V2Token,
     rows: &mut [u8],
@@ -246,7 +246,7 @@ pub fn mul_add_scatter_ssse3(
 /// As [`mul_add_matrix_avx2_with`](super::mul_add_matrix_avx2_with).
 #[allow(clippy::used_underscore_binding)]
 #[allow(unsafe_code)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_matrix_ssse3_with<M: Matrix<Prepared> + ?Sized>(
     _token: archmage::X64V2Token,
     rows: &mut [u8],
@@ -366,7 +366,7 @@ pub fn mul_add_matrix_ssse3_with<M: Matrix<Prepared> + ?Sized>(
 /// # Panics
 /// As [`mul_add_gather_gfni`](super::mul_add_gather_gfni).
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gather_ssse3(
     token: archmage::X64V2Token,
     dst: &mut [u8],
@@ -465,7 +465,7 @@ pub(super) fn gf_mul_ref(mut a: u8, mut b: u8, reduction: u8) -> u8 {
 }
 
 /// The 16-byte form of [`multiply_vectors_avx2`](super::multiply_vectors_avx2).
-#[archmage::rite(v2)]
+#[archmage::attune(v2)]
 pub(crate) fn multiply_vectors_ssse3(mut a: __m128i, mut b: __m128i, reduction: u8) -> __m128i {
     let zero = _mm_setzero_si128();
     let one = _mm_set1_epi8(1);
@@ -490,7 +490,7 @@ pub(crate) fn multiply_vectors_ssse3(mut a: __m128i, mut b: __m128i, reduction: 
 /// # Panics
 /// Panics unless all three buffers match in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_ssse3(
     _token: archmage::X64V2Token,
     reduction: u8,
@@ -526,7 +526,7 @@ pub fn mul_elementwise_ssse3(
 /// # Panics
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_elementwise_assign_ssse3(
     _token: archmage::X64V2Token,
     reduction: u8,

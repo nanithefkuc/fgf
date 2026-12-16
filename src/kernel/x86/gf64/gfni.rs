@@ -10,7 +10,7 @@ use crate::kernel::scalar;
 use core::arch::x86_64::*;
 
 /// Broadcast one 8-byte tile across a 32-byte lane.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn set1_tile(tile: u64) -> __m256i {
     _mm256_set1_epi64x(i64::from_ne_bytes(tile.to_ne_bytes()))
 }
@@ -22,7 +22,7 @@ fn set1_tile(tile: u64) -> __m256i {
 /// under the swap group `{SWAP1, SWAP2, REV4, SWAP4}`. The first four terms
 /// are one GF(2^32) lane multiply; the last four, over the half-swapped
 /// source, are the other.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scale(x: __m256i, lane: &Lane) -> __m256i {
     _mm256_xor_si256(
         _mm256_xor_si256(
@@ -67,7 +67,7 @@ struct Lane {
     rev8: __m256i,
 }
 
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn lane(tiles: [u64; 8]) -> Lane {
     Lane {
         same_a: set1_tile(tiles[0]),
@@ -93,7 +93,7 @@ fn lane(tiles: [u64; 8]) -> Lane {
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -132,7 +132,7 @@ pub fn mul_add_gfni(
 /// # Panics
 /// Panics on a partial trailing element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -162,7 +162,7 @@ pub fn mul_assign_gfni(
 /// # Panics
 /// Panics if the slices differ in length or hold a partial element.
 #[allow(clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_gfni(
     _token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],

@@ -40,7 +40,7 @@ fn redc64_scalar(t: u128, p: u64, ninv: u64) -> u64 {
 }
 
 /// Unsigned `a > b` over four 64-bit lanes, via a sign-bit flip.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn gt_epu64(a: __m256i, b: __m256i) -> __m256i {
     let bias = _mm256_set1_epi64x(i64::MIN);
     _mm256_cmpgt_epi64(_mm256_xor_si256(a, bias), _mm256_xor_si256(b, bias))
@@ -49,7 +49,7 @@ fn gt_epu64(a: __m256i, b: __m256i) -> __m256i {
 /// Full 64x64->128 product over four lanes via four `vpmuludq` partials.
 /// Each partial sum is bounded below `2^64` by construction, so no wrap is
 /// hidden. Returns `(hi, lo)`.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn mul_wide(x: __m256i, y: __m256i) -> (__m256i, __m256i) {
     let x_hi = _mm256_castps_si256(_mm256_movehdup_ps(_mm256_castsi256_ps(x)));
     let y_hi = _mm256_castps_si256(_mm256_movehdup_ps(_mm256_castsi256_ps(y)));
@@ -76,7 +76,7 @@ fn mul_wide(x: __m256i, y: __m256i) -> (__m256i, __m256i) {
 /// 65th bit of the shifted result, and joins the unsigned comparison in
 /// the subtract mask. The shifted result is below `2P`, so one
 /// conditional subtract canonicalizes.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn redc64_lanes(t_hi: __m256i, t_lo: __m256i, ninv: __m256i, p: __m256i, pm1: __m256i) -> __m256i {
     let m = mul_wide(t_lo, ninv).1;
     let (mp_hi, mp_lo) = mul_wide(m, p);
@@ -95,7 +95,7 @@ fn redc64_lanes(t_hi: __m256i, t_lo: __m256i, ninv: __m256i, p: __m256i, pm1: __
 /// Canonical modular add of two values below `P` over 64-bit lanes: the
 /// sum wraps exactly where it borrows, so the wrapped comparison selects
 /// the representative and one subtract canonicalizes.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn addmod64(a: __m256i, b: __m256i, p: __m256i, pm1: __m256i) -> __m256i {
     let sum = _mm256_add_epi64(a, b);
     let borrow = gt_epu64(sum, pm1);
@@ -112,7 +112,7 @@ fn addmod64(a: __m256i, b: __m256i, p: __m256i, pm1: __m256i) -> __m256i {
 /// then one conditional subtract. Exact for every odd `P`: `mu` holds
 /// `floor(2^64 / P)` and the raw-word reciprocal estimate undershoots by
 /// at most one, so `q*P <= x` and the subtraction cannot borrow.
-#[archmage::rite(v3)]
+#[archmage::attune(v3)]
 fn normalize64(x: __m256i, mu: __m256i, p: __m256i, pm1: __m256i) -> __m256i {
     let q = mul_wide(x, mu).0;
     let (_, qp_lo) = mul_wide(q, p);
@@ -137,7 +137,7 @@ fn normalize64(x: __m256i, mu: __m256i, p: __m256i, pm1: __m256i) -> __m256i {
 /// Panics unless both buffers match in length (whole eight-byte lanes),
 /// `p` is odd, and `c_mont` is below `p`.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_into_avx2(
     _token: archmage::X64V3Token,
     dst: &mut [u8],
@@ -193,7 +193,7 @@ pub fn mul_into_avx2(
 /// Panics unless both buffers match in length (whole eight-byte lanes),
 /// `p` is odd, and `c_mont` is below `p`.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], c_mont: u64, p: u64) {
     align_spill_slots();
     assert_eq!(
@@ -256,7 +256,7 @@ pub fn mul_add_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8], c_
 /// Panics unless `dst` holds whole eight-byte lanes, `p` is odd, and
 /// `c_mont` is below `p`.
 #[allow(clippy::cast_possible_wrap, clippy::used_underscore_binding)]
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], c_mont: u64, p: u64) {
     align_spill_slots();
     assert_eq!(

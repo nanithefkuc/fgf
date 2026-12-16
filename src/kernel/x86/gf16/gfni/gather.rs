@@ -34,7 +34,7 @@ const SOURCE_GROUP: usize = 4;
 /// # Panics
 /// Panics unless `coeffs.len() == srcs.len()` and every source matches `dst`
 /// in length.
-#[archmage::arcane(import_intrinsics)]
+#[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gather_gfni(
     token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
@@ -89,7 +89,7 @@ pub fn mul_add_gather_gfni(
 /// `N` is a constant, so the `2 * N` broadcast vectors have a register home
 /// for the whole pass; they are derived once per group, never inside the byte
 /// loop.
-#[archmage::rite(v3_gfni_crypto, import_intrinsics)]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 fn gather_group<const N: usize>(
     token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],

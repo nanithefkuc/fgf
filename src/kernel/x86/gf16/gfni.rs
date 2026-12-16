@@ -30,7 +30,7 @@ use core::arch::x86_64::*;
 ///
 /// The exchange is the caller's job so that the multi-row kernels can shuffle
 /// once and reuse the result for every destination row.
-#[archmage::rite(v3_gfni_crypto)]
+#[archmage::attune(v3_gfni_crypto)]
 fn scale_gfni(src: __m256i, swapped: __m256i, same: __m256i, cross: __m256i) -> __m256i {
     _mm256_xor_si256(
         _mm256_gf2p8mul_epi8(src, same),
