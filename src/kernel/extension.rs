@@ -1126,7 +1126,8 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
     }
 
     fn dot_product<F: StorageRow<B, D, Self>>(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<F> {
-        if is_quad_mersenne::<F>() {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if is_quad_mersenne::<F>() && a.len() >= crate::kernel::routing::QUAD_VECTOR_MUL_MIN_BYTES {
             let mut bytes = [0u8; 8];
             QuadMersenne31::encode(&mut bytes, quad_mersenne31::dot_product(a, b));
             return F::decode(&bytes);
