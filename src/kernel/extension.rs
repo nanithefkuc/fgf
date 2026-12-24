@@ -925,6 +925,60 @@ where
 }
 
 #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmRij16Coeffs<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, C> arm_bin::Coeffs16<TowerTables> for ArmRij16Coeffs<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn count(&self) -> usize {
+        self.coeffs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn factors(&self, index: usize) -> TowerTables {
+        match self.coeffs.prepared(index) {
+            Some(ExtPrepared::Gf16Tables(t)) => *t,
+            _ => TowerTables::from_raw(elem_to_le_word(self.coeffs.value(index)) as u16),
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+struct ArmFp16Coeffs<'a, F: FieldBuffer, C> {
+    coeffs: &'a C,
+    _marker: core::marker::PhantomData<F>,
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
+impl<F, C> arm_bin::Coeffs16<FpTowerTables> for ArmFp16Coeffs<'_, F, C>
+where
+    F: FieldBuffer + KernelDispatch<Prepared = ExtPrepared<F>>,
+    C: Coeffs<F>,
+{
+    #[inline]
+    fn count(&self) -> usize {
+        self.coeffs.len()
+    }
+
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn factors(&self, index: usize) -> FpTowerTables {
+        match self.coeffs.prepared(index) {
+            Some(ExtPrepared::Gf16Fp(t)) => *t,
+            _ => FpTowerTables::from_raw(elem_to_le_word(self.coeffs.value(index)) as u16),
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "aarch64"))]
 struct ArmRij16Matrix<'a, F: FieldBuffer, M> {
     matrix: &'a M,
     _marker: core::marker::PhantomData<F>,
@@ -2242,6 +2296,24 @@ pub(crate) fn scatter<S: ExtensionSpec<D>, const D: usize, const ACC: bool, C>(
                 }
                 return arm_sve2_gf8::mul_into_scatter_sve2(t, rows, row_len, &adapter, src);
             }
+            ExtClass::Rijndael16 => {
+                let adapter = ArmRij16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                return arm_sve2_bin::mul_scatter_gf16_sve2::<TowerTables, ACC>(
+                    t, rows, row_len, &adapter, src,
+                );
+            }
+            ExtClass::FanPaar16 => {
+                let adapter = ArmFp16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                return arm_sve2_bin::mul_scatter_gf16_sve2::<FpTowerTables, ACC>(
+                    t, rows, row_len, &adapter, src,
+                );
+            }
             _ => {}
         }
     }
@@ -2264,6 +2336,24 @@ pub(crate) fn scatter<S: ExtensionSpec<D>, const D: usize, const ACC: bool, C>(
                     return arm_gf8::mul_add_scatter_neon(t, rows, row_len, &adapter, src);
                 }
                 return arm_gf8::mul_into_scatter_neon(t, rows, row_len, &adapter, src);
+            }
+            ExtClass::Rijndael16 => {
+                let adapter = ArmRij16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                return arm_bin::mul_scatter_gf16_neon::<TowerTables, ACC>(
+                    t, rows, row_len, &adapter, src,
+                );
+            }
+            ExtClass::FanPaar16 => {
+                let adapter = ArmFp16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                return arm_bin::mul_scatter_gf16_neon::<FpTowerTables, ACC>(
+                    t, rows, row_len, &adapter, src,
+                );
             }
             _ => {}
         }
@@ -2420,6 +2510,26 @@ pub(crate) fn gather<S: ExtensionSpec<D>, const D: usize, const ACC: bool, C>(
                 }
                 return arm_sve2_gf8::mul_into_gather_sve2(t, dst, &adapter, srcs);
             }
+            ExtClass::Rijndael16 => {
+                let adapter = ArmRij16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_sve2_bin::mul_add_gather_gf16_sve2(t, dst, &adapter, srcs);
+                }
+                return arm_sve2_bin::mul_into_gather_gf16_sve2(t, dst, &adapter, srcs);
+            }
+            ExtClass::FanPaar16 => {
+                let adapter = ArmFp16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_sve2_bin::mul_add_gather_gf16_sve2(t, dst, &adapter, srcs);
+                }
+                return arm_sve2_bin::mul_into_gather_gf16_sve2(t, dst, &adapter, srcs);
+            }
             _ => {}
         }
     }
@@ -2445,6 +2555,26 @@ pub(crate) fn gather<S: ExtensionSpec<D>, const D: usize, const ACC: bool, C>(
                     return arm_gf8::mul_add_gather_neon(t, dst, &adapter, srcs);
                 }
                 return arm_gf8::mul_into_gather_neon(t, dst, &adapter, srcs);
+            }
+            ExtClass::Rijndael16 => {
+                let adapter = ArmRij16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_bin::mul_add_gather_gf16_neon(t, dst, &adapter, srcs);
+                }
+                return arm_bin::mul_into_gather_gf16_neon(t, dst, &adapter, srcs);
+            }
+            ExtClass::FanPaar16 => {
+                let adapter = ArmFp16Coeffs {
+                    coeffs,
+                    _marker: core::marker::PhantomData::<Extension<S, D>>,
+                };
+                if ACC {
+                    return arm_bin::mul_add_gather_gf16_neon(t, dst, &adapter, srcs);
+                }
+                return arm_bin::mul_into_gather_gf16_neon(t, dst, &adapter, srcs);
             }
             _ => {}
         }
