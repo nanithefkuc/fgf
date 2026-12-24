@@ -259,18 +259,18 @@ pub fn mul_into_gf16_neon(
 pub trait Coeffs16<T: NibbleFactors> {
     /// Number of coefficients.
     fn count(&self) -> usize;
-    /// Borrows the factor tables for coefficient `index`.
-    fn factors(&self, index: usize) -> &T;
+    /// Returns the factor tables for coefficient `index`.
+    fn factors(&self, index: usize) -> T;
 }
 
-impl<T: NibbleFactors> Coeffs16<T> for [T] {
+impl<T: NibbleFactors + Copy> Coeffs16<T> for [T] {
     #[inline]
     fn count(&self) -> usize {
         self.len()
     }
     #[inline]
-    fn factors(&self, index: usize) -> &T {
-        &self[index]
+    fn factors(&self, index: usize) -> T {
+        self[index]
     }
 }
 
@@ -296,7 +296,8 @@ fn gather_gf16_impl<T: NibbleFactors, const ACC: bool>(
         };
         let off = lane_idx * 16;
         for (term, &src) in srcs.iter().enumerate() {
-            let v = nibble_neon(coeffs.factors(term));
+            let tbl = coeffs.factors(term);
+            let v = nibble_neon(&tbl);
             let s = vld1q_u8(src[off..off + 16].first_chunk::<16>().unwrap());
             acc = veorq_u8(acc, scale16_neon(s, &v));
         }
@@ -311,7 +312,7 @@ fn gather_gf16_impl<T: NibbleFactors, const ACC: bool>(
             let tbl = coeffs.factors(term);
             for (d, s) in dst_tail.chunks_exact_mut(2).zip(src[off..].chunks_exact(2)) {
                 let cur = u16::from_le_bytes([d[0], d[1]]);
-                let prod = scale16_scalar(u16::from_le_bytes([s[0], s[1]]), tbl);
+                let prod = scale16_scalar(u16::from_le_bytes([s[0], s[1]]), &tbl);
                 d.copy_from_slice(&(cur ^ prod).to_le_bytes());
             }
         }
@@ -382,12 +383,15 @@ pub fn mul_scatter_gf16_neon<T: NibbleFactors, const ACC: bool>(
         nrows.checked_mul(row_len).expect("scatter overflow")
     );
     assert_eq!(src.len(), row_len);
+    if row_len == 0 || nrows == 0 {
+        return;
+    }
     for (row_idx, dst_row) in rows.chunks_exact_mut(row_len).enumerate() {
         let tbl = coeffs.factors(row_idx);
         if ACC {
-            mul_add_gf16_impl(dst_row, tbl, src);
+            mul_add_gf16_impl(dst_row, &tbl, src);
         } else {
-            mul_into_gf16_impl(dst_row, tbl, src);
+            mul_into_gf16_impl(dst_row, &tbl, src);
         }
     }
 }

@@ -412,23 +412,6 @@ pub mod quad_mersenne31 {
 
     #[allow(unsafe_code)]
     #[target_feature(enable = "sve,sve2")]
-    unsafe fn canonicalize_into_impl(dst: &mut [u8], src: &[u8]) {
-        let p = svdup_n_u32(M31_MOD);
-        let len = dst.len();
-        let vl = cntb();
-        let mut off = 0usize;
-        while off < len {
-            let pg8 = svwhilelt_b8_u64(off as u64, len as u64);
-            // SAFETY: SINCE `off < len == dst.len() == src.len()` and `pg8` covers
-            //         `0..(len - off).min(vl)`, every active byte lane is in-bounds.
-            // THUS:   `ld_u32` and `st_u32` access strictly within `src` and `dst`.
-            unsafe { st_u32(pg8, dst, off, min_chain_sve(ld_u32(pg8, src, off), p)) };
-            off += vl;
-        }
-    }
-
-    #[allow(unsafe_code)]
-    #[target_feature(enable = "sve,sve2")]
     unsafe fn mul_assign_impl(dst: &mut [u8], c: [u32; 2]) {
         let p = svdup_n_u32(M31_MOD);
         let v_cr = const_re_sve(c);
@@ -484,15 +467,14 @@ pub mod quad_mersenne31 {
             return;
         }
         if c == [1, 0] {
-            // SAFETY: SINCE caller checked `dst.len() == src.len()` and `Sve2` is active,
-            //         calling `add_assign_impl` or `canonicalize_into_impl` is sound.
-            // THUS:   updates stay strictly within `dst` and `src`.
-            unsafe {
-                if ACC {
-                    add_assign_impl(dst, src);
-                } else {
-                    canonicalize_into_impl(dst, src);
-                }
+            if ACC {
+                // SAFETY:
+                // CPU FEATURES / MEMORY VALIDITY
+                // SINCE: caller checked `dst.len() == src.len()` and `Sve2` is active.
+                // THUS:  calling `add_assign_impl` is sound and updates stay strictly within `dst` and `src`.
+                unsafe { add_assign_impl(dst, src) };
+            } else {
+                dst.copy_from_slice(src);
             }
             return;
         }
@@ -689,10 +671,7 @@ pub mod quad_mersenne31 {
             return;
         }
         if !ACC && count == 1 && canon_pair(coeffs.coeff(0)) == [1, 0] {
-            // SAFETY: SINCE `check_gather` validated `srcs[0].len() == dst.len()` and `Sve2` is active,
-            //         calling `canonicalize_into_impl` is sound.
-            // THUS:   `dst` receives canonicalized lanes of `srcs[0]`.
-            unsafe { canonicalize_into_impl(dst, srcs[0]) };
+            dst.copy_from_slice(srcs[0]);
             return;
         }
         let p = svdup_n_u32(M31_MOD);

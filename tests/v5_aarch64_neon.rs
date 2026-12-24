@@ -1294,6 +1294,89 @@ fn aarch64_direct_token_kernels() {
         }
     }
 
+    // Direct GF(2^16) gather & scatter NEON kernels (Rijndael16 & FanPaar16, including 16B tail)
+    for &len in &[18usize, 72] {
+        let a_g = &a68[..len];
+        let b_g = &b68[..len];
+        let c_g: Vec<u8> = (0..len).map(|i| ((i * 41 + 3) & 0xFF) as u8).collect();
+        let d_g: Vec<u8> = (0..len).map(|i| ((i * 59 + 17) & 0xFF) as u8).collect();
+        let srcs: [&[u8]; 4] = [a_g, b_g, &c_g, &d_g];
+        let ws = [0u16, 1, 0x1234, 0xABCD];
+        let r_tbls: Vec<_> = ws
+            .iter()
+            .map(|&w| tables::TowerTables::from_raw(w))
+            .collect();
+        let fp_tbls: Vec<_> = ws
+            .iter()
+            .map(|&w| tables::FpTowerTables::from_raw(w))
+            .collect();
+        let r_elems: Vec<_> = ws
+            .iter()
+            .map(|&w| Elem::<Rijndael16>::from_raw(w))
+            .collect();
+        let fp_elems: Vec<_> = ws.iter().map(|&w| Elem::<FanPaar16>::from_raw(w)).collect();
+
+        let mut rg_into = vec![0xA5u8; len];
+        aarch64::binary::mul_into_gather_gf16_neon(tok, &mut rg_into, &r_tbls[..], &srcs);
+        let mut rg_ref = vec![0u8; len];
+        ops::mul_into_gather::<Rijndael16>(&mut rg_ref, &r_elems, &srcs);
+        assert_eq!(rg_into, rg_ref);
+
+        let mut rg_add = b_g.to_vec();
+        aarch64::binary::mul_add_gather_gf16_neon(tok, &mut rg_add, &r_tbls[..], &srcs);
+        let mut rg_add_ref = b_g.to_vec();
+        ops::mul_add_gather::<Rijndael16>(&mut rg_add_ref, &r_elems, &srcs);
+        assert_eq!(rg_add, rg_add_ref);
+
+        let mut rs_into = vec![0xA5u8; ws.len() * len];
+        aarch64::binary::mul_scatter_gf16_neon::<_, false>(
+            tok,
+            &mut rs_into,
+            len,
+            &r_tbls[..],
+            a_g,
+        );
+        let mut rs_ref = vec![0u8; ws.len() * len];
+        ops::mul_into_scatter::<Rijndael16>(&mut rs_ref, len, &r_elems, a_g);
+        assert_eq!(rs_into, rs_ref);
+
+        let mut rs_add = vec![0x3Cu8; ws.len() * len];
+        aarch64::binary::mul_scatter_gf16_neon::<_, true>(tok, &mut rs_add, len, &r_tbls[..], a_g);
+        let mut rs_add_ref = vec![0x3Cu8; ws.len() * len];
+        ops::mul_add_scatter::<Rijndael16>(&mut rs_add_ref, len, &r_elems, a_g);
+        assert_eq!(rs_add, rs_add_ref);
+
+        let mut fg_into = vec![0xA5u8; len];
+        aarch64::binary::mul_into_gather_gf16_neon(tok, &mut fg_into, &fp_tbls[..], &srcs);
+        let mut fg_ref = vec![0u8; len];
+        ops::mul_into_gather::<FanPaar16>(&mut fg_ref, &fp_elems, &srcs);
+        assert_eq!(fg_into, fg_ref);
+
+        let mut fg_add = b_g.to_vec();
+        aarch64::binary::mul_add_gather_gf16_neon(tok, &mut fg_add, &fp_tbls[..], &srcs);
+        let mut fg_add_ref = b_g.to_vec();
+        ops::mul_add_gather::<FanPaar16>(&mut fg_add_ref, &fp_elems, &srcs);
+        assert_eq!(fg_add, fg_add_ref);
+
+        let mut fs_into = vec![0xA5u8; ws.len() * len];
+        aarch64::binary::mul_scatter_gf16_neon::<_, false>(
+            tok,
+            &mut fs_into,
+            len,
+            &fp_tbls[..],
+            a_g,
+        );
+        let mut fs_ref = vec![0u8; ws.len() * len];
+        ops::mul_into_scatter::<FanPaar16>(&mut fs_ref, len, &fp_elems, a_g);
+        assert_eq!(fs_into, fs_ref);
+
+        let mut fs_add = vec![0x3Cu8; ws.len() * len];
+        aarch64::binary::mul_scatter_gf16_neon::<_, true>(tok, &mut fs_add, len, &fp_tbls[..], a_g);
+        let mut fs_add_ref = vec![0x3Cu8; ws.len() * len];
+        ops::mul_add_scatter::<FanPaar16>(&mut fs_add_ref, len, &fp_elems, a_g);
+        assert_eq!(fs_add, fs_add_ref);
+    }
+
     // GF(2^32) & GF(2^64) tower butterflies
     for &w in &[0u32, 1, 0x1234_5678] {
         for dir in all_dirs {
@@ -1576,6 +1659,34 @@ fn check_expected_backend_for_env(requested: &str) {
         "scalar" => assert_eq!(backend(), Backend::Scalar),
         "neon" => assert_eq!(backend(), Backend::Neon),
         "neon_aes" => {
+            if std::arch::is_aarch64_feature_detected!("aes") {
+                assert_eq!(backend(), Backend::NeonAes);
+            } else {
+                assert_eq!(backend(), Backend::Neon);
+            }
+        }
+        #[cfg(feature = "sve2")]
+        "sve2" => {
+            if std::arch::is_aarch64_feature_detected!("sve2") {
+                assert_eq!(backend(), Backend::Sve2);
+            } else {
+                assert_eq!(backend(), Backend::Neon);
+            }
+        }
+        #[cfg(feature = "sve2")]
+        "sve2_aes" => {
+            if std::arch::is_aarch64_feature_detected!("sve2-aes") {
+                assert_eq!(backend(), Backend::Sve2Aes);
+            } else if std::arch::is_aarch64_feature_detected!("sve2") {
+                assert_eq!(backend(), Backend::Sve2);
+            } else if std::arch::is_aarch64_feature_detected!("aes") {
+                assert_eq!(backend(), Backend::NeonAes);
+            } else {
+                assert_eq!(backend(), Backend::Neon);
+            }
+        }
+        #[cfg(not(feature = "sve2"))]
+        "sve2" | "sve2_aes" => {
             if std::arch::is_aarch64_feature_detected!("aes") {
                 assert_eq!(backend(), Backend::NeonAes);
             } else {

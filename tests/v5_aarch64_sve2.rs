@@ -847,6 +847,21 @@ fn verify_prime_aliases<F, R>(
     assert_eq!(can, pack_elems::<F>(&a_e));
     assert!(ops::is_equal::<F>(&a_raw, &can));
 
+    // Unit-overwrite scatter & single-term unit-overwrite gather preserve raw
+    // non-canonical source bytes, matching scalar/NEON `mul_row` semantics.
+    {
+        let unit_scatter = [Elem::<F>::ZERO, Elem::<F>::ONE];
+        let mut s_rows = vec![0xA5u8; 2 * a_raw.len()];
+        ops::mul_into_scatter::<F>(&mut s_rows, a_raw.len(), &unit_scatter, &a_raw);
+        assert!(s_rows[..a_raw.len()].iter().all(|&b| b == 0));
+        assert_eq!(&s_rows[a_raw.len()..], a_raw.as_slice());
+
+        let unit_gather = [Elem::<F>::ONE];
+        let mut g_dst = vec![0xA5u8; a_raw.len()];
+        ops::mul_into_gather::<F>(&mut g_dst, &unit_gather, &[&a_raw]);
+        assert_eq!(g_dst, a_raw);
+    }
+
     let zeros_alias: Vec<u8> = (0..n)
         .flat_map(|i| to_le(raw_aliases[if i % 2 == 0 { 0 } else { 3 }]))
         .collect();
@@ -1390,6 +1405,122 @@ fn aarch64_sve2_direct_token_kernels() {
                 butterfly::gf16_assign_sve2(tok, &mut lo_f, &mut hi_f, dir, &fp_tbl);
                 assert_eq!((&lo_f, &hi_f), (&el_f, &eh_f));
             }
+        }
+
+        // Direct GF(2^16) gather & scatter SVE2 kernels (Rijndael16 & FanPaar16)
+        {
+            let ws = [0u16, 1, 0x1234, 0xABCD];
+            let r_tbls: Vec<_> = ws
+                .iter()
+                .map(|&w| tables::TowerTables::from_raw(w))
+                .collect();
+            let fp_tbls: Vec<_> = ws
+                .iter()
+                .map(|&w| tables::FpTowerTables::from_raw(w))
+                .collect();
+            let r_elems: Vec<_> = ws
+                .iter()
+                .map(|&w| Elem::<Rijndael16>::from_raw(w))
+                .collect();
+            let fp_elems: Vec<_> = ws.iter().map(|&w| Elem::<FanPaar16>::from_raw(w)).collect();
+            let c_row: Vec<u8> = (0..len).map(|i| ((i * 41 + 3) & 0xFF) as u8).collect();
+            let d_row: Vec<u8> = (0..len).map(|i| ((i * 59 + 17) & 0xFF) as u8).collect();
+            let srcs: [&[u8]; 4] = [&a, &b, &c_row, &d_row];
+
+            let mut rg_into = vec![0xA5u8; len];
+            aarch64::sve2::binary::mul_into_gather_gf16_sve2(tok, &mut rg_into, &r_tbls[..], &srcs);
+            let mut rg_ref = vec![0u8; len];
+            ops::mul_into_gather::<Rijndael16>(&mut rg_ref, &r_elems, &srcs);
+            assert_eq!(rg_into, rg_ref, "mul_into_gather_gf16_sve2 Rij16 len={len}");
+
+            let mut rg_add = b.clone();
+            aarch64::sve2::binary::mul_add_gather_gf16_sve2(tok, &mut rg_add, &r_tbls[..], &srcs);
+            let mut rg_add_ref = b.clone();
+            ops::mul_add_gather::<Rijndael16>(&mut rg_add_ref, &r_elems, &srcs);
+            assert_eq!(
+                rg_add, rg_add_ref,
+                "mul_add_gather_gf16_sve2 Rij16 len={len}"
+            );
+
+            let mut rs_into = vec![0xA5u8; ws.len() * len];
+            aarch64::sve2::binary::mul_scatter_gf16_sve2::<_, false>(
+                tok,
+                &mut rs_into,
+                len,
+                &r_tbls[..],
+                &a,
+            );
+            let mut rs_ref = vec![0u8; ws.len() * len];
+            ops::mul_into_scatter::<Rijndael16>(&mut rs_ref, len, &r_elems, &a);
+            assert_eq!(
+                rs_into, rs_ref,
+                "mul_scatter_gf16_sve2(false) Rij16 len={len}"
+            );
+
+            let mut rs_add = vec![0x3Cu8; ws.len() * len];
+            aarch64::sve2::binary::mul_scatter_gf16_sve2::<_, true>(
+                tok,
+                &mut rs_add,
+                len,
+                &r_tbls[..],
+                &a,
+            );
+            let mut rs_add_ref = vec![0x3Cu8; ws.len() * len];
+            ops::mul_add_scatter::<Rijndael16>(&mut rs_add_ref, len, &r_elems, &a);
+            assert_eq!(
+                rs_add, rs_add_ref,
+                "mul_scatter_gf16_sve2(true) Rij16 len={len}"
+            );
+
+            let mut fg_into = vec![0xA5u8; len];
+            aarch64::sve2::binary::mul_into_gather_gf16_sve2(
+                tok,
+                &mut fg_into,
+                &fp_tbls[..],
+                &srcs,
+            );
+            let mut fg_ref = vec![0u8; len];
+            ops::mul_into_gather::<FanPaar16>(&mut fg_ref, &fp_elems, &srcs);
+            assert_eq!(fg_into, fg_ref, "mul_into_gather_gf16_sve2 FP16 len={len}");
+
+            let mut fg_add = b.clone();
+            aarch64::sve2::binary::mul_add_gather_gf16_sve2(tok, &mut fg_add, &fp_tbls[..], &srcs);
+            let mut fg_add_ref = b.clone();
+            ops::mul_add_gather::<FanPaar16>(&mut fg_add_ref, &fp_elems, &srcs);
+            assert_eq!(
+                fg_add, fg_add_ref,
+                "mul_add_gather_gf16_sve2 FP16 len={len}"
+            );
+
+            let mut fs_into = vec![0xA5u8; ws.len() * len];
+            aarch64::sve2::binary::mul_scatter_gf16_sve2::<_, false>(
+                tok,
+                &mut fs_into,
+                len,
+                &fp_tbls[..],
+                &a,
+            );
+            let mut fs_ref = vec![0u8; ws.len() * len];
+            ops::mul_into_scatter::<FanPaar16>(&mut fs_ref, len, &fp_elems, &a);
+            assert_eq!(
+                fs_into, fs_ref,
+                "mul_scatter_gf16_sve2(false) FP16 len={len}"
+            );
+
+            let mut fs_add = vec![0x3Cu8; ws.len() * len];
+            aarch64::sve2::binary::mul_scatter_gf16_sve2::<_, true>(
+                tok,
+                &mut fs_add,
+                len,
+                &fp_tbls[..],
+                &a,
+            );
+            let mut fs_add_ref = vec![0x3Cu8; ws.len() * len];
+            ops::mul_add_scatter::<FanPaar16>(&mut fs_add_ref, len, &fp_elems, &a);
+            assert_eq!(
+                fs_add, fs_add_ref,
+                "mul_scatter_gf16_sve2(true) FP16 len={len}"
+            );
         }
 
         // GF(2^32) & GF(2^64) tower butterflies

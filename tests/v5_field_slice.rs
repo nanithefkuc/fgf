@@ -1331,10 +1331,13 @@ mod rustc_ui_checks {
                 dep_dirs.push(deps_dir);
                 for entry in deps_entries.flatten() {
                     let p = entry.path();
-                    if p.extension().and_then(|e| e.to_str()) == Some("rlib")
-                        && p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("libfgf-"))
+                    if matches!(
+                        p.extension().and_then(|e| e.to_str()),
+                        Some("rlib" | "rmeta")
+                    ) && p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("libfgf-"))
                     {
                         candidates.push(p);
                     }
@@ -1360,7 +1363,7 @@ mod rustc_ui_checks {
                                 has_artifact = true;
                             }
                             if is_fgf_pkg
-                                && ext == Some("rlib")
+                                && matches!(ext, Some("rlib" | "rmeta"))
                                 && p.file_name()
                                     .and_then(|n| n.to_str())
                                     .is_some_and(|n| n.starts_with("libfgf-"))
@@ -1378,9 +1381,13 @@ mod rustc_ui_checks {
             candidates.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
             candidates.reverse();
 
-            let unhashed = profile_dir.join("libfgf.rlib");
-            if unhashed.is_file() {
-                candidates.push(unhashed);
+            for unhashed in [
+                profile_dir.join("libfgf.rmeta"),
+                profile_dir.join("libfgf.rlib"),
+            ] {
+                if unhashed.is_file() {
+                    candidates.push(unhashed);
+                }
             }
 
             let scratch = profile_dir.join(format!("v5_field_slice_ui_{}", std::process::id()));

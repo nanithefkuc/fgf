@@ -308,11 +308,8 @@ unsafe fn gather_gf16_impl<T: NibbleFactors, const ACC: bool>(
                 svdup_n_u8(0)
             };
             for (term, &src) in srcs.iter().enumerate() {
-                acc = sveor_u8_x(
-                    pg,
-                    acc,
-                    scale16_sve2(ld_u8(pg, src, off), coeffs.factors(term)),
-                );
+                let tbl = coeffs.factors(term);
+                acc = sveor_u8_x(pg, acc, scale16_sve2(ld_u8(pg, src, off), &tbl));
             }
             st_u8(pg, dst, off, acc);
         }
@@ -387,6 +384,9 @@ pub fn mul_scatter_gf16_sve2<T: NibbleFactors, const ACC: bool>(
         nrows.checked_mul(row_len).expect("scatter overflow")
     );
     assert_eq!(src.len(), row_len);
+    if row_len == 0 || nrows == 0 {
+        return;
+    }
     for (row_idx, dst_row) in rows.chunks_exact_mut(row_len).enumerate() {
         let tbl = coeffs.factors(row_idx);
         // SAFETY: SINCE `_token: Sve2Token` proves `FEAT_SVE2` and each row has exact length `row_len == src.len()`,
@@ -394,9 +394,9 @@ pub fn mul_scatter_gf16_sve2<T: NibbleFactors, const ACC: bool>(
         // THUS:   every SVE2 row scatter step stays strictly within `dst_row` and `src`.
         unsafe {
             if ACC {
-                mul_add_gf16_impl(dst_row, tbl, src);
+                mul_add_gf16_impl(dst_row, &tbl, src);
             } else {
-                mul_into_gf16_impl(dst_row, tbl, src);
+                mul_into_gf16_impl(dst_row, &tbl, src);
             }
         }
     }
