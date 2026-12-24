@@ -381,42 +381,33 @@ another input's failure.
 
 ### Publication
 
-`just bench-publish` renders the committed record; `--verify` regenerates every
-page in memory and fails on a manifest digest or byte mismatch without writing.
-When retained historical captures still carry legacy machine hostnames inside
-their digested `session.json` files, `--verify` requires the untracked local
-host map (`bench-records/hosts.json`, `FGF_HOST_MAP`, or `--host-map`) and
-fails closed without it.
-`benchmarks/sessions.json` is the committed manifest: it fixes the host order
-and availability, lists every published `session.json` with its SHA-256 digest,
-and lists the captured competitor logs. Operations rows retain their
-`{host}/{tier}/{cell id}` anchors; surface rows use a separate harness-qualified
-namespace and table. History appends in publication order. Latest measurements
-retain the latest row per anchor with its measured revision and session, not
-an assertion that every row describes the newest release. Descriptive rows
-identify their standalone method, scope, repetition budget, and observed
-range. Accepted sessions publish the candidate arm; same-revision paired
-sessions retain their `baseline` label, and layout-control arms retain
-`layout_control`. Calibration, threshold, layout exceptions, and competitor
-captures have dedicated tables. Feature sets and effective flags must agree
-within each published harness record.
+`benches/publish.py` is a two-stage publisher and offline verifier:
+
+- Stage 1 (`python3 benches/publish.py --ingest --records PATH`) parses raw
+  captures into sanitized machine-readable JSON under `benchmarks/audit/` and
+  renders `BENCHMARKS.md`, the 8 companion pages under `benchmarks/*.md`, and
+  the 10 deterministic SVGs under `benchmarks/charts/*.svg`.
+- Stage 2 (`just bench-publish` or `python3 benches/publish.py [--verify]`)
+  renders or byte-for-byte verifies every generated Markdown page and SVG
+  offline from `benchmarks/audit/*.json` alone, with zero raw captures,
+  network access, or Cargo builds required. `--verify` also rejects stray
+  files under `benchmarks/`, `benchmarks/audit/`, and `benchmarks/charts/`.
+
+`benchmarks/audit/` stores the complete dataset (`fields.json`, `hosts.json`,
+`campaign-4.5.1.json`, `inventories-4.5.1.json`, `operations-4.5.1.json`,
+`surfaces-4.5.1.json`, `tiers-4.5.1.json`, and `competitors-4.5.1.json`).
+The Markdown pages present scannable highlight pivot tables and SVGs for
+external readers, pointing directly to `benchmarks/audit/` for exact lookup of
+any field, buffer size, alignment, or per-run timing.
 
 The B6 digit rule applies to every generated table: the table uses the fewest
 digits that give its smallest value three significant figures, capped at the
 harness's recorded resolution; trailing zeros are printed, integer parts are
-never rounded, and values never use scientific notation. Ratios keep five
-digits. Rounding is half-up from the unrounded recorded values. Unavailable
-numbers are `-`, units live in the table header, and caveats below a table
-state host context, aggregation, and warm-up.
-
-A publication refreshes only the anchors it measures. Other rows retain
-their original provenance; they are neither relabelled nor compared across
-sessions. Speedup, regression, crossover, and competitor claims require
-matched same-session measurements of the relevant cases and implementations,
-not a refresh of unrelated panels. Broad audits are explicit campaigns for
-milestones or shared changes, not a prerequisite for every new number.
-Raw captures remain in git-ignored `bench-records/`; only public-API timings
-and the competitor matrix publish.
+never rounded, and values never use scientific notation. Unavailable numbers
+are `-`, units live in table headers, and `†` flags cells whose
+`(max − min) / median` exceeds 5% (and `0.25 ns`). Raw captures remain in
+git-ignored `bench-records/`; only sanitized public-API timings and the
+competitor matrix publish.
 
 ### Competitor campaigns
 

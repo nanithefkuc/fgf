@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Redesigned `v4.5.1` benchmark reporting into highlight-first pivot pages, 10 deterministic SVG charts, committed machine-readable `benchmarks/audit/*.json` records, and an offline `benches/publish.py --verify` gate in `scripts/checks.sh`. [#247](https://github.com/nanithefkuc/fgf/issues/247).
+
 ## [4.5.1] - 2026-12-16
 
 ### Changed

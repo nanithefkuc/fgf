@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12">
+<title>Packed GF(2) XOR Throughput by Buffer Size</title>
+<desc>Willow Cove vs Golden Cove · GiB/s (higher is better) · fgf v4.5.1</desc>
+<rect width="960" height="440" fill="#ffffff"/>
+<text x="16" y="26" font-size="15" font-weight="600" fill="#111827">Packed GF(2) XOR Throughput by Buffer Size</text>
+<text x="16" y="44" font-size="11" fill="#4b5563">Willow Cove vs Golden Cove · GiB/s (higher is better) · fgf v4.5.1</text>
+<line x1="16.0" y1="62" x2="36.0" y2="62" stroke="#2563eb" stroke-width="2"/>
+<text x="41.0" y="66" font-size="11" fill="#374151">Willow Cove</text>
+<line x1="141.0" y1="62" x2="161.0" y2="62" stroke="#d97706" stroke-width="2"/>
+<text x="166.0" y="66" font-size="11" fill="#374151">Golden Cove</text>
+<line x1="72" y1="382.0" x2="928" y2="382.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="386.0" text-anchor="end" font-size="11" fill="#4b5563">0</text>
+<line x1="72" y1="281.3" x2="928" y2="281.3" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="285.3" text-anchor="end" font-size="11" fill="#4b5563">50</text>
+<line x1="72" y1="180.7" x2="928" y2="180.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="184.7" text-anchor="end" font-size="11" fill="#4b5563">100</text>
+<line x1="72" y1="80.0" x2="928" y2="80.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="64" y="84.0" text-anchor="end" font-size="11" fill="#4b5563">150</text>
+<text x="72.0" y="400" text-anchor="middle" font-size="11" fill="#374151">16 B</text>
+<text x="243.2" y="400" text-anchor="middle" font-size="11" fill="#374151">64 B</text>
+<text x="414.4" y="400" text-anchor="middle" font-size="11" fill="#374151">128 B</text>
+<text x="585.6" y="400" text-anchor="middle" font-size="11" fill="#374151">256 B</text>
+<text x="756.8" y="400" text-anchor="middle" font-size="11" fill="#374151">4 KiB</text>
+<text x="928.0" y="400" text-anchor="middle" font-size="11" fill="#374151">64 KiB</text>
+<text x="18" y="231.0" transform="rotate(-90 18 231.0)" text-anchor="middle" font-size="11" fill="#374151">GiB/s</text>
+<path d="M72.0,373.0 L243.2,362.1 L414.4,344.2 L585.6,306.4 L756.8,126.2 L928.0,298.8" fill="none" stroke="#2563eb" stroke-width="2"/>
+<circle cx="72.0" cy="373.0" r="3" fill="#2563eb"/>
+<circle cx="243.2" cy="362.1" r="3" fill="#2563eb"/>
+<circle cx="414.4" cy="344.2" r="3" fill="#2563eb"/>
+<circle cx="585.6" cy="306.4" r="3" fill="#2563eb"/>
+<circle cx="756.8" cy="126.2" r="3" fill="#2563eb"/>
+<circle cx="928.0" cy="298.8" r="3" fill="#2563eb"/>
+<path d="M72.0,367.9 L243.2,353.9 L414.4,322.8 L585.6,284.0 L756.8,127.4 L928.0,254.6" fill="none" stroke="#d97706" stroke-width="2"/>
+<circle cx="72.0" cy="367.9" r="3" fill="#d97706"/>
+<circle cx="243.2" cy="353.9" r="3" fill="#d97706"/>
+<circle cx="414.4" cy="322.8" r="3" fill="#d97706"/>
+<circle cx="585.6" cy="284.0" r="3" fill="#d97706"/>
+<circle cx="756.8" cy="127.4" r="3" fill="#d97706"/>
+<circle cx="928.0" cy="254.6" r="3" fill="#d97706"/>
+<line x1="72" y1="80" x2="72" y2="382" stroke="#374151" stroke-width="1"/>
+<line x1="72" y1="382" x2="928" y2="382" stroke="#374151" stroke-width="1"/>
+</svg>

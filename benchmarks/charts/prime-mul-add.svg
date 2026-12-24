@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12">
+<title>Prime &amp; Extension Fields: mul_add (4 KiB, aligned, unprepared)</title>
+<desc>Willow Cove vs Golden Cove · GiB/s (higher is better) · fgf v4.5.1</desc>
+<rect width="960" height="500" fill="#ffffff"/>
+<text x="16" y="26" font-size="15" font-weight="600" fill="#111827">Prime &amp; Extension Fields: mul_add (4 KiB, aligned, unprepared)</text>
+<text x="16" y="44" font-size="11" fill="#4b5563">Willow Cove vs Golden Cove · GiB/s (higher is better) · fgf v4.5.1</text>
+<rect x="16.0" y="56" width="10" height="10" fill="#2563eb" rx="2"/>
+<text x="30.0" y="65" font-size="11" fill="#374151">Willow Cove</text>
+<rect x="120.8" y="56" width="10" height="10" fill="#d97706" rx="2"/>
+<text x="134.8" y="65" font-size="11" fill="#374151">Golden Cove</text>
+<rect x="230" y="82.0" width="658.0" height="46.2" fill="#f8fafc"/>
+<rect x="230" y="174.5" width="658.0" height="46.2" fill="#f8fafc"/>
+<rect x="230" y="267.0" width="658.0" height="46.2" fill="#f8fafc"/>
+<rect x="230" y="359.5" width="658.0" height="46.2" fill="#f8fafc"/>
+<line x1="230.0" y1="82" x2="230.0" y2="452" stroke="#e5e7eb" stroke-width="1"/>
+<text x="230.0" y="470" text-anchor="middle" font-size="11" fill="#4b5563">0</text>
+<line x1="449.3" y1="82" x2="449.3" y2="452" stroke="#e5e7eb" stroke-width="1"/>
+<text x="449.3" y="470" text-anchor="middle" font-size="11" fill="#4b5563">10</text>
+<line x1="668.7" y1="82" x2="668.7" y2="452" stroke="#e5e7eb" stroke-width="1"/>
+<text x="668.7" y="470" text-anchor="middle" font-size="11" fill="#4b5563">20</text>
+<line x1="888.0" y1="82" x2="888.0" y2="452" stroke="#e5e7eb" stroke-width="1"/>
+<text x="888.0" y="470" text-anchor="middle" font-size="11" fill="#4b5563">30</text>
+<text x="559.0" y="490" text-anchor="middle" font-size="11" fill="#374151">GiB/s</text>
+<text x="220" y="109.1" text-anchor="end" font-size="11" fill="#111827">GF(101)</text>
+<rect x="230" y="88.5" width="288.7" height="15.1" fill="#2563eb" rx="1"/>
+<text x="522.7" y="100.5" font-size="10" fill="#374151">13.2</text>
+<rect x="230" y="105.1" width="344.9" height="15.1" fill="#d97706" rx="1"/>
+<text x="578.9" y="117.1" font-size="10" fill="#374151">15.7</text>
+<text x="220" y="155.4" text-anchor="end" font-size="11" fill="#111827">GF(251)</text>
+<rect x="230" y="134.7" width="10.2" height="15.1" fill="#2563eb" rx="1"/>
+<text x="244.2" y="146.7" font-size="10" fill="#374151">0.464</text>
+<rect x="230" y="151.4" width="17.5" height="15.1" fill="#d97706" rx="1"/>
+<text x="251.5" y="163.4" font-size="10" fill="#374151">0.799</text>
+<text x="220" y="201.6" text-anchor="end" font-size="11" fill="#111827">GF(10^9 + 7)</text>
+<rect x="230" y="181.0" width="190.3" height="15.1" fill="#2563eb" rx="1"/>
+<text x="424.3" y="193.0" font-size="10" fill="#374151">8.67</text>
+<rect x="230" y="197.6" width="200.3" height="15.1" fill="#d97706" rx="1"/>
+<text x="434.3" y="209.6" font-size="10" fill="#374151">9.13</text>
+<text x="220" y="247.9" text-anchor="end" font-size="11" fill="#111827">GF(2^64 - 59)</text>
+<rect x="230" y="227.2" width="117.2" height="15.1" fill="#2563eb" rx="1"/>
+<text x="351.2" y="239.2" font-size="10" fill="#374151">5.34</text>
+<rect x="230" y="243.9" width="102.5" height="15.1" fill="#d97706" rx="1"/>
+<text x="336.5" y="255.9" font-size="10" fill="#374151">4.67</text>
+<text x="220" y="294.1" text-anchor="end" font-size="11" fill="#111827">Mersenne31</text>
+<rect x="230" y="273.5" width="524.7" height="15.1" fill="#2563eb" rx="1"/>
+<text x="758.7" y="285.5" font-size="10" fill="#374151">23.9</text>
+<rect x="230" y="290.1" width="518.3" height="15.1" fill="#d97706" rx="1"/>
+<text x="752.3" y="302.1" font-size="10" fill="#374151">23.6</text>
+<text x="220" y="340.4" text-anchor="end" font-size="11" fill="#111827">Goldilocks</text>
+<rect x="230" y="319.7" width="211.2" height="15.1" fill="#2563eb" rx="1"/>
+<text x="445.2" y="331.7" font-size="10" fill="#374151">9.63</text>
+<rect x="230" y="336.4" width="178.8" height="15.1" fill="#d97706" rx="1"/>
+<text x="412.8" y="348.4" font-size="10" fill="#374151">8.15</text>
+<text x="220" y="386.6" text-anchor="end" font-size="11" fill="#111827">QuadMersenne31</text>
+<rect x="230" y="366.0" width="269.9" height="15.1" fill="#2563eb" rx="1"/>
+<text x="503.9" y="378.0" font-size="10" fill="#374151">12.3</text>
+<rect x="230" y="382.6" width="275.5" height="15.1" fill="#d97706" rx="1"/>
+<text x="509.5" y="394.6" font-size="10" fill="#374151">12.6</text>
+<text x="220" y="432.9" text-anchor="end" font-size="11" fill="#111827">GF(7^2) components</text>
+<rect x="230" y="412.2" width="1.8" height="15.1" fill="#2563eb" rx="1"/>
+<text x="235.8" y="424.2" font-size="10" fill="#374151">0.080</text>
+<rect x="230" y="428.9" width="3.8" height="15.1" fill="#d97706" rx="1"/>
+<text x="237.8" y="440.9" font-size="10" fill="#374151">0.173</text>
+<line x1="230" y1="82" x2="230" y2="452" stroke="#374151" stroke-width="1"/>
+</svg>
