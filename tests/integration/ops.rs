@@ -4289,6 +4289,325 @@ fn small_binary_recip_and_div_match_scalar_oracle() {
 }
 
 #[test]
+fn small_binary_ops_match_scalar_oracle() {
+    type Poly4 = FiniteField<2, 2, Polynomial<0x7>>;
+    type Normal4 = FiniteField<2, 2, Normal<0x7, 2>>;
+    type Poly8 = FiniteField<2, 3, Polynomial<0xB>>;
+    type Poly16 = FiniteField<2, 4, Polynomial<0x13>>;
+    type Cantor16 = FiniteField<2, 4, Cantor<0x13, 8>>;
+
+    fn check<F: FieldBuffer>(tag: &str) {
+        let mask = (F::ORDER - 1) as u8;
+        let one = Elem::<F>::ONE;
+        let zero = Elem::<F>::ZERO;
+        let mut coeffs = vec![zero, one];
+        for raw in 1..F::ORDER {
+            let elem = F::decode(&[raw as u8]);
+            if elem != one {
+                coeffs.push(elem);
+                if coeffs.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        let raw_byte = |b: &mut [u8], elem: Elem<F>| {
+            F::encode(b, elem);
+        };
+        let mut one_bytes = [0u8; 1];
+        raw_byte(&mut one_bytes, one);
+        let one_raw = one_bytes[0];
+        let to_raw = |elem: Elem<F>| {
+            let mut buf = [0u8; 1];
+            F::encode(&mut buf, elem);
+            buf[0]
+        };
+        let oracle_mul_add_small = |dst: &mut [u8], coeff: Elem<F>, src: &[u8]| {
+            let c_raw = to_raw(coeff);
+            if c_raw == 0 {
+                return;
+            }
+            if c_raw == one_raw {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    *d ^= s;
+                }
+                return;
+            }
+            for (d, &s) in dst.iter_mut().zip(src) {
+                let prod = to_raw(F::decode(&[s & mask]).mul(coeff));
+                *d = (*d & mask) ^ prod;
+            }
+        };
+        let oracle_mul_into_small = |dst: &mut [u8], coeff: Elem<F>, src: &[u8]| {
+            let c_raw = to_raw(coeff);
+            if c_raw == 0 {
+                dst.fill(0);
+                return;
+            }
+            if c_raw == one_raw {
+                dst.copy_from_slice(src);
+                return;
+            }
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = to_raw(F::decode(&[s & mask]).mul(coeff));
+            }
+        };
+        let oracle_mul_assign_small = |dst: &mut [u8], coeff: Elem<F>| {
+            let c_raw = to_raw(coeff);
+            if c_raw == one_raw {
+                return;
+            }
+            if c_raw == 0 {
+                dst.fill(0);
+                return;
+            }
+            for d in dst.iter_mut() {
+                *d = to_raw(F::decode(&[*d & mask]).mul(coeff));
+            }
+        };
+
+        #[cfg(not(miri))]
+        let lens = [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 131];
+        #[cfg(miri)]
+        let lens = [0usize, 1, 15, 16, 17, 33];
+
+        for &len in &lens {
+            let a: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(37) ^ (i >> 2)).wrapping_add(0xC0) as u8)
+                .collect();
+            let b: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(53) ^ (i >> 1)).wrapping_add(0x90) as u8)
+                .collect();
+
+            // add_assign / sub_assign / add_gather_offsets
+            let mut got_add = a.clone();
+            let mut want_add = a.clone();
+            ops::add_assign::<F>(&mut got_add, &b);
+            for (d, &s) in want_add.iter_mut().zip(&b) {
+                *d ^= s;
+            }
+            assert_eq!(got_add, want_add, "{tag} add_assign len {len}");
+
+            let mut got_sub = a.clone();
+            ops::sub_assign::<F>(&mut got_sub, &b);
+            assert_eq!(got_sub, want_add, "{tag} sub_assign len {len}");
+
+            if len > 0 {
+                let mut region = a.clone();
+                region.extend_from_slice(&b);
+                let offsets = [0u32, len as u32];
+                let mut got_go = a.clone();
+                ops::add_gather_offsets::<F>(&mut got_go, &offsets, &region);
+                let mut want_go = a.clone();
+                for (d, &s) in want_go.iter_mut().zip(&b) {
+                    *d ^= s;
+                }
+                for (d, &s) in want_go.iter_mut().zip(&a) {
+                    *d ^= s;
+                }
+                assert_eq!(got_go, want_go, "{tag} add_gather_offsets len {len}");
+            }
+
+            // mul_add / mul_into / mul_assign
+            for &coeff in &coeffs {
+                let mut got_ma = a.clone();
+                let mut want_ma = a.clone();
+                ops::mul_add::<F>(&mut got_ma, coeff, &b);
+                oracle_mul_add_small(&mut want_ma, coeff, &b);
+                assert_eq!(got_ma, want_ma, "{tag} mul_add len {len}");
+
+                let mut got_mi = vec![0x5Au8; len];
+                let mut want_mi = vec![0x5Au8; len];
+                ops::mul_into::<F>(&mut got_mi, coeff, &b);
+                oracle_mul_into_small(&mut want_mi, coeff, &b);
+                assert_eq!(got_mi, want_mi, "{tag} mul_into len {len}");
+
+                let mut got_mas = a.clone();
+                let mut want_mas = a.clone();
+                ops::mul_assign::<F>(&mut got_mas, coeff);
+                oracle_mul_assign_small(&mut want_mas, coeff);
+                assert_eq!(got_mas, want_mas, "{tag} mul_assign len {len}");
+            }
+
+            // mul_elementwise / mul_elementwise_assign / dot_product
+            let mut want_me = vec![0u8; len];
+            let mut want_dot = zero;
+            for ((d, &x), &y) in want_me.iter_mut().zip(&a).zip(&b) {
+                let prod = F::decode(&[x & mask]).mul(F::decode(&[y & mask]));
+                *d = to_raw(prod);
+                want_dot = want_dot.add(prod);
+            }
+            let mut got_me = vec![0xA5u8; len];
+            ops::mul_elementwise_into::<F>(&mut got_me, &a, &b);
+            assert_eq!(got_me, want_me, "{tag} mul_elementwise_into len {len}");
+
+            let mut got_mea = a.clone();
+            ops::mul_elementwise_assign::<F>(&mut got_mea, &b);
+            assert_eq!(got_mea, want_me, "{tag} mul_elementwise_assign len {len}");
+
+            assert_eq!(
+                ops::dot_product::<F>(&a, &b),
+                want_dot,
+                "{tag} dot_product len {len}"
+            );
+        }
+
+        // scatter / gather / matrix covering empty, single, ROW_GROUP=4, and TERM_CHUNK=16 boundaries
+        let row_lens = [0usize, 1, 17, 65];
+        for &row_len in &row_lens {
+            let src: Vec<u8> = (0..row_len)
+                .map(|i| (i.wrapping_mul(41).wrapping_add(0xC3)) as u8)
+                .collect();
+            let scatter_coeffs: Vec<Elem<F>> = (0..18).map(|i| coeffs[i % coeffs.len()]).collect();
+
+            // Empty scatter
+            let mut empty_rows: Vec<u8> = Vec::new();
+            ops::mul_add_scatter::<F>(&mut empty_rows, row_len, &[], &src);
+            ops::mul_into_scatter::<F>(&mut empty_rows, row_len, &[], &src);
+
+            let mut rows_add = vec![0xE5u8; scatter_coeffs.len() * row_len];
+            let mut want_rows_add = rows_add.clone();
+            ops::mul_add_scatter::<F>(&mut rows_add, row_len, &scatter_coeffs, &src);
+            for (row, &c) in want_rows_add
+                .chunks_mut(row_len.max(1))
+                .zip(&scatter_coeffs)
+            {
+                if row_len > 0 {
+                    oracle_mul_add_small(row, c, &src);
+                }
+            }
+            assert_eq!(
+                rows_add, want_rows_add,
+                "{tag} mul_add_scatter rl {row_len}"
+            );
+
+            let mut rows_into = vec![0x7Du8; scatter_coeffs.len() * row_len];
+            let mut want_rows_into = rows_into.clone();
+            ops::mul_into_scatter::<F>(&mut rows_into, row_len, &scatter_coeffs, &src);
+            for (row, &c) in want_rows_into
+                .chunks_mut(row_len.max(1))
+                .zip(&scatter_coeffs)
+            {
+                if row_len > 0 {
+                    oracle_mul_into_small(row, c, &src);
+                }
+            }
+            assert_eq!(
+                rows_into, want_rows_into,
+                "{tag} mul_into_scatter rl {row_len}"
+            );
+
+            // Gather (0, 1, and 18 terms)
+            let mut g_add_empty = vec![0xD2u8; row_len];
+            let mut g_into_empty = vec![0xD2u8; row_len];
+            ops::mul_add_gather::<F>(&mut g_add_empty, &[], &[]);
+            ops::mul_into_gather::<F>(&mut g_into_empty, &[], &[]);
+            assert_eq!(g_add_empty, vec![0xD2u8; row_len]);
+            assert_eq!(g_into_empty, vec![0u8; row_len]);
+
+            let src_vecs: Vec<Vec<u8>> = (0..18)
+                .map(|t| {
+                    (0..row_len)
+                        .map(|i| (i.wrapping_mul(19 + t).wrapping_add(0xA0 + t)) as u8)
+                        .collect()
+                })
+                .collect();
+            let src_refs: Vec<&[u8]> = src_vecs.iter().map(Vec::as_slice).collect();
+            for &nterms in &[1usize, 18] {
+                let mut g_add = vec![0xF3u8; row_len];
+                let mut want_g_add = g_add.clone();
+                ops::mul_add_gather::<F>(
+                    &mut g_add,
+                    &scatter_coeffs[..nterms],
+                    &src_refs[..nterms],
+                );
+                for (&c, &s) in scatter_coeffs[..nterms].iter().zip(&src_refs[..nterms]) {
+                    oracle_mul_add_small(&mut want_g_add, c, s);
+                }
+                assert_eq!(
+                    g_add, want_g_add,
+                    "{tag} mul_add_gather rl {row_len} terms {nterms}"
+                );
+
+                let mut g_into = vec![0x4Bu8; row_len];
+                let mut want_g_into = vec![0u8; row_len];
+                ops::mul_into_gather::<F>(
+                    &mut g_into,
+                    &scatter_coeffs[..nterms],
+                    &src_refs[..nterms],
+                );
+                for (&c, &s) in scatter_coeffs[..nterms].iter().zip(&src_refs[..nterms]) {
+                    oracle_mul_add_small(&mut want_g_into, c, s);
+                }
+                assert_eq!(
+                    g_into, want_g_into,
+                    "{tag} mul_into_gather rl {row_len} terms {nterms}"
+                );
+            }
+
+            // Matrix (0 rows, 0 terms, and 5 rows x 18 terms)
+            let mut m_empty: Vec<u8> = Vec::new();
+            ops::mul_add_matrix::<F>(&mut m_empty, row_len, 0, &[]);
+            ops::mul_into_matrix::<F>(&mut m_empty, row_len, 0, &[]);
+
+            let nrows = 5usize;
+            let mut m_add_empty = vec![0xC1u8; nrows * row_len];
+            let mut m_into_empty = vec![0xC1u8; nrows * row_len];
+            ops::mul_add_matrix::<F>(&mut m_add_empty, row_len, nrows, &[]);
+            ops::mul_into_matrix::<F>(&mut m_into_empty, row_len, nrows, &[]);
+            assert_eq!(m_add_empty, vec![0xC1u8; nrows * row_len]);
+            assert_eq!(m_into_empty, vec![0u8; nrows * row_len]);
+
+            let coeff_cols: Vec<Vec<Elem<F>>> = (0..18)
+                .map(|t| (0..nrows).map(|r| coeffs[(t + r) % coeffs.len()]).collect())
+                .collect();
+            let terms: Vec<(&[Elem<F>], &[u8])> = coeff_cols
+                .iter()
+                .zip(&src_refs)
+                .map(|(cs, &s)| (cs.as_slice(), s))
+                .collect();
+
+            let mut m_add = vec![0xB7u8; nrows * row_len];
+            let mut want_m_add = m_add.clone();
+            ops::mul_add_matrix::<F>(&mut m_add, row_len, nrows, &terms);
+            for (r, row) in want_m_add
+                .chunks_mut(row_len.max(1))
+                .take(nrows)
+                .enumerate()
+            {
+                if row_len > 0 {
+                    for &(cs, s) in &terms {
+                        oracle_mul_add_small(row, cs[r], s);
+                    }
+                }
+            }
+            assert_eq!(m_add, want_m_add, "{tag} mul_add_matrix rl {row_len}");
+
+            let mut m_into = vec![0x69u8; nrows * row_len];
+            let mut want_m_into = vec![0u8; nrows * row_len];
+            ops::mul_into_matrix::<F>(&mut m_into, row_len, nrows, &terms);
+            for (r, row) in want_m_into
+                .chunks_mut(row_len.max(1))
+                .take(nrows)
+                .enumerate()
+            {
+                if row_len > 0 {
+                    for &(cs, s) in &terms {
+                        oracle_mul_add_small(row, cs[r], s);
+                    }
+                }
+            }
+            assert_eq!(m_into, want_m_into, "{tag} mul_into_matrix rl {row_len}");
+        }
+    }
+
+    check::<Poly4>("poly4");
+    check::<Normal4>("normal4");
+    check::<Poly8>("poly8");
+    check::<Poly16>("poly16");
+    check::<Cantor16>("cantor16");
+}
+
+#[test]
 fn gf8_recip_and_div_match_scalar_oracle() {
     type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
     type Rs8 = FiniteField<2, 8, Polynomial<RS>>;

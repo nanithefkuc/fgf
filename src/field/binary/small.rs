@@ -368,4 +368,71 @@ mod tests {
             SmallTables4::<Cantor<0x13, 8>>::TABLES,
         );
     }
+
+    fn check_runtime_build<const ORDER: usize>(
+        name: &str,
+        desc: &BinaryDescription,
+        const_tables: &SmallBinaryTables<ORDER>,
+    ) {
+        let rt = SmallBinaryTables::<ORDER>::build(core::hint::black_box(desc));
+        assert_eq!(rt.mask, const_tables.mask, "{name}: mask");
+        assert_eq!(rt.one, const_tables.one, "{name}: one");
+        assert_eq!(rt.mul, const_tables.mul, "{name}: mul");
+        assert_eq!(rt.square, const_tables.square, "{name}: square");
+        assert_eq!(rt.inv, const_tables.inv, "{name}: inv");
+        assert_eq!(rt.sqrt, const_tables.sqrt, "{name}: sqrt");
+        assert_eq!(rt.mul_16, const_tables.mul_16, "{name}: mul_16");
+        assert_eq!(rt.inv_16, const_tables.inv_16, "{name}: inv_16");
+        assert_eq!(rt.log_16, const_tables.log_16, "{name}: log_16");
+        assert_eq!(rt.exp_16, const_tables.exp_16, "{name}: exp_16");
+        assert_eq!(rt.log_inv_16, const_tables.log_inv_16, "{name}: log_inv_16");
+        assert_eq!(
+            rt.mul_flat_16, const_tables.mul_flat_16,
+            "{name}: mul_flat_16"
+        );
+        assert_eq!(
+            rt.div_flat_16, const_tables.div_flat_16,
+            "{name}: div_flat_16"
+        );
+    }
+
+    #[test]
+    fn small_binary_tables_runtime_build_matches_const_tables() {
+        use crate::field::binary::binary_private::BinaryReprData;
+        check_runtime_build(
+            "gf4 poly",
+            <Polynomial<0x7> as BinaryReprData<2>>::DESCRIPTION,
+            SmallTables2::<Polynomial<0x7>>::TABLES,
+        );
+        check_runtime_build(
+            "gf4 normal",
+            <Normal<0x7, 2> as BinaryReprData<2>>::DESCRIPTION,
+            SmallTables2::<Normal<0x7, 2>>::TABLES,
+        );
+        check_runtime_build(
+            "gf4 cantor",
+            <Cantor<0x7, 2> as BinaryReprData<2>>::DESCRIPTION,
+            SmallTables2::<Cantor<0x7, 2>>::TABLES,
+        );
+        check_runtime_build(
+            "gf8 poly 0xB",
+            <Polynomial<0xB> as BinaryReprData<3>>::DESCRIPTION,
+            SmallTables3::<Polynomial<0xB>>::TABLES,
+        );
+        check_runtime_build(
+            "gf16 poly 0x13",
+            <Polynomial<0x13> as BinaryReprData<4>>::DESCRIPTION,
+            SmallTables4::<Polynomial<0x13>>::TABLES,
+        );
+        check_runtime_build(
+            "gf16 normal",
+            <Normal<0x13, 8> as BinaryReprData<4>>::DESCRIPTION,
+            SmallTables4::<Normal<0x13, 8>>::TABLES,
+        );
+        check_runtime_build(
+            "gf16 cantor",
+            <Cantor<0x13, 8> as BinaryReprData<4>>::DESCRIPTION,
+            SmallTables4::<Cantor<0x13, 8>>::TABLES,
+        );
+    }
 }
