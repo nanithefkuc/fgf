@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [4.5.2] - 2026-12-25
+
 ### Changed
 
 - Added field-aware direct table and GFNI vectorized inversion for `GF(2^8)`,
