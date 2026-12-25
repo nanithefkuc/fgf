@@ -56,6 +56,28 @@ fn kernels_avx512_match_scalar() {
 }
 
 #[test]
+fn xor_avx512_all_alignments_and_lengths_match_scalar() {
+    let lens = [
+        0usize, 1, 15, 16, 31, 32, 63, 64, 65, 127, 128, 255, 256, 512, 2047, 2048, 2049,
+    ];
+    tier_gate::run_entry(x86::bytes::xor_avx512, |token: X64V4xToken, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x951 + len as u64);
+                let src_buf = noise(len + offset + 64, 0x952 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let src = &src_buf[start..start + len];
+                let mut want = dst.to_vec();
+                scalar::xor(&mut want, src);
+                entry(token.v4(), dst, src);
+                assert_eq!(dst, &want[..], "xor_avx512 len {len} offset {offset}");
+            }
+        }
+    });
+}
+
+#[test]
 fn xor_gather_avx512_matches_scalar() {
     tier_gate::run_entry(
         x86::bytes::xor_gather_avx512,

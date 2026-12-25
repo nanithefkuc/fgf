@@ -67,19 +67,26 @@ pub(super) fn brem_avx512(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
     single::mul_add_avx512_impl::<PeelBody>(dst, coeff, src);
 }
 
-/// The sub-lane remainder below one 64-byte lane: the 32/16-byte affine
-/// bodies and the nibble tail.
+/// The sub-lane remainder below one 64-byte lane: stack-staged GFNI without
+/// descending into the scalar nibble loop.
 #[inline]
 #[archmage::attune(v4x, import_intrinsics)]
 pub(super) fn brem_avx512_half(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
-    super::gfni::mul_add_gfni_impl::<false, PeelBody>(dst, coeff, src);
+    if dst.len() < 64 {
+        single::mul_add_small_avx512(dst, coeff, src);
+    } else {
+        single::mul_add_avx512_impl::<PeelBody>(dst, coeff, src);
+    }
 }
+
+/// Shortest buffer worth peeling to a 64-byte boundary.
+const PEEL_MIN: usize = 512;
 
 /// Bytes of lead-in that put 64-byte accesses on a cache-line boundary.
 #[inline]
 pub(super) fn peel_avx512(ptr: *const u8, len: usize) -> usize {
     let head = ptr.align_offset(64);
-    if head == usize::MAX || head >= len {
+    if len < PEEL_MIN || head == usize::MAX || head >= len {
         0
     } else {
         head

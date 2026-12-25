@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Added field-aware direct table and GFNI vectorized inversion for `GF(2^8)`,
+  compile-time tables and single-shuffle SIMD kernels for small binary fields
+  (`GF(2^2)`, `GF(2^3)`, `GF(2^4)`), recursive SIMD elementwise multiplication
+  and dot products for `GF(2^32)` and `GF(2^64)` (AVX2 GFNI and AVX-512),
+  native AVX-512 prepared gather and matrix kernels for `Mersenne31` and
+  `Goldilocks`, streamlined scalar `Mersenne31` and `Goldilocks` arithmetic,
+  and non-overlapping register-only sub-64-byte/sub-16-byte tails for `GF(2^8)`
+  and byte XOR. [#249](https://github.com/nanithefkuc/fgf/issues/249)
+  (refs [#240](https://github.com/nanithefkuc/fgf/issues/240),
+  [#241](https://github.com/nanithefkuc/fgf/issues/241)).
 - Redesigned `v4.5.1` benchmark reporting into highlight-first pivot pages, 10 deterministic SVG charts, committed machine-readable `benchmarks/audit/*.json` records, and an offline `benches/publish.py --verify` gate in `scripts/checks.sh`. [#247](https://github.com/nanithefkuc/fgf/issues/247).
 
 ## [4.5.1] - 2026-12-16

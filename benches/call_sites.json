@@ -378,7 +378,7 @@
     {
       "call": "$crate::kernel::x86::$kernels::mul_add_gather_avx2",
       "caller": "",
-      "count": 1,
+      "count": 2,
       "entry": "fgf::kernel::x86::goldilocks::avx2::mul_add_gather_avx2",
       "file": "src/kernel.rs",
       "invocation_caller": "",
@@ -389,8 +389,30 @@
     {
       "call": "$crate::kernel::x86::$kernels::mul_add_gather_avx2",
       "caller": "",
-      "count": 1,
+      "count": 2,
       "entry": "fgf::kernel::x86::mersenne31::avx2::mul_add_gather_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_add_gather_avx512",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::mul_add_gather_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_add_gather_avx512",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::mul_add_gather_avx512",
       "file": "src/kernel.rs",
       "invocation_caller": "",
       "invocation_file": "src/kernel/mersenne31.rs",
@@ -400,7 +422,7 @@
     {
       "call": "$crate::kernel::x86::$kernels::mul_add_matrix_avx2",
       "caller": "",
-      "count": 1,
+      "count": 3,
       "entry": "fgf::kernel::x86::goldilocks::avx2::mul_add_matrix_avx2",
       "file": "src/kernel.rs",
       "invocation_caller": "",
@@ -411,8 +433,30 @@
     {
       "call": "$crate::kernel::x86::$kernels::mul_add_matrix_avx2",
       "caller": "",
-      "count": 1,
+      "count": 3,
       "entry": "fgf::kernel::x86::mersenne31::avx2::mul_add_matrix_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_add_matrix_avx512",
+      "caller": "",
+      "count": 3,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::mul_add_matrix_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_add_matrix_avx512",
+      "caller": "",
+      "count": 3,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::mul_add_matrix_avx512",
       "file": "src/kernel.rs",
       "invocation_caller": "",
       "invocation_file": "src/kernel/mersenne31.rs",
@@ -435,6 +479,28 @@
       "caller": "",
       "count": 1,
       "entry": "fgf::kernel::x86::mersenne31::avx2::mul_add_matrix_rows_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_add_matrix_rows_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::mul_add_matrix_rows_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_add_matrix_rows_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::mul_add_matrix_rows_avx512",
       "file": "src/kernel.rs",
       "invocation_caller": "",
       "invocation_file": "src/kernel/mersenne31.rs",
@@ -728,9 +794,31 @@
       "macro": "prime_dispatch"
     },
     {
-      "call": "$crate::kernel::x86::$kernels::mul_into_matrix_avx2",
+      "call": "$crate::kernel::x86::$kernels::mul_into_gather_avx512",
       "caller": "",
       "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::mul_into_gather_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_into_gather_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::mul_into_gather_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_into_matrix_avx2",
+      "caller": "",
+      "count": 2,
       "entry": "fgf::kernel::x86::goldilocks::avx2::mul_into_matrix_avx2",
       "file": "src/kernel.rs",
       "invocation_caller": "",
@@ -741,8 +829,30 @@
     {
       "call": "$crate::kernel::x86::$kernels::mul_into_matrix_avx2",
       "caller": "",
-      "count": 1,
+      "count": 2,
       "entry": "fgf::kernel::x86::mersenne31::avx2::mul_into_matrix_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_into_matrix_avx512",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::mul_into_matrix_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_into_matrix_avx512",
+      "caller": "",
+      "count": 2,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::mul_into_matrix_avx512",
       "file": "src/kernel.rs",
       "invocation_caller": "",
       "invocation_file": "src/kernel/mersenne31.rs",
@@ -765,6 +875,28 @@
       "caller": "",
       "count": 1,
       "entry": "fgf::kernel::x86::mersenne31::avx2::mul_into_matrix_rows_avx2",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/mersenne31.rs",
+      "invocation_module": "fgf::kernel::mersenne31",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_into_matrix_rows_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::goldilocks::avx512::mul_into_matrix_rows_avx512",
+      "file": "src/kernel.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/goldilocks.rs",
+      "invocation_module": "fgf::kernel::goldilocks",
+      "macro": "prime_dispatch"
+    },
+    {
+      "call": "$crate::kernel::x86::$kernels::mul_into_matrix_rows_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::mul_into_matrix_rows_avx512",
       "file": "src/kernel.rs",
       "invocation_caller": "",
       "invocation_file": "src/kernel/mersenne31.rs",
@@ -1863,6 +1995,22 @@
     },
     {
       "call": "mul_add_gfni",
+      "caller": "mul_add_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::gfni::mul_add_gfni",
+      "file": "src/kernel/x86/gf32/avx512.rs",
+      "module": "fgf::kernel::x86::gf32::avx512"
+    },
+    {
+      "call": "mul_add_gfni",
+      "caller": "mul_add_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::gfni::mul_add_gfni",
+      "file": "src/kernel/x86/gf64/avx512.rs",
+      "module": "fgf::kernel::x86::gf64::avx512"
+    },
+    {
+      "call": "mul_add_gfni",
       "caller": "mul_add_gather_gfni",
       "count": 1,
       "entry": "fgf::kernel::x86::gf16::gfni::single::mul_add_gfni",
@@ -1974,6 +2122,22 @@
       "module": "fgf::kernel::x86::small_binary::avx512"
     },
     {
+      "call": "mul_assign_gfni",
+      "caller": "mul_assign_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::gfni::mul_assign_gfni",
+      "file": "src/kernel/x86/gf32/avx512.rs",
+      "module": "fgf::kernel::x86::gf32::avx512"
+    },
+    {
+      "call": "mul_assign_gfni",
+      "caller": "mul_assign_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::gfni::mul_assign_gfni",
+      "file": "src/kernel/x86/gf64/avx512.rs",
+      "module": "fgf::kernel::x86::gf64::avx512"
+    },
+    {
       "call": "mul_assign_ssse3",
       "caller": "mul_assign_avx2",
       "count": 1,
@@ -2052,6 +2216,22 @@
       "entry": "fgf::kernel::x86::small_binary::avx512::mul_into_avx512",
       "file": "src/kernel/x86/small_binary/avx512.rs",
       "module": "fgf::kernel::x86::small_binary::avx512"
+    },
+    {
+      "call": "mul_into_gfni",
+      "caller": "mul_into_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::gfni::mul_into_gfni",
+      "file": "src/kernel/x86/gf32/avx512.rs",
+      "module": "fgf::kernel::x86::gf32::avx512"
+    },
+    {
+      "call": "mul_into_gfni",
+      "caller": "mul_into_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::gfni::mul_into_gfni",
+      "file": "src/kernel/x86/gf64/avx512.rs",
+      "module": "fgf::kernel::x86::gf64::avx512"
     },
     {
       "call": "mul_into_matrix_avx512_with",
@@ -2326,6 +2506,72 @@
       "module": "fgf::kernel::x86::residue::avx512::single"
     },
     {
+      "call": "x86::$xg::dot_product_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::avx512::dot_product_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::dot_product_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::avx512::dot_product_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::dot_product_gfni",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::gfni::dot_product_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::dot_product_gfni",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::gfni::dot_product_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_add_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::avx512::mul_add_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_add_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::avx512::mul_add_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
       "call": "x86::$xg::mul_add_gfni",
       "caller": "",
       "count": 1,
@@ -2348,6 +2594,28 @@
       "macro": "wide_tower_dispatch"
     },
     {
+      "call": "x86::$xg::mul_assign_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::avx512::mul_assign_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_assign_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::avx512::mul_assign_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
       "call": "x86::$xg::mul_assign_gfni",
       "caller": "",
       "count": 1,
@@ -2363,6 +2631,116 @@
       "caller": "",
       "count": 1,
       "entry": "fgf::kernel::x86::gf64::gfni::mul_assign_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_assign_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::avx512::mul_elementwise_assign_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_assign_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::avx512::mul_elementwise_assign_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_assign_gfni",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::gfni::mul_elementwise_assign_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_assign_gfni",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::gfni::mul_elementwise_assign_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::avx512::mul_elementwise_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::avx512::mul_elementwise_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_gfni",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::gfni::mul_elementwise_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_elementwise_gfni",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::gfni::mul_elementwise_gfni",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf64",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_into_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf32::avx512::mul_into_avx512",
+      "file": "src/kernel/tower.rs",
+      "invocation_caller": "",
+      "invocation_file": "src/kernel/tower.rs",
+      "invocation_module": "fgf::kernel::tower::gf32",
+      "macro": "wide_tower_dispatch"
+    },
+    {
+      "call": "x86::$xg::mul_into_avx512",
+      "caller": "",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf64::avx512::mul_into_avx512",
       "file": "src/kernel/tower.rs",
       "invocation_caller": "",
       "invocation_file": "src/kernel/tower.rs",
@@ -3920,14 +4298,6 @@
       "entry": "fgf::kernel::x86::bytes::sse2::xor_sse2",
       "file": "src/kernel/bytes.rs",
       "module": "fgf::kernel::bytes"
-    },
-    {
-      "call": "xor_avx2",
-      "caller": "xor_avx512",
-      "count": 2,
-      "entry": "fgf::kernel::x86::bytes::avx2::xor_avx2",
-      "file": "src/kernel/x86/bytes/avx512.rs",
-      "module": "fgf::kernel::x86::bytes::avx512"
     }
   ]
 }

@@ -68,7 +68,7 @@ macro_rules! wide_tower_dispatch {
                         match $crate::kernel::wide_tower_strategy() {
                             #[cfg(feature = "simd512")]
                             $crate::kernel::WideTowerStrategy::Avx512 => {
-                                return Prepared::Compact {
+                                return Prepared::Compact512 {
                                     coeff: raw,
                                     tiles: crate::kernel::tables::$tiles(Elem::<$rijndael_field> { raw }),
                                 };
@@ -140,6 +140,16 @@ macro_rules! wide_tower_dispatch {
                 src: &[u8],
             ) {
                 match coeff {
+                    #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+                    Prepared::Compact512 { coeff, tiles } => {
+                        x86::$xg::mul_add_avx512(
+                            $crate::kernel::x86_v4x_token(),
+                            dst,
+                            Elem::<$rijndael_field> { raw: *coeff },
+                            *tiles,
+                            src,
+                        );
+                    }
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     Prepared::Compact { coeff, tiles } => {
                         x86::$xg::mul_add_gfni(
@@ -152,7 +162,7 @@ macro_rules! wide_tower_dispatch {
                     }
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     Prepared::Fp(coeff) => {
-                            x86::fan_paar::$xg::$mul_add_fp(
+                        x86::fan_paar::$xg::$mul_add_fp(
                             $crate::kernel::x86_v3_token(),
                             dst,
                             Elem::<$fanpaar_field> { raw: *coeff },
@@ -169,6 +179,15 @@ macro_rules! wide_tower_dispatch {
                 coeff: &Prepared,
             ) {
                 match coeff {
+                    #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+                    Prepared::Compact512 { coeff, tiles } => {
+                        x86::$xg::mul_assign_avx512(
+                            $crate::kernel::x86_v4x_token(),
+                            dst,
+                            Elem::<$rijndael_field> { raw: *coeff },
+                            *tiles,
+                        );
+                    }
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     Prepared::Compact { coeff, tiles } => {
                         x86::$xg::mul_assign_gfni(
@@ -180,7 +199,7 @@ macro_rules! wide_tower_dispatch {
                     }
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     Prepared::Fp(coeff) => {
-                            x86::fan_paar::$xg::$mul_assign_fp(
+                        x86::fan_paar::$xg::$mul_assign_fp(
                             $crate::kernel::x86_v3_token(),
                             dst,
                             Elem::<$fanpaar_field> { raw: *coeff },
@@ -197,6 +216,16 @@ macro_rules! wide_tower_dispatch {
                 src: &[u8],
             ) {
                 match coeff {
+                    #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+                    Prepared::Compact512 { coeff, tiles } => {
+                        x86::$xg::mul_into_avx512(
+                            $crate::kernel::x86_v4x_token(),
+                            dst,
+                            Elem::<$rijndael_field> { raw: *coeff },
+                            *tiles,
+                            src,
+                        );
+                    }
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     Prepared::Compact { coeff, tiles } => {
                         x86::$xg::mul_into_gfni(
@@ -209,7 +238,7 @@ macro_rules! wide_tower_dispatch {
                     }
                     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                     Prepared::Fp(coeff) => {
-                            x86::fan_paar::$xg::$mul_into_fp(
+                        x86::fan_paar::$xg::$mul_into_fp(
                             $crate::kernel::x86_v3_token(),
                             dst,
                             Elem::<$fanpaar_field> { raw: *coeff },
@@ -271,17 +300,103 @@ macro_rules! wide_tower_dispatch {
                 a: &[u8],
                 b: &[u8],
             ) {
-                // Both operands vary per lane, so there is no fixed
-                // coefficient to broadcast; no elementwise vector path serves
-                // the wide tower rows.
+                if $pred::<F>() {
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    {
+                        let strategy = $crate::kernel::wide_tower_strategy();
+                        #[cfg(feature = "simd512")]
+                        if strategy == $crate::kernel::WideTowerStrategy::Avx512 {
+                            x86::$xg::mul_elementwise_avx512(
+                                $crate::kernel::x86_v4x_token(),
+                                dst,
+                                a,
+                                b,
+                            );
+                            return;
+                        }
+                        if strategy == $crate::kernel::WideTowerStrategy::Gfni {
+                            x86::$xg::mul_elementwise_gfni(
+                                $crate::kernel::x86_v3_gfni_token(),
+                                dst,
+                                a,
+                                b,
+                            );
+                            return;
+                        }
+                    }
+                }
                 scalar::mul_elementwise::<F>(dst, a, b);
+            }
+
+            fn mul_elementwise_assign<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                dst: &mut [u8],
+                src: &[u8],
+            ) {
+                if $pred::<F>() {
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    {
+                        let strategy = $crate::kernel::wide_tower_strategy();
+                        #[cfg(feature = "simd512")]
+                        if strategy == $crate::kernel::WideTowerStrategy::Avx512 {
+                            x86::$xg::mul_elementwise_assign_avx512(
+                                $crate::kernel::x86_v4x_token(),
+                                dst,
+                                src,
+                            );
+                            return;
+                        }
+                        if strategy == $crate::kernel::WideTowerStrategy::Gfni {
+                            x86::$xg::mul_elementwise_assign_gfni(
+                                $crate::kernel::x86_v3_gfni_token(),
+                                dst,
+                                src,
+                            );
+                            return;
+                        }
+                    }
+                }
+                scalar::mul_elementwise_assign::<F>(dst, src);
+            }
+
+            fn dot_product<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                a: &[u8],
+                b: &[u8],
+            ) -> Elem<F> {
+                if $pred::<F>() {
+                    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                    {
+                        let strategy = $crate::kernel::wide_tower_strategy();
+                        #[cfg(feature = "simd512")]
+                        if strategy == $crate::kernel::WideTowerStrategy::Avx512 {
+                            return Elem {
+                                raw: x86::$xg::dot_product_avx512(
+                                    $crate::kernel::x86_v4x_token(),
+                                    a,
+                                    b,
+                                ),
+                            };
+                        }
+                        if strategy == $crate::kernel::WideTowerStrategy::Gfni {
+                            return Elem {
+                                raw: x86::$xg::dot_product_gfni(
+                                    $crate::kernel::x86_v3_gfni_token(),
+                                    a,
+                                    b,
+                                ),
+                            };
+                        }
+                    }
+                }
+                scalar::dot_product::<F>(a, b)
             }
 
             fallback_defaults!(
                 storage: mul_add_scatter_plan, mul_add_gather_plan,
-                mul_add_matrix_plan, mul_elementwise_assign, add_assign_scalar,
+                mul_add_matrix_plan, add_assign_scalar,
                 sub_assign_scalar, is_zero, is_equal, canonicalize_assign,
-                butterfly_dit_stage, butterfly_dit_stage_with, dot_product,
+                butterfly_dit_stage, butterfly_dit_stage_with,
             );
         }
     };
@@ -1777,6 +1892,16 @@ pub mod gf32 {
             /// The tiles from [`crate::kernel::tables::gf32_tiles`].
             tiles: [u32; 4],
         },
+        /// AVX-512: the four 4-byte broadcast tiles, plus the raw word for
+        /// the scalar tail.
+        #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+        #[allow(dead_code)]
+        Compact512 {
+            /// The GF(2^32) coefficient's raw word, for the portable tail.
+            coeff: u32,
+            /// The tiles from [`crate::kernel::tables::gf32_tiles`].
+            tiles: [u32; 4],
+        },
         /// AVX2 Fan-Paar lane scales: the raw word.
         #[allow(dead_code)]
         Fp(u32),
@@ -1790,6 +1915,8 @@ pub mod gf32 {
         #[must_use]
         pub const fn coeff(&self) -> u32 {
             match self {
+                #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+                Self::Compact512 { coeff, .. } => *coeff,
                 Self::Compact { coeff, .. } | Self::Fp(coeff) | Self::Plain(coeff) => *coeff,
             }
         }
@@ -1870,6 +1997,16 @@ pub mod gf64 {
             /// The tiles from [`crate::kernel::tables::gf64_tiles`].
             tiles: [u64; 8],
         },
+        /// AVX-512: the eight 8-byte broadcast tiles, plus the raw word for
+        /// the scalar tail.
+        #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+        #[allow(dead_code)]
+        Compact512 {
+            /// The GF(2^64) coefficient's raw word, for the portable tail.
+            coeff: u64,
+            /// The tiles from [`crate::kernel::tables::gf64_tiles`].
+            tiles: [u64; 8],
+        },
         /// AVX2 Fan-Paar lane scales: the raw word.
         #[allow(dead_code)]
         Fp(u64),
@@ -1883,6 +2020,8 @@ pub mod gf64 {
         #[must_use]
         pub const fn coeff(&self) -> u64 {
             match self {
+                #[cfg(all(feature = "simd", feature = "simd512", target_arch = "x86_64"))]
+                Self::Compact512 { coeff, .. } => *coeff,
                 Self::Compact { coeff, .. } | Self::Fp(coeff) | Self::Plain(coeff) => *coeff,
             }
         }

@@ -28,6 +28,44 @@ pub const fn reduce(x: u64) -> u64 {
     if x >= MODULUS { x - MODULUS } else { x }
 }
 
+/// Adds two canonical lanes `0..p` without widening to `u128`.
+///
+/// If `a + b` wraps past `2^64`, the lost `2^64` folds back as `+ EPSILON`;
+/// since `a, b < p`, the wrapped result is at most `p - 2`, so no second
+/// subtraction is needed.
+#[inline]
+#[must_use]
+const fn add_canonical(a: u64, b: u64) -> u64 {
+    let (sum, carry) = a.overflowing_add(b);
+    if carry {
+        sum.wrapping_add(EPSILON)
+    } else {
+        reduce(sum)
+    }
+}
+
+/// Subtracts two canonical lanes `0..p` without widening to `u128`.
+///
+/// If `a < b`, the gained `2^64` is removed by subtracting `EPSILON`,
+/// leaving `a - b + p` in `1..p`.
+#[inline]
+#[must_use]
+const fn sub_canonical(a: u64, b: u64) -> u64 {
+    let (diff, borrow) = a.overflowing_sub(b);
+    if borrow {
+        diff.wrapping_sub(EPSILON)
+    } else {
+        diff
+    }
+}
+
+/// Negates a canonical lane `0..p`, mapping zero to zero.
+#[inline]
+#[must_use]
+const fn neg_canonical(a: u64) -> u64 {
+    if a == 0 { 0 } else { MODULUS - a }
+}
+
 /// Reduces a full 128-bit product modulo `p`, returning a canonical lane.
 ///
 /// Splits the high 64 bits at the 32-bit boundary and folds each part with
@@ -118,33 +156,18 @@ impl super::private::RawArithmetic<u64> for Goldilocks {
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     fn add_raw(left: u64, right: u64) -> u64 {
-        let sum = reduce(left) as u128 + reduce(right) as u128;
-        let modulus = MODULUS as u128;
-        if sum >= modulus {
-            (sum - modulus) as u64
-        } else {
-            sum as u64
-        }
+        add_canonical(left, right)
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     fn sub_raw(left: u64, right: u64) -> u64 {
-        let sum = reduce(left) as u128 + MODULUS as u128 - reduce(right) as u128;
-        let modulus = MODULUS as u128;
-        if sum >= modulus {
-            (sum - modulus) as u64
-        } else {
-            sum as u64
-        }
+        sub_canonical(left, right)
     }
 
     #[inline]
     fn neg_raw(value: u64) -> u64 {
-        let reduced = reduce(value);
-        if reduced == 0 { 0 } else { MODULUS - reduced }
+        neg_canonical(value)
     }
 
     #[inline]
@@ -301,32 +324,18 @@ impl Elem<Goldilocks> {
     /// Field addition.
     #[inline]
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     pub const fn add(self, rhs: Self) -> Self {
-        let sum = reduce(self.raw) as u128 + reduce(rhs.raw) as u128;
-        let modulus = MODULUS as u128;
         Elem {
-            raw: if sum >= modulus {
-                (sum - modulus) as u64
-            } else {
-                sum as u64
-            },
+            raw: add_canonical(self.raw, rhs.raw),
         }
     }
 
     /// Field subtraction.
     #[inline]
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     pub const fn sub(self, rhs: Self) -> Self {
-        let sum = reduce(self.raw) as u128 + MODULUS as u128 - reduce(rhs.raw) as u128;
-        let modulus = MODULUS as u128;
         Elem {
-            raw: if sum >= modulus {
-                (sum - modulus) as u64
-            } else {
-                sum as u64
-            },
+            raw: sub_canonical(self.raw, rhs.raw),
         }
     }
 
@@ -334,9 +343,8 @@ impl Elem<Goldilocks> {
     #[inline]
     #[must_use]
     pub const fn neg(self) -> Self {
-        let reduced = reduce(self.raw);
         Elem {
-            raw: if reduced == 0 { 0 } else { MODULUS - reduced },
+            raw: neg_canonical(self.raw),
         }
     }
 
@@ -457,6 +465,44 @@ mod tests {
                 !is_primitive(core::hint::black_box(candidate)),
                 "{candidate}"
             );
+        }
+    }
+
+    /// Canonical `add`/`sub`/`neg` match `u128 % p` across carry and borrow
+    /// boundaries.
+    #[test]
+    fn canonical_add_sub_neg_match_model() {
+        use crate::field::private::RawArithmetic;
+
+        let p = u128::from(MODULUS);
+        let edges: [u64; 9] = [
+            0,
+            1,
+            2,
+            0xFFFF_FFFF,
+            0x1_0000_0000,
+            0x7FFF_FFFF_8000_0000,
+            MODULUS - 2,
+            MODULUS - 1,
+            0x1234_5678_9abc_def0,
+        ];
+        for &a in &edges {
+            let ea = Elem::<Goldilocks>::from_raw(a);
+            assert_eq!(u128::from(ea.neg().to_raw()), (p - u128::from(a)) % p);
+            assert_eq!(Goldilocks::neg_raw(a), ea.neg().to_raw());
+            for &b in &edges {
+                let eb = Elem::<Goldilocks>::from_raw(b);
+                assert_eq!(
+                    u128::from(ea.add(eb).to_raw()),
+                    (u128::from(a) + u128::from(b)) % p
+                );
+                assert_eq!(Goldilocks::add_raw(a, b), ea.add(eb).to_raw());
+                assert_eq!(
+                    u128::from(ea.sub(eb).to_raw()),
+                    (u128::from(a) + p - u128::from(b)) % p
+                );
+                assert_eq!(Goldilocks::sub_raw(a, b), ea.sub(eb).to_raw());
+            }
         }
     }
 }

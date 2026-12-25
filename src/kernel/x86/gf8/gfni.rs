@@ -42,8 +42,6 @@ pub use recip::{
 };
 pub use scatter::mul_add_scatter_gfni;
 pub use single::{mul_add_gfni, mul_assign_gfni, mul_into_gfni};
-#[cfg(feature = "simd512")]
-pub(super) use single::{mul_add_gfni_impl, mul_assign_gfni_impl, mul_into_gfni_impl};
 
 use super::PeelBody;
 use crate::kernel::gf8::Prepared;

@@ -257,6 +257,7 @@ fn kernels_gfni_match_reference() {
 
 /// Differential-check the GFNI GF(2^32) and GF(2^64) kernels — the level-2
 /// and level-3 tower multiplies — against the portable scalar oracle.
+#[allow(clippy::too_many_lines)]
 fn check_tower_kernels_gfni() {
     tier_gate::run_entry(x86::gf32::mul_add_gfni, |token, entry| {
         check_tower_mul_add(
@@ -345,6 +346,332 @@ fn check_tower_kernels_gfni() {
             },
         );
     });
+    let tower_offsets: &[usize] = &[0, 1, 3, 15, 16, 31, 32, 48, 63];
+    let gf32_extra: &[usize] = &[
+        0,
+        4,
+        8,
+        12,
+        16,
+        20,
+        28,
+        32,
+        36,
+        60,
+        64,
+        68,
+        124,
+        128,
+        132,
+        255 * 4,
+    ];
+    let gf64_extra: &[usize] = &[
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 120, 128, 136, 256, 520,
+    ];
+    tier_gate::run_entry(x86::gf32::mul_elementwise_gfni, |token, entry| {
+        for &len in GF32_LENGTHS.iter().chain(gf32_extra) {
+            for &off in tower_offsets {
+                let mut a_buf = noise(len + off, 0x321 + len as u64);
+                let mut b_buf = noise(len + off, 0x322 + len as u64);
+                let mut got_buf = noise(len + off, 0x323 + len as u64);
+                let a = &mut a_buf[off..];
+                let b = &mut b_buf[off..];
+                let got = &mut got_buf[off..];
+                let mut want = vec![0u8; len];
+                scalar::mul_elementwise::<Rijndael32Field>(&mut want, a, b);
+                entry(token, got, a, b);
+                assert_eq!(got, &want[..], "gf32 gfni elem_mul len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf32::mul_elementwise_assign_gfni, |token, entry| {
+        for &len in GF32_LENGTHS.iter().chain(gf32_extra) {
+            for &off in tower_offsets {
+                let mut a_buf = noise(len + off, 0x324 + len as u64);
+                let b_buf = noise(len + off, 0x325 + len as u64);
+                let a = &mut a_buf[off..];
+                let b = &b_buf[off..];
+                let mut want = a.to_vec();
+                scalar::mul_elementwise_assign::<Rijndael32Field>(&mut want, b);
+                entry(token, a, b);
+                assert_eq!(a, &want[..], "gf32 gfni elem_assign len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf32::dot_product_gfni, |token, entry| {
+        for &len in GF32_LENGTHS.iter().chain(gf32_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x326 + len as u64);
+                let b_buf = noise(len + off, 0x327 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let want = scalar::dot_product::<Rijndael32Field>(a, b).to_raw();
+                let got = entry(token, a, b);
+                assert_eq!(got, want, "gf32 gfni dot len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf64::mul_elementwise_gfni, |token, entry| {
+        for &len in GF64_LENGTHS.iter().chain(gf64_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x641 + len as u64);
+                let b_buf = noise(len + off, 0x642 + len as u64);
+                let mut got_buf = noise(len + off, 0x643 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let got = &mut got_buf[off..];
+                let mut want = vec![0u8; len];
+                scalar::mul_elementwise::<Rijndael64Field>(&mut want, a, b);
+                entry(token, got, a, b);
+                assert_eq!(got, &want[..], "gf64 gfni elem_mul len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf64::mul_elementwise_assign_gfni, |token, entry| {
+        for &len in GF64_LENGTHS.iter().chain(gf64_extra) {
+            for &off in tower_offsets {
+                let mut a_buf = noise(len + off, 0x644 + len as u64);
+                let b_buf = noise(len + off, 0x645 + len as u64);
+                let a = &mut a_buf[off..];
+                let b = &b_buf[off..];
+                let mut want = a.to_vec();
+                scalar::mul_elementwise_assign::<Rijndael64Field>(&mut want, b);
+                entry(token, a, b);
+                assert_eq!(a, &want[..], "gf64 gfni elem_assign len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf64::dot_product_gfni, |token, entry| {
+        for &len in GF64_LENGTHS.iter().chain(gf64_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x646 + len as u64);
+                let b_buf = noise(len + off, 0x647 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let want = scalar::dot_product::<Rijndael64Field>(a, b).to_raw();
+                let got = entry(token, a, b);
+                assert_eq!(got, want, "gf64 gfni dot len {len} off {off}");
+            }
+        }
+    });
+    #[cfg(feature = "simd512")]
+    check_tower_kernels_avx512();
+}
+
+#[cfg(feature = "simd512")]
+#[allow(clippy::too_many_lines)]
+fn check_tower_kernels_avx512() {
+    let tower_offsets: &[usize] = &[0, 1, 3, 15, 16, 31, 32, 48, 63];
+    let gf32_extra: &[usize] = &[
+        0, 4, 8, 12, 16, 20, 28, 32, 36, 60, 64, 68, 124, 128, 132, 512, 2048,
+    ];
+    let gf64_extra: &[usize] = &[
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 120, 128, 136, 256, 512, 2048,
+    ];
+    tier_gate::run_entry(x86::gf32::mul_add_avx512, |token, entry| {
+        check_tower_mul_add(
+            "gf32 avx512 mul_add",
+            GF32_LENGTHS,
+            &gf32_coeffs(),
+            gf32_reference,
+            |dst, coeff, src| {
+                entry(
+                    token,
+                    dst,
+                    coeff,
+                    crate::kernel::tables::gf32_tiles(coeff),
+                    src,
+                );
+            },
+        );
+    });
+    tier_gate::run_entry(x86::gf32::mul_assign_avx512, |token, entry| {
+        check_tower_mul_assign(
+            "gf32 avx512 mul_assign",
+            GF32_LENGTHS,
+            &gf32_coeffs(),
+            gf32_assign_reference,
+            |dst, coeff| entry(token, dst, coeff, crate::kernel::tables::gf32_tiles(coeff)),
+        );
+    });
+    tier_gate::run_entry(x86::gf32::mul_into_avx512, |token, entry| {
+        check_tower_mul_into(
+            "gf32 avx512 mul_into",
+            GF32_LENGTHS,
+            &gf32_coeffs(),
+            gf32_into_reference,
+            |dst, coeff, src| {
+                entry(
+                    token,
+                    dst,
+                    coeff,
+                    crate::kernel::tables::gf32_tiles(coeff),
+                    src,
+                );
+            },
+        );
+    });
+    tier_gate::run_entry(x86::gf32::mul_elementwise_avx512, |token, entry| {
+        for &len in GF32_LENGTHS.iter().chain(gf32_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x351 + len as u64);
+                let b_buf = noise(len + off, 0x352 + len as u64);
+                let mut got_buf = noise(len + off, 0x353 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let got = &mut got_buf[off..];
+                let mut want = vec![0u8; len];
+                scalar::mul_elementwise::<Rijndael32Field>(&mut want, a, b);
+                entry(token, got, a, b);
+                assert_eq!(got, &want[..], "gf32 avx512 elem_mul len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf32::mul_elementwise_assign_avx512, |token, entry| {
+        for &len in GF32_LENGTHS.iter().chain(gf32_extra) {
+            for &off in tower_offsets {
+                let mut a_buf = noise(len + off, 0x354 + len as u64);
+                let b_buf = noise(len + off, 0x355 + len as u64);
+                let a = &mut a_buf[off..];
+                let b = &b_buf[off..];
+                let mut want = a.to_vec();
+                scalar::mul_elementwise_assign::<Rijndael32Field>(&mut want, b);
+                entry(token, a, b);
+                assert_eq!(a, &want[..], "gf32 avx512 elem_assign len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf32::dot_product_avx512, |token, entry| {
+        for &len in GF32_LENGTHS.iter().chain(gf32_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x356 + len as u64);
+                let b_buf = noise(len + off, 0x357 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let want = scalar::dot_product::<Rijndael32Field>(a, b).to_raw();
+                let got = entry(token, a, b);
+                assert_eq!(got, want, "gf32 avx512 dot len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf64::mul_add_avx512, |token, entry| {
+        check_tower_mul_add(
+            "gf64 avx512 mul_add",
+            GF64_LENGTHS,
+            &gf64_coeffs(),
+            gf64_reference,
+            |dst, coeff, src| {
+                entry(
+                    token,
+                    dst,
+                    coeff,
+                    crate::kernel::tables::gf64_tiles(coeff),
+                    src,
+                );
+            },
+        );
+    });
+    tier_gate::run_entry(x86::gf64::mul_assign_avx512, |token, entry| {
+        check_tower_mul_assign(
+            "gf64 avx512 mul_assign",
+            GF64_LENGTHS,
+            &gf64_coeffs(),
+            gf64_assign_reference,
+            |dst, coeff| entry(token, dst, coeff, crate::kernel::tables::gf64_tiles(coeff)),
+        );
+    });
+    tier_gate::run_entry(x86::gf64::mul_into_avx512, |token, entry| {
+        check_tower_mul_into(
+            "gf64 avx512 mul_into",
+            GF64_LENGTHS,
+            &gf64_coeffs(),
+            gf64_into_reference,
+            |dst, coeff, src| {
+                entry(
+                    token,
+                    dst,
+                    coeff,
+                    crate::kernel::tables::gf64_tiles(coeff),
+                    src,
+                );
+            },
+        );
+    });
+    tier_gate::run_entry(x86::gf64::mul_elementwise_avx512, |token, entry| {
+        for &len in GF64_LENGTHS.iter().chain(gf64_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x651 + len as u64);
+                let b_buf = noise(len + off, 0x652 + len as u64);
+                let mut got_buf = noise(len + off, 0x653 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let got = &mut got_buf[off..];
+                let mut want = vec![0u8; len];
+                scalar::mul_elementwise::<Rijndael64Field>(&mut want, a, b);
+                entry(token, got, a, b);
+                assert_eq!(got, &want[..], "gf64 avx512 elem_mul len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf64::mul_elementwise_assign_avx512, |token, entry| {
+        for &len in GF64_LENGTHS.iter().chain(gf64_extra) {
+            for &off in tower_offsets {
+                let mut a_buf = noise(len + off, 0x654 + len as u64);
+                let b_buf = noise(len + off, 0x655 + len as u64);
+                let a = &mut a_buf[off..];
+                let b = &b_buf[off..];
+                let mut want = a.to_vec();
+                scalar::mul_elementwise_assign::<Rijndael64Field>(&mut want, b);
+                entry(token, a, b);
+                assert_eq!(a, &want[..], "gf64 avx512 elem_assign len {len} off {off}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf64::dot_product_avx512, |token, entry| {
+        for &len in GF64_LENGTHS.iter().chain(gf64_extra) {
+            for &off in tower_offsets {
+                let a_buf = noise(len + off, 0x656 + len as u64);
+                let b_buf = noise(len + off, 0x657 + len as u64);
+                let a = &a_buf[off..];
+                let b = &b_buf[off..];
+                let want = scalar::dot_product::<Rijndael64Field>(a, b).to_raw();
+                let got = entry(token, a, b);
+                assert_eq!(got, want, "gf64 avx512 dot len {len} off {off}");
+            }
+        }
+    });
+    // Dispatched wide-tower ops match scalar reference.
+    for len in [0usize, 8, 24, 32, 48, 64, 72, 128, 264, 512] {
+        let a = noise(len, 0x771 + len as u64);
+        let b = noise(len, 0x772 + len as u64);
+        let mut got32 = vec![0u8; len];
+        let mut want32 = vec![0u8; len];
+        crate::ops::mul_elementwise_into::<Rijndael32Field>(&mut got32, &a, &b);
+        scalar::mul_elementwise::<Rijndael32Field>(&mut want32, &a, &b);
+        assert_eq!(got32, want32, "ops gf32 elem_mul len {len}");
+        let mut assign32 = a.clone();
+        crate::ops::mul_elementwise_assign::<Rijndael32Field>(&mut assign32, &b);
+        assert_eq!(assign32, want32, "ops gf32 elem_assign len {len}");
+        assert_eq!(
+            crate::ops::dot_product::<Rijndael32Field>(&a, &b),
+            scalar::dot_product::<Rijndael32Field>(&a, &b),
+            "ops gf32 dot len {len}"
+        );
+
+        let mut got64 = vec![0u8; len];
+        let mut want64 = vec![0u8; len];
+        crate::ops::mul_elementwise_into::<Rijndael64Field>(&mut got64, &a, &b);
+        scalar::mul_elementwise::<Rijndael64Field>(&mut want64, &a, &b);
+        assert_eq!(got64, want64, "ops gf64 elem_mul len {len}");
+        let mut assign64 = a.clone();
+        crate::ops::mul_elementwise_assign::<Rijndael64Field>(&mut assign64, &b);
+        assert_eq!(assign64, want64, "ops gf64 elem_assign len {len}");
+        assert_eq!(
+            crate::ops::dot_product::<Rijndael64Field>(&a, &b),
+            scalar::dot_product::<Rijndael64Field>(&a, &b),
+            "ops gf64 dot len {len}"
+        );
+    }
 }
 
 #[test]

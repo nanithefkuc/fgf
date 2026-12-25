@@ -1411,3 +1411,60 @@ fn recip_avx512_match_reference() {
     check::<AES, true>("gf8 aes avx512");
     check::<RS, false>("gf8 rs avx512");
 }
+
+#[cfg(feature = "simd512")]
+#[test]
+fn single_avx512_all_alignments_and_lengths_match_scalar() {
+    let lens = [
+        0usize, 1, 15, 16, 31, 32, 63, 64, 65, 127, 128, 255, 256, 512, 2047, 2048, 2049,
+    ];
+    let elem = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53);
+    let coeff = Prepared::new(elem);
+    tier_gate::run_entry(x86::gf8::mul_add_avx512, |token, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x901 + len as u64);
+                let src_buf = noise(len + offset + 64, 0x902 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let src = &src_buf[start..start + len];
+                let mut want = dst.to_vec();
+                gf8_reference::<AES>(&mut want, elem, src);
+                entry(token, dst, coeff, src);
+                assert_eq!(dst, &want[..], "mul_add_avx512 len {len} offset {offset}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf8::mul_assign_avx512, |token, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x903 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let mut want = dst.to_vec();
+                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, elem);
+                entry(token, dst, coeff);
+                assert_eq!(
+                    dst,
+                    &want[..],
+                    "mul_assign_avx512 len {len} offset {offset}"
+                );
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf8::mul_into_avx512, |token, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x904 + len as u64);
+                let src_buf = noise(len + offset + 64, 0x905 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let src = &src_buf[start..start + len];
+                let mut want = src.to_vec();
+                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, elem);
+                entry(token, dst, coeff, src);
+                assert_eq!(dst, &want[..], "mul_into_avx512 len {len} offset {offset}");
+            }
+        }
+    });
+}
