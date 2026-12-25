@@ -1164,8 +1164,16 @@
     {
       "call": "crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx2",
       "caller": "add_assign_scalar",
-      "count": 2,
+      "count": 1,
       "entry": "fgf::kernel::x86::quad_mersenne31::avx2::add_assign_scalar_avx2",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
+      "call": "crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx512",
+      "caller": "add_assign_scalar",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::add_assign_scalar_avx512",
       "file": "src/kernel/quad_mersenne31.rs",
       "module": "fgf::kernel::quad_mersenne31"
     },
@@ -1300,8 +1308,16 @@
     {
       "call": "crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx2",
       "caller": "sub_assign_scalar",
-      "count": 2,
+      "count": 1,
       "entry": "fgf::kernel::x86::quad_mersenne31::avx2::sub_assign_scalar_avx2",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
+      "call": "crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx512",
+      "caller": "sub_assign_scalar",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::sub_assign_scalar_avx512",
       "file": "src/kernel/quad_mersenne31.rs",
       "module": "fgf::kernel::quad_mersenne31"
     },
@@ -2410,6 +2426,14 @@
       "module": "fgf::kernel::x86::quad_mersenne31::avx512"
     },
     {
+      "call": "super::avx2::add_assign_scalar_avx2",
+      "caller": "add_assign_scalar_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::add_assign_scalar_avx2",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
+    },
+    {
       "call": "super::avx2::and_assign_avx2",
       "caller": "and_assign_avx512",
       "count": 1,
@@ -2464,6 +2488,14 @@
       "entry": "fgf::kernel::x86::bytes::avx2::parity_avx2",
       "file": "src/kernel/x86/bytes/avx512.rs",
       "module": "fgf::kernel::x86::bytes::avx512"
+    },
+    {
+      "call": "super::avx2::sub_assign_scalar_avx2",
+      "caller": "sub_assign_scalar_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::sub_assign_scalar_avx2",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
     },
     {
       "call": "super::dot_product_avx2",

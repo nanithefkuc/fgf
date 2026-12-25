@@ -644,3 +644,116 @@ pub fn butterfly_dit_stage_avx512(
         }
     }
 }
+
+/// Broadcast canonical `(re, im)` `u32` limb pair into alternating lanes of a
+/// 512-bit vector.
+#[archmage::attune(v4)]
+fn broadcast_pair(value: Elem<QuadMersenne31>) -> __m512i {
+    let [vr, vi] = value.to_raw();
+    _mm512_set1_epi64((u64::from(vr) | (u64::from(vi) << 32)).cast_signed())
+}
+
+/// `true` when every 32-bit limb across four 64-byte vectors is strictly `< p`.
+#[archmage::attune(v4)]
+fn tile_strictly_below_p_4(v: [__m512i; 4], p: __m512i) -> bool {
+    let max01 = _mm512_max_epu32(v[0], v[1]);
+    let max23 = _mm512_max_epu32(v[2], v[3]);
+    let max_all = _mm512_max_epu32(max01, max23);
+    _mm512_cmpge_epu32_mask(max_all, p) == 0
+}
+
+/// `dst[i] += value` in `GF((2^31 - 1)^2)`, AVX-512.
+///
+/// Every raw limb bit pattern is legal and every stored limb is canonical.
+///
+/// # Panics
+/// Panics if `dst` holds a partial element.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn add_assign_scalar_avx512(
+    token: archmage::X64V4Token,
+    dst: &mut [u8],
+    value: Elem<QuadMersenne31>,
+) {
+    check_elem_multiple("quad_mersenne31::add_assign_scalar_avx512", dst.len(), 8);
+    let svec = broadcast_pair(value);
+    let p = _mm512_set1_epi32(P);
+    let (tiles, rest) = dst.as_chunks_mut::<256>();
+    for tile in tiles {
+        let (lanes, _) = tile.as_chunks_mut::<64>();
+        let v = [
+            _mm512_loadu_si512(&lanes[0]),
+            _mm512_loadu_si512(&lanes[1]),
+            _mm512_loadu_si512(&lanes[2]),
+            _mm512_loadu_si512(&lanes[3]),
+        ];
+        if tile_strictly_below_p_4(v, p) {
+            for (lane, &d) in lanes.iter_mut().zip(&v) {
+                let sum = _mm512_add_epi32(d, svec);
+                _mm512_storeu_si512(lane, _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p)));
+            }
+        } else {
+            for (lane, &d) in lanes.iter_mut().zip(&v) {
+                let dc = min_chain(d, p);
+                let sum = _mm512_add_epi32(dc, svec);
+                _mm512_storeu_si512(lane, _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p)));
+            }
+        }
+    }
+    let (lanes, tail) = rest.as_chunks_mut::<64>();
+    for lane in lanes {
+        let dc = min_chain(_mm512_loadu_si512(&*lane), p);
+        let sum = _mm512_add_epi32(dc, svec);
+        _mm512_storeu_si512(lane, _mm512_min_epu32(sum, _mm512_sub_epi32(sum, p)));
+    }
+    if !tail.is_empty() {
+        super::avx2::add_assign_scalar_avx2(token.v3(), tail, value);
+    }
+}
+
+/// `dst[i] -= value` in `GF((2^31 - 1)^2)`, AVX-512.
+///
+/// Every raw limb bit pattern is legal and every stored limb is canonical.
+///
+/// # Panics
+/// Panics if `dst` holds a partial element.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn sub_assign_scalar_avx512(
+    token: archmage::X64V4Token,
+    dst: &mut [u8],
+    value: Elem<QuadMersenne31>,
+) {
+    check_elem_multiple("quad_mersenne31::sub_assign_scalar_avx512", dst.len(), 8);
+    let svec = broadcast_pair(value);
+    let p = _mm512_set1_epi32(P);
+    let (tiles, rest) = dst.as_chunks_mut::<256>();
+    for tile in tiles {
+        let (lanes, _) = tile.as_chunks_mut::<64>();
+        let v = [
+            _mm512_loadu_si512(&lanes[0]),
+            _mm512_loadu_si512(&lanes[1]),
+            _mm512_loadu_si512(&lanes[2]),
+            _mm512_loadu_si512(&lanes[3]),
+        ];
+        if tile_strictly_below_p_4(v, p) {
+            for (lane, &d) in lanes.iter_mut().zip(&v) {
+                let diff = _mm512_sub_epi32(d, svec);
+                _mm512_storeu_si512(lane, _mm512_min_epu32(diff, _mm512_add_epi32(diff, p)));
+            }
+        } else {
+            for (lane, &d) in lanes.iter_mut().zip(&v) {
+                let dc = min_chain(d, p);
+                let diff = _mm512_sub_epi32(dc, svec);
+                _mm512_storeu_si512(lane, _mm512_min_epu32(diff, _mm512_add_epi32(diff, p)));
+            }
+        }
+    }
+    let (lanes, tail) = rest.as_chunks_mut::<64>();
+    for lane in lanes {
+        let dc = min_chain(_mm512_loadu_si512(&*lane), p);
+        let diff = _mm512_sub_epi32(dc, svec);
+        _mm512_storeu_si512(lane, _mm512_min_epu32(diff, _mm512_add_epi32(diff, p)));
+    }
+    if !tail.is_empty() {
+        super::avx2::sub_assign_scalar_avx2(token.v3(), tail, value);
+    }
+}

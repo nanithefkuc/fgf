@@ -14,15 +14,17 @@ use crate::kernel::scalar;
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_avx2(token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
-    assert_eq!(dst.len(), src.len());
     xor_avx2_validated(token, dst, src);
 }
 
 /// `dst ^= src` using 32-byte AVX2 lanes for equal-length slices.
+///
+/// # Panics
+/// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn xor_avx2_validated(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
-    debug_assert_eq!(dst.len(), src.len());
+    assert_eq!(dst.len(), src.len());
     // A destination 16 bytes into a 32-byte lane splits every store across
     // cache lines; one 16-byte head aligns the whole remaining body. The
     // floor is HALF_LANE_PEEL_MIN. The aligned path passes its slices

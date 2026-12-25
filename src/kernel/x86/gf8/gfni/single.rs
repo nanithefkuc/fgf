@@ -31,11 +31,6 @@ pub fn mul_add_gfni<const NATIVE: bool>(
     coeff: Prepared,
     src: &[u8],
 ) {
-    assert_eq!(
-        dst.len(),
-        src.len(),
-        "mul_add_gfni: dst and src differ in length"
-    );
     let factor_word = if NATIVE {
         u64::from(coeff.byte())
     } else {
@@ -47,7 +42,8 @@ pub fn mul_add_gfni<const NATIVE: bool>(
 /// `dst ^= coeff * src` over 32-byte lanes from a raw factor word (`raw` byte
 /// when `NATIVE`, affine map qword otherwise).
 ///
-/// Caller guarantees `dst.len() == src.len()`.
+/// # Panics
+/// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn mul_add_gfni_raw<const NATIVE: bool>(
@@ -56,10 +52,10 @@ pub(crate) fn mul_add_gfni_raw<const NATIVE: bool>(
     factor_word: u64,
     src: &[u8],
 ) {
-    debug_assert_eq!(
+    assert_eq!(
         dst.len(),
         src.len(),
-        "mul_add_gfni_raw: dst and src differ in length"
+        "mul_add_gfni: dst and src differ in length"
     );
     // The network-payload half-lane case pays for one narrow head: its
     // remaining AVX2 stores then avoid split cache lines. The aligned path

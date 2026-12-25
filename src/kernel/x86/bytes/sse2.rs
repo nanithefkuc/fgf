@@ -10,15 +10,17 @@ use crate::kernel::scalar;
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_sse2(token: archmage::X64V1Token, dst: &mut [u8], src: &[u8]) {
-    assert_eq!(dst.len(), src.len());
     xor_sse2_validated(token, dst, src);
 }
 
 /// `dst ^= src` using 16-byte SSE2 lanes for equal-length slices.
+///
+/// # Panics
+/// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn xor_sse2_validated(_token: archmage::X64V1Token, dst: &mut [u8], src: &[u8]) {
-    debug_assert_eq!(dst.len(), src.len());
+    assert_eq!(dst.len(), src.len());
     let (dst_tiles, dst_tail) = dst.as_chunks_mut::<64>();
     let (src_tiles, src_tail) = src.as_chunks::<64>();
     for (dst_tile, src_tile) in dst_tiles.iter_mut().zip(src_tiles) {

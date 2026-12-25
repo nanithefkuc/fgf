@@ -1687,9 +1687,6 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
         if const { !R::DESCRIPTION.is_polynomial_root() } {
             return scalar::dot_product::<Self>(a, b);
         }
-        if a.len() < 16 {
-            return scalar::dot_product::<Self>(a, b);
-        }
         match row_strategy::<R>() {
             #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
             Gf8Strategy::Avx512 => {

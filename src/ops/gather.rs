@@ -393,9 +393,8 @@ pub fn mul_add_gather_offsets_with<F: FieldBuffer>(
 }
 
 /// Drives the prepared-plan gather over the offset-addressed sources in
-/// tiered stack windows (16, 64, or 256 slices) to avoid unnecessary stack
-/// initialization on small gathers and avoid repeated chunk re-entry on
-/// medium/large gathers such as 255-source syndromes.
+/// tiered stack windows (16 or 64 slices) to avoid unnecessary stack
+/// initialization on small gathers and cap the stack frame on larger gathers.
 #[cfg(feature = "alloc")]
 fn gather_offsets_plan_chunks<F: FieldBuffer>(
     dst: &mut [u8],
@@ -405,10 +404,8 @@ fn gather_offsets_plan_chunks<F: FieldBuffer>(
 ) {
     if coeffs.len() <= 16 {
         gather_offsets_plan_window::<F, 16>(dst, coeffs, offsets, region);
-    } else if coeffs.len() <= 64 {
-        gather_offsets_plan_window::<F, 64>(dst, coeffs, offsets, region);
     } else {
-        gather_offsets_plan_window::<F, 256>(dst, coeffs, offsets, region);
+        gather_offsets_plan_window::<F, 64>(dst, coeffs, offsets, region);
     }
 }
 
@@ -443,13 +440,12 @@ fn gather_offsets_plan_window<F: FieldBuffer, const CHUNK: usize>(
 }
 
 /// Drives the slice gather kernels over the offset-addressed sources in
-/// tiered stack windows (16, 64, or 256 slices).
+/// tiered stack windows (16 or 64 slices).
 ///
-/// Small gathers keep a 256-byte stack frame; larger gathers (such as
-/// 255-source syndromes) stage up to 256 source windows per call so the
-/// kernel validates and holds destination accumulators across the full batch
-/// in one pass. The first round uses overwrite when `OVERWRITE`, and any
-/// later round accumulates into the destination written so far.
+/// Small gathers keep a 256-byte stack frame; larger gathers stage up to 64
+/// source windows per call (1 KiB) to cut chunk re-entry without inflating the
+/// stack frame. The first round uses overwrite when `OVERWRITE`, and any later
+/// round accumulates into the destination written so far.
 fn gather_offsets_chunks<F: FieldBuffer, const OVERWRITE: bool>(
     dst: &mut [u8],
     coeffs: &[Elem<F>],
@@ -458,10 +454,8 @@ fn gather_offsets_chunks<F: FieldBuffer, const OVERWRITE: bool>(
 ) {
     if coeffs.len() <= 16 {
         gather_offsets_window::<F, OVERWRITE, 16>(dst, coeffs, offsets, region);
-    } else if coeffs.len() <= 64 {
-        gather_offsets_window::<F, OVERWRITE, 64>(dst, coeffs, offsets, region);
     } else {
-        gather_offsets_window::<F, OVERWRITE, 256>(dst, coeffs, offsets, region);
+        gather_offsets_window::<F, OVERWRITE, 64>(dst, coeffs, offsets, region);
     }
 }
 

@@ -55,6 +55,16 @@ fn xor_sub64_avx512(dst: &mut [u8], src: &[u8]) {
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub fn xor_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
+    xor_avx512_validated(token, dst, src);
+}
+
+/// `dst ^= src` using 64-byte AVX-512 lanes for equal-length slices.
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn xor_avx512_validated(_token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
     assert_eq!(
         dst.len(),
         src.len(),
@@ -62,14 +72,6 @@ pub fn xor_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
         dst.len(),
         src.len(),
     );
-    xor_avx512_validated(token, dst, src);
-}
-
-/// `dst ^= src` using 64-byte AVX-512 lanes for equal-length slices.
-#[allow(clippy::used_underscore_binding)]
-#[archmage::attune(wrap, import_intrinsics)]
-pub(crate) fn xor_avx512_validated(_token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
-    debug_assert_eq!(dst.len(), src.len());
     let orig_len = dst.len();
     if orig_len == 0 {
         return;

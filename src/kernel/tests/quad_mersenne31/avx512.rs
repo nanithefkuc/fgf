@@ -543,3 +543,52 @@ fn add_sub_assign_avx512_match_model_and_validate() {
         assert_eq!(got, model_map(&base, |d| model_elem_sub(d, scalar_val)));
     }
 }
+
+#[test]
+fn add_sub_assign_scalar_avx512_match_model_and_validate() {
+    let vals = [
+        Elem::<QuadMersenne31>::from_raw([0, 0]),
+        Elem::<QuadMersenne31>::from_raw([7, mersenne31::MODULUS - 3]),
+        Elem::<QuadMersenne31>::from_raw([mersenne31::MODULUS - 1, 1]),
+    ];
+    tier_gate::run_entry(
+        x86::quad_mersenne31::add_assign_scalar_avx512,
+        |token, entry| {
+            for &v in &vals {
+                for len in (0..=528usize).step_by(8) {
+                    for base in [canonical(len, 0x71 + len as u64), edges(len)] {
+                        let mut got = base.clone();
+                        let mut want = base.clone();
+                        entry(token, &mut got, v);
+                        prime::add_assign_scalar::<QuadMersenne31>(&mut want, v);
+                        assert_eq!(got, want, "add_assign_scalar_avx512 len {len}");
+                    }
+                }
+            }
+            let mut partial = [1u8; 12];
+            expect_geometry_panic("add_assign_scalar_avx512 partial", &mut partial, |d| {
+                entry(token, d, vals[1]);
+            });
+        },
+    );
+    tier_gate::run_entry(
+        x86::quad_mersenne31::sub_assign_scalar_avx512,
+        |token, entry| {
+            for &v in &vals {
+                for len in (0..=528usize).step_by(8) {
+                    for base in [canonical(len, 0x81 + len as u64), edges(len)] {
+                        let mut got = base.clone();
+                        let mut want = base.clone();
+                        entry(token, &mut got, v);
+                        prime::sub_assign_scalar::<QuadMersenne31>(&mut want, v);
+                        assert_eq!(got, want, "sub_assign_scalar_avx512 len {len}");
+                    }
+                }
+            }
+            let mut partial = [1u8; 12];
+            expect_geometry_panic("sub_assign_scalar_avx512 partial", &mut partial, |d| {
+                entry(token, d, vals[1]);
+            });
+        },
+    );
+}

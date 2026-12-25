@@ -481,12 +481,9 @@ pub(crate) fn add_assign_scalar(dst: &mut [u8], value: Elem<QuadMersenne31>) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if dst.len() >= crate::kernel::routing::QUAD_VECTOR_ADD_MIN_BYTES {
         match crate::kernel::quad_mersenne_add_token() {
-            // Scalar broadcast alternates a (re, im) pair rather than one u32
-            // limb, so keep it on the QM31 AVX2 kernel rather than delegating
-            // to `mersenne31::add_assign_scalar_avx512`.
             #[cfg(feature = "simd512")]
             QuadMersenneAddToken::V4(token) => {
-                crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx2(token.v3(), dst, value);
+                crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx512(token, dst, value);
                 return;
             }
             QuadMersenneAddToken::V3(token) => {
@@ -518,12 +515,9 @@ pub(crate) fn sub_assign_scalar(dst: &mut [u8], value: Elem<QuadMersenne31>) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if dst.len() >= crate::kernel::routing::QUAD_VECTOR_ADD_MIN_BYTES {
         match crate::kernel::quad_mersenne_add_token() {
-            // Scalar broadcast alternates a (re, im) pair rather than one u32
-            // limb, so keep it on the QM31 AVX2 kernel rather than delegating
-            // to `mersenne31::sub_assign_scalar_avx512`.
             #[cfg(feature = "simd512")]
             QuadMersenneAddToken::V4(token) => {
-                crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx2(token.v3(), dst, value);
+                crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx512(token, dst, value);
                 return;
             }
             QuadMersenneAddToken::V3(token) => {
