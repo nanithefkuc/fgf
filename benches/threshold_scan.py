@@ -1460,7 +1460,9 @@ OVERRIDES: dict[str, dict] = {
     "src/ops/bits/count.rs::fn weight::SEGMENT_BITS": _override(
         STRUCTURAL, "count", "segment length", ""
     ),
-    "src/ops/recip.rs::SCRATCH_BYTES": _override(STRUCTURAL, "bytes", "scratch size", ""),
+    "src/kernel/fallback.rs::RECIP_SCRATCH_BYTES": _override(
+        STRUCTURAL, "bytes", "scratch size", ""
+    ),
     # Routing thresholds.
     "src/kernel/routing.rs::XOR_INLINE_MAX": _override(
         ROUTING, "bytes", "buffer length", "inline scalar XOR <-> dispatched SIMD XOR"
@@ -1593,7 +1595,7 @@ OVERRIDES: dict[str, dict] = {
     "src/kernel/x86/residue/avx512/matrix.rs::TILE": _override(
         TUNING, "rows", "outputs per delayed tile", "delayed tile width"
     ),
-    "src/ops/recip.rs::CHUNK_ELEMS": _override(
+    "src/kernel/fallback.rs::RECIP_CHUNK_ELEMS": _override(
         TUNING, "elements", "elements per batch chunk", "batch inversion chunk"
     ),
     # Routing thresholds written as literals.
@@ -1741,7 +1743,7 @@ SCHEDULE_NAMES = {
     "SOURCE_GROUP",
     "TILE",
     "SCREEN_LANES",
-    "CHUNK_ELEMS",
+    "RECIP_CHUNK_ELEMS",
 }
 
 
