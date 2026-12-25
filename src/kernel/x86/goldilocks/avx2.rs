@@ -142,7 +142,103 @@ fn add_assign_tail(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+/// `a + b (mod p)` over four strictly canonical (`< p`) `u64` lanes in the
+/// shifted domain, returning unshifted canonical lanes in `0..p`.
+///
+/// Shifting both operands cancels on wrap (`2^63 + 2^63 ≡ 0 (mod 2^64)`), so
+/// `a_s + b_s` equals the wrapped `a + b`, while `pcst - a_s` holds the shifted
+/// `p - a` since `a < p`. Signed `cmpgt(q_s, b_s)` marks `a + b < p`; its
+/// complement adds `eps = 2^64 - p`, leaving `a + b - p` in `0..p - 1` even
+/// when `a + b` crossed `2^64`.
+#[archmage::attune(v3)]
+fn addmod_canon_s(a: __m256i, b: __m256i, pcst: __m256i, sign: __m256i, eps: __m256i) -> __m256i {
+    let a_s = _mm256_xor_si256(a, sign);
+    let b_s = _mm256_xor_si256(b, sign);
+    let q_s = _mm256_sub_epi64(pcst, a_s);
+    let lt_p = _mm256_cmpgt_epi64(q_s, b_s);
+    _mm256_add_epi64(_mm256_add_epi64(a_s, b_s), _mm256_andnot_si256(lt_p, eps))
+}
+
+/// `a - b (mod p)` over four strictly canonical (`< p`) `u64` lanes in the
+/// shifted domain, returning unshifted canonical lanes in `0..p`.
+#[archmage::attune(v3)]
+fn submod_canon_s(a: __m256i, b: __m256i, sign: __m256i, eps: __m256i) -> __m256i {
+    let a_s = _mm256_xor_si256(a, sign);
+    let b_s = _mm256_xor_si256(b, sign);
+    let diff = _mm256_sub_epi64(a_s, b_s);
+    let borrow = _mm256_cmpgt_epi64(b_s, a_s);
+    _mm256_sub_epi64(diff, _mm256_and_si256(borrow, eps))
+}
+
+/// `true` when every `u64` lane across all eight vectors has its high dword
+/// below `0xFFFF_FFFF`, proving every lane is strictly below `P`
+/// (`0xFFFF_FFFF_0000_0001`). Lanes holding `P - 1` or any uncanonical value
+/// take the canonicalizing fallback.
+#[archmage::attune(v3)]
+fn tile_strictly_below_p(vd: [__m256i; 4], vs: [__m256i; 4], all_ones: __m256i) -> bool {
+    let max_d = _mm256_max_epu32(
+        _mm256_max_epu32(vd[0], vd[1]),
+        _mm256_max_epu32(vd[2], vd[3]),
+    );
+    let max_s = _mm256_max_epu32(
+        _mm256_max_epu32(vs[0], vs[1]),
+        _mm256_max_epu32(vs[2], vs[3]),
+    );
+    let max_all = _mm256_max_epu32(max_d, max_s);
+    let hi_all_ones = _mm256_cmpeq_epi32(max_all, all_ones);
+    (_mm256_movemask_ps(_mm256_castsi256_ps(hi_all_ones)) & 0xAA) == 0
+}
+
+/// The sub-lane remainder of [`sub_assign_avx2`], one scalar modular sub
+/// per element.
+#[inline(never)]
+fn sub_assign_tail(dst: &mut [u8], src: &[u8]) {
+    prime::sub_assign::<Goldilocks>(dst, src);
+}
+
+/// Out-of-line canonicalizing fallback for a 128-byte tile with any high
+/// dword equal to `0xFFFF_FFFF`. Keeps `pcst`/`pm1` out of the hot loop.
+#[cold]
+#[inline(never)]
+#[archmage::attune(v3, import_intrinsics)]
+fn add_tile_slow(dst_tile: &mut [u8; 128], src_tile: &[u8; 128]) {
+    let pcst = _mm256_set1_epi64x(P);
+    let pm1 = _mm256_set1_epi64x(PM1);
+    let eps = _mm256_set1_epi64x(EPS);
+    let (dst_lanes, _) = dst_tile.as_chunks_mut::<32>();
+    let (src_lanes, _) = src_tile.as_chunks::<32>();
+    for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
+        let d = canon(_mm256_loadu_si256(&*dst_lane), pcst, pm1);
+        let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
+        _mm256_storeu_si256(dst_lane, addmod(d, s, pcst, pm1, eps));
+    }
+}
+
+/// Out-of-line canonicalizing fallback for a 128-byte tile with any high
+/// dword equal to `0xFFFF_FFFF`. Keeps `pcst`/`pm1` out of the hot loop.
+#[cold]
+#[inline(never)]
+#[archmage::attune(v3, import_intrinsics)]
+fn sub_tile_slow(dst_tile: &mut [u8; 128], src_tile: &[u8; 128]) {
+    let pcst = _mm256_set1_epi64x(P);
+    let pm1 = _mm256_set1_epi64x(PM1);
+    let eps = _mm256_set1_epi64x(EPS);
+    let (dst_lanes, _) = dst_tile.as_chunks_mut::<32>();
+    let (src_lanes, _) = src_tile.as_chunks::<32>();
+    for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
+        let d = canon(_mm256_loadu_si256(&*dst_lane), pcst, pm1);
+        let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
+        _mm256_storeu_si256(dst_lane, submod(d, s, pcst, eps));
+    }
+}
+
 /// `dst += src (mod p)`, Goldilocks, AVX2.
+///
+/// Every input lane bit pattern is legal and every stored lane is canonical.
+/// Each 128-byte tile runs a single high-dword screen across all four `dst`
+/// and four `src` vectors: tiles strictly below `p` skip per-vector `canon`
+/// and run the shifted-domain fast path; tiles with any high dword equal to
+/// `0xFFFF_FFFF` take the cold out-of-line canonicalizing fallback.
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
@@ -158,19 +254,54 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
     );
     check_elem_multiple("goldilocks::add_assign_avx2", dst.len(), 8);
     let pcst = _mm256_set1_epi64x(P);
-    let pm1 = _mm256_set1_epi64x(PM1);
     let eps = _mm256_set1_epi64x(EPS);
-    let (dst_lanes, dst_tail) = dst.as_chunks_mut::<32>();
-    let (src_lanes, src_tail) = src.as_chunks::<32>();
-    for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-        let d = canon(_mm256_loadu_si256(&*dst_lane), pcst, pm1);
-        let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
-        _mm256_storeu_si256(dst_lane, addmod(d, s, pcst, pm1, eps));
+    let sign = _mm256_set1_epi64x(SIGN);
+    let all_ones = _mm256_set1_epi32(-1);
+    let (dst_tiles, dst_rest) = dst.as_chunks_mut::<128>();
+    let (src_tiles, src_rest) = src.as_chunks::<128>();
+    for (dst_tile, src_tile) in dst_tiles.iter_mut().zip(src_tiles) {
+        let (dst_lanes, _) = dst_tile.as_chunks_mut::<32>();
+        let (src_lanes, _) = src_tile.as_chunks::<32>();
+        let vd = [
+            _mm256_loadu_si256(&dst_lanes[0]),
+            _mm256_loadu_si256(&dst_lanes[1]),
+            _mm256_loadu_si256(&dst_lanes[2]),
+            _mm256_loadu_si256(&dst_lanes[3]),
+        ];
+        let vs = [
+            _mm256_loadu_si256(&src_lanes[0]),
+            _mm256_loadu_si256(&src_lanes[1]),
+            _mm256_loadu_si256(&src_lanes[2]),
+            _mm256_loadu_si256(&src_lanes[3]),
+        ];
+        if tile_strictly_below_p(vd, vs, all_ones) {
+            for ((dst_lane, &d), &s) in dst_lanes.iter_mut().zip(vd.iter()).zip(vs.iter()) {
+                _mm256_storeu_si256(dst_lane, addmod_canon_s(d, s, pcst, sign, eps));
+            }
+        } else {
+            add_tile_slow(dst_tile, src_tile);
+        }
     }
-    add_assign_tail(dst_tail, src_tail);
+    if !dst_rest.is_empty() {
+        let pm1 = _mm256_set1_epi64x(PM1);
+        let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<32>();
+        let (src_lanes, src_tail) = src_rest.as_chunks::<32>();
+        for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
+            let d = canon(_mm256_loadu_si256(&*dst_lane), pcst, pm1);
+            let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
+            _mm256_storeu_si256(dst_lane, addmod(d, s, pcst, pm1, eps));
+        }
+        add_assign_tail(dst_tail, src_tail);
+    }
 }
 
 /// `dst -= src (mod p)`, Goldilocks, AVX2.
+///
+/// Every input lane bit pattern is legal and every stored lane is canonical.
+/// Each 128-byte tile runs a single high-dword screen across all four `dst`
+/// and four `src` vectors: tiles strictly below `p` skip per-vector `canon`
+/// and run the shifted-domain fast path; tiles with any high dword equal to
+/// `0xFFFF_FFFF` take the cold out-of-line canonicalizing fallback.
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
@@ -185,17 +316,46 @@ pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
         src.len(),
     );
     check_elem_multiple("goldilocks::sub_assign_avx2", dst.len(), 8);
-    let pcst = _mm256_set1_epi64x(P);
-    let pm1 = _mm256_set1_epi64x(PM1);
     let eps = _mm256_set1_epi64x(EPS);
-    let (dst_lanes, dst_tail) = dst.as_chunks_mut::<32>();
-    let (src_lanes, src_tail) = src.as_chunks::<32>();
-    for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-        let d = canon(_mm256_loadu_si256(&*dst_lane), pcst, pm1);
-        let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
-        _mm256_storeu_si256(dst_lane, submod(d, s, pcst, eps));
+    let sign = _mm256_set1_epi64x(SIGN);
+    let all_ones = _mm256_set1_epi32(-1);
+    let (dst_tiles, dst_rest) = dst.as_chunks_mut::<128>();
+    let (src_tiles, src_rest) = src.as_chunks::<128>();
+    for (dst_tile, src_tile) in dst_tiles.iter_mut().zip(src_tiles) {
+        let (dst_lanes, _) = dst_tile.as_chunks_mut::<32>();
+        let (src_lanes, _) = src_tile.as_chunks::<32>();
+        let vd = [
+            _mm256_loadu_si256(&dst_lanes[0]),
+            _mm256_loadu_si256(&dst_lanes[1]),
+            _mm256_loadu_si256(&dst_lanes[2]),
+            _mm256_loadu_si256(&dst_lanes[3]),
+        ];
+        let vs = [
+            _mm256_loadu_si256(&src_lanes[0]),
+            _mm256_loadu_si256(&src_lanes[1]),
+            _mm256_loadu_si256(&src_lanes[2]),
+            _mm256_loadu_si256(&src_lanes[3]),
+        ];
+        if tile_strictly_below_p(vd, vs, all_ones) {
+            for ((dst_lane, &d), &s) in dst_lanes.iter_mut().zip(vd.iter()).zip(vs.iter()) {
+                _mm256_storeu_si256(dst_lane, submod_canon_s(d, s, sign, eps));
+            }
+        } else {
+            sub_tile_slow(dst_tile, src_tile);
+        }
     }
-    prime::sub_assign::<Goldilocks>(dst_tail, src_tail);
+    if !dst_rest.is_empty() {
+        let pcst = _mm256_set1_epi64x(P);
+        let pm1 = _mm256_set1_epi64x(PM1);
+        let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<32>();
+        let (src_lanes, src_tail) = src_rest.as_chunks::<32>();
+        for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
+            let d = canon(_mm256_loadu_si256(&*dst_lane), pcst, pm1);
+            let s = canon(_mm256_loadu_si256(src_lane), pcst, pm1);
+            _mm256_storeu_si256(dst_lane, submod(d, s, pcst, eps));
+        }
+        sub_assign_tail(dst_tail, src_tail);
+    }
 }
 
 /// `dst += coeff * src (mod p)`, Goldilocks, AVX2.

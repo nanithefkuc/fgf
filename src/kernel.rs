@@ -1417,19 +1417,21 @@ impl SmallBinaryStrategy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gf8Strategy {
     /// 64-byte AVX-512 byte-field kernels.
+    // Sparse discriminants prevent jump-table lowering on the hot row-dispatch
+    // path, mirroring `PrimeStrategy`.
     #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-    Avx512,
+    Avx512 = 8,
     /// GFNI byte-multiply kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Gfni,
+    Gfni = 4,
     /// 32-byte nibble-shuffle kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Avx2,
+    Avx2 = 2,
     /// 16-byte nibble-shuffle kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Ssse3,
+    Ssse3 = 6,
     /// The portable nibble-table bodies.
-    Scalar,
+    Scalar = 0,
 }
 
 impl Gf8Strategy {
@@ -1515,10 +1517,10 @@ pub(crate) enum WideTowerStrategy {
 
 /// The kernel class serving `QuadMersenne31` multiply rows.
 ///
-/// The multiplies take the AVX-512 kernels on an `Avx512` host and the AVX2
-/// kernels on an `Avx2` host; the additive and scalar-broadcast operations
-/// dispatch through `QuadMersenneAddToken` (AVX2 on `V4x`/`V3`, SSE4.2 on
-/// `V2`).
+/// The multiplies and vector `add_assign`/`sub_assign` take the AVX-512 kernels
+/// on an `Avx512` host and the AVX2 kernels on an `Avx2` host; scalar-broadcast
+/// and query operations dispatch through `QuadMersenneAddToken` (AVX2 on
+/// `V4x`/`V3`, SSE4.2 on `V2`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuadMersenneStrategy {
     /// The AVX-512 host class.
@@ -1664,7 +1666,10 @@ pub(crate) fn wide_tower_strategy() -> WideTowerStrategy {
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[derive(Clone, Copy)]
 pub(crate) enum QuadMersenneAddToken {
-    /// AVX2 (used on both `V3` and `V4x` hosts).
+    /// AVX-512 (`V4x` hosts; scalar-broadcast and query helpers narrow via `.v3()`).
+    #[cfg(feature = "simd512")]
+    V4(archmage::X64V4Token),
+    /// AVX2 (`V3`/`V3GfniCrypto` hosts).
     V3(archmage::X64V3Token),
     /// SSE4.2 (`V2` hosts).
     V2(archmage::X64V2Token),
@@ -1836,7 +1841,7 @@ impl ResolvedBackend {
     fn quad_mersenne_add_token(x86: X86Proof) -> QuadMersenneAddToken {
         match x86 {
             #[cfg(feature = "simd512")]
-            X86Proof::V4x(token) => QuadMersenneAddToken::V3(token.v3()),
+            X86Proof::V4x(token) => QuadMersenneAddToken::V4(token.v4()),
             X86Proof::V3GfniCrypto(token) => QuadMersenneAddToken::V3(token.v3()),
             X86Proof::V3(token) => QuadMersenneAddToken::V3(token),
             X86Proof::V2(token) => QuadMersenneAddToken::V2(token),

@@ -186,13 +186,29 @@ pub(super) fn mul_add_small_avx512(dst: &mut [u8], coeff: Prepared, src: &[u8]) 
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-pub fn mul_add_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prepared, src: &[u8]) {
+pub fn mul_add_avx512(token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prepared, src: &[u8]) {
+    mul_add_avx512_raw(token, dst, coeff.affine, src);
+}
+
+/// `dst ^= coeff * src` using `VGF2P8AFFINEQB` over 64-byte lanes from a raw
+/// affine map qword.
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn mul_add_avx512_raw(
+    _token: archmage::X64V4xToken,
+    dst: &mut [u8],
+    affine: u64,
+    src: &[u8],
+) {
     assert_eq!(
         dst.len(),
         src.len(),
         "mul_add_avx512: dst and src differ in length"
     );
-    mul_add_avx512_impl::<EntryBody>(dst, coeff, src);
+    mul_add_avx512_impl::<EntryBody>(dst, affine, src);
 }
 
 /// The affine `mul_add` body over equal-length slices, instantiated per
@@ -204,12 +220,12 @@ pub fn mul_add_avx512(_token: archmage::X64V4xToken, dst: &mut [u8], coeff: Prep
 /// remainders use non-overlapping register-only `32 -> 16 -> 8 -> 4 -> 2 -> 1`
 /// arithmetic without stack staging or overlapping masked stores.
 #[archmage::attune(v4x, import_intrinsics)]
-pub(super) fn mul_add_avx512_impl<S: BodySite>(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
+pub(super) fn mul_add_avx512_impl<S: BodySite>(dst: &mut [u8], affine: u64, src: &[u8]) {
     let orig_len = dst.len();
     if orig_len == 0 {
         return;
     }
-    let factor = bfactor_avx512(coeff.affine);
+    let factor = bfactor_avx512(affine);
     if orig_len < 64 {
         mul_add_sub64_avx512(dst, factor, src);
         return;

@@ -336,13 +336,67 @@ fn matrix_rows1<M: Matrix<Prepared> + ?Sized, const OVERWRITE: bool, const DIREC
     //        row's own final span.
     // THUS: the tail slice lies wholly within its originating row.
     let tail = unsafe { core::slice::from_raw_parts_mut(ptr.add(tile), row_len - tile) };
-    if OVERWRITE {
-        tail.fill(0);
+    if tail.is_empty() {
+        return;
     }
-    for term in 0..terms.len() {
-        let coeff = terms.coefficient(term, g);
-        if !coeff.is_zero() {
-            brem_avx512_half(tail, coeff, &terms.source(term)[tile..]);
+    let mut offset = tile;
+    let rest = if tail.len() >= 32 {
+        let (lane, after) = tail.split_at_mut(32);
+        let d: &mut [u8; 32] = lane.try_into().expect("32-byte lane");
+        let mut acc = if OVERWRITE {
+            _mm256_setzero_si256()
+        } else {
+            _mm256_loadu_si256(&*d)
+        };
+        for term in 0..terms.len() {
+            let factor = _mm256_set1_epi64x(terms.coefficient(term, g).affine.cast_signed());
+            let s: &[u8; 32] = terms.source(term)[offset..offset + 32]
+                .try_into()
+                .expect("32-byte source lane");
+            acc = _mm256_xor_si256(
+                acc,
+                _mm256_gf2p8affine_epi64_epi8::<0>(_mm256_loadu_si256(s), factor),
+            );
+        }
+        _mm256_storeu_si256(d, acc);
+        offset += 32;
+        after
+    } else {
+        tail
+    };
+    let rest = if rest.len() >= 16 {
+        let (lane, after) = rest.split_at_mut(16);
+        let d: &mut [u8; 16] = lane.try_into().expect("16-byte lane");
+        let mut acc = if OVERWRITE {
+            _mm_setzero_si128()
+        } else {
+            _mm_loadu_si128(&*d)
+        };
+        for term in 0..terms.len() {
+            let factor = _mm_set1_epi64x(terms.coefficient(term, g).affine.cast_signed());
+            let s: &[u8; 16] = terms.source(term)[offset..offset + 16]
+                .try_into()
+                .expect("16-byte source lane");
+            acc = _mm_xor_si128(
+                acc,
+                _mm_gf2p8affine_epi64_epi8::<0>(_mm_loadu_si128(s), factor),
+            );
+        }
+        _mm_storeu_si128(d, acc);
+        offset += 16;
+        after
+    } else {
+        rest
+    };
+    if !rest.is_empty() {
+        if OVERWRITE {
+            rest.fill(0);
+        }
+        for term in 0..terms.len() {
+            let coeff = terms.coefficient(term, g);
+            if !coeff.is_zero() {
+                brem_avx512_half(rest, coeff, &terms.source(term)[offset..]);
+            }
         }
     }
 }

@@ -22,12 +22,13 @@ use super::geometry::{check_pair, check_width};
 ///
 /// Panics if `a` and `b` differ in length or hold a partial trailing
 /// element.
+#[inline]
 #[must_use]
 pub fn dot_product<F: FieldBuffer>(a: &[u8], b: &[u8]) -> Elem<F> {
     check_pair::<F>("dot_product", "a", a.len(), "b", b.len());
     check_width::<F>("dot_product", "a", a.len());
-    if a.is_empty() {
-        return Elem::<F>::ZERO;
+    if a.len() <= 8 {
+        return crate::kernel::scalar::dot_product::<F>(a, b);
     }
     F::dot_product(RawDispatch, a, b)
 }

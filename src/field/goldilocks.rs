@@ -86,8 +86,11 @@ pub const fn reduce_wide(x: u128) -> u64 {
     // 2^64 ≡ 2^32 − 1, so scale the low 32 bits of the high word by EPSILON.
     let t1 = x_hi_lo * EPSILON;
     let (res, carry) = t0.overflowing_add(t1);
-    let t2 = res.wrapping_add(if carry { EPSILON } else { 0 });
-    reduce(t2)
+    // `t1 <= (2^32 - 1)^2`, so `carry` (res + EPSILON < p - 1) and
+    // `res >= p` (res.overflowing_add(EPSILON) wraps to res - p) are mutually
+    // exclusive; one add with the 32-bit fold constant handles both.
+    let (res_adj, wrap) = res.overflowing_add(EPSILON);
+    if carry || wrap { res_adj } else { res }
 }
 
 /// The Goldilocks fold presentation of GF(2^64 − 2^32 + 1).
@@ -427,10 +430,56 @@ mod tests {
     /// constants.
     #[test]
     fn fold_reductions_match_known_answers() {
+        use crate::field::private::RawArithmetic;
+
         assert_eq!(reduce(0xFFFF_FFFF_0000_0001), 0);
         assert_eq!(reduce(u64::MAX), 0xFFFF_FFFE);
         assert_eq!(reduce_wide(1u128 << 64), 0xFFFF_FFFF); // 2^64 = 2^32 − 1
         assert_eq!(reduce_wide(1u128 << 96), 0xFFFF_FFFF_0000_0000); // 2^96 = −1
+        let p = u128::from(MODULUS);
+        let wide_edges: [u128; 10] = [
+            0,
+            1,
+            p - 1,
+            p,
+            p + 1,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX) + u128::from(0xFFFF_FFFF_u64),
+            (p - 1) * (p - 1),
+            u128::MAX - 1,
+            u128::MAX,
+        ];
+        for &x in &wide_edges {
+            let got = reduce_wide(core::hint::black_box(x));
+            assert!(got < MODULUS, "reduce_wide({x:#x}) = {got:#x} >= p");
+            assert_eq!(u128::from(got), x % p, "reduce_wide({x:#x})");
+        }
+        // Cover all three `(carry, wrap)` outcomes in `reduce_wide` and `mul_raw`.
+        let mul_edges: [u64; 7] = [
+            0,
+            1,
+            0xFFFF_FFFF,
+            0x1_0000_0000,
+            MODULUS - 2,
+            MODULUS - 1,
+            u64::MAX,
+        ];
+        for &a in &mul_edges {
+            for &b in &mul_edges {
+                let want = ((u128::from(a) % p) * (u128::from(b) % p)) % p;
+                let got = Goldilocks::mul_raw(a, b);
+                assert!(got < MODULUS);
+                assert_eq!(u128::from(got), want, "mul_raw({a:#x}, {b:#x})");
+                assert_eq!(
+                    u128::from(
+                        Elem::<Goldilocks>::from_raw(a)
+                            .mul(Elem::<Goldilocks>::from_raw(b))
+                            .to_raw()
+                    ),
+                    want
+                );
+            }
+        }
     }
 
     const fn gcd(mut a: u64, mut b: u64) -> u64 {

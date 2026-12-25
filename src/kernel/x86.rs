@@ -35,8 +35,7 @@ pub mod residue;
 pub mod small_binary;
 
 #[cfg(test)]
-pub(crate) use bytes::xor_gather_avx2;
-pub(crate) use bytes::{xor_avx2, xor_sse2};
+pub(crate) use bytes::{xor_gather_avx2, xor_sse2};
 
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;

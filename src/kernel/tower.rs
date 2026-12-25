@@ -115,7 +115,7 @@ macro_rules! wide_tower_dispatch {
 
             #[inline]
             fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             #[inline]
@@ -129,8 +129,36 @@ macro_rules! wide_tower_dispatch {
             }
 
             #[inline]
+            fn add_gather_slices<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                dst: &mut [u8],
+                srcs: &[&[u8]],
+            ) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                dst: &mut [u8],
+                srcs: &[&[u8]],
+            ) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                region: &[u8],
+                dst: &mut [u8],
+                offsets: &[u32],
+            ) {
+                crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+            }
+
+            #[inline]
             fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             fn mul_add<F: StorageRow<B, D, Self>>(
@@ -765,6 +793,55 @@ pub mod gf16 {
         }
     }
 
+    /// Raw flat row-major Fan–Paar tower elements as a [`Matrix`], resolved on
+    /// access into AES-basis broadcast pairs for the GFNI and AVX-512 routes.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    struct FpFlatResolved<'a, F: Field<Raw = u16>> {
+        values: &'a [Elem<F>],
+        nrows: usize,
+        sources: &'a [&'a [u8]],
+    }
+
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    impl<F: Field<Raw = u16>> Matrix<TowerCoeff> for FpFlatResolved<'_, F> {
+        #[inline]
+        fn len(&self) -> usize {
+            self.sources.len()
+        }
+
+        #[inline]
+        fn coefficient(&self, term: usize, row: usize) -> TowerCoeff {
+            x86::fan_paar::gf16::fp_tower_coeff(self.values[term * self.nrows + row].to_raw())
+        }
+
+        #[inline]
+        fn source(&self, term: usize) -> &[u8] {
+            self.sources[term]
+        }
+    }
+
+    /// Raw per-term Fan–Paar elements as a [`Matrix`] of AES-basis broadcast pairs.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    struct FpSliceTerms<'a, F: Field<Raw = u16>>(&'a [(&'a [Elem<F>], &'a [u8])]);
+
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    impl<F: Field<Raw = u16>> Matrix<TowerCoeff> for FpSliceTerms<'_, F> {
+        #[inline]
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        #[inline]
+        fn coefficient(&self, term: usize, row: usize) -> TowerCoeff {
+            x86::fan_paar::gf16::fp_tower_coeff(self.0[term].0[row].to_raw())
+        }
+
+        #[inline]
+        fn source(&self, term: usize) -> &[u8] {
+            self.0[term].1
+        }
+    }
+
     /// The four nibble tables of a resolved coefficient.
     ///
     /// Deliberately borrowed, not copied: the tail handlers below run on as
@@ -950,7 +1027,7 @@ pub mod gf16 {
 
         #[inline]
         fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-            crate::kernel::xor(dst, src);
+            crate::kernel::bytes::xor_validated(dst, src);
         }
 
         #[inline]
@@ -964,8 +1041,36 @@ pub mod gf16 {
         }
 
         #[inline]
+        fn add_gather_slices<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            srcs: &[&[u8]],
+        ) {
+            crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+        }
+
+        #[inline]
+        fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            srcs: &[&[u8]],
+        ) {
+            crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+        }
+
+        #[inline]
+        fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            region: &[u8],
+            dst: &mut [u8],
+            offsets: &[u32],
+        ) {
+            crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+        }
+
+        #[inline]
         fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-            crate::kernel::xor(dst, src);
+            crate::kernel::bytes::xor_validated(dst, src);
         }
 
         fn mul_add<F: StorageRow<B, D, Self>>(
@@ -1001,6 +1106,23 @@ pub mod gf16 {
                 },
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 Prepared::Fp(tables) => match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_add_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            tables.coeff.to_raw(),
+                            src,
+                        );
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_add_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            tables.coeff.to_raw(),
+                            src,
+                        );
+                    }
                     Tower16Strategy::Ssse3 => {
                         x86::fan_paar::gf16::mul_add_ssse3(
                             crate::kernel::x86_v2_token(),
@@ -1055,6 +1177,21 @@ pub mod gf16 {
                 },
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 Prepared::Fp(tables) => match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_assign_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            tables.coeff.to_raw(),
+                        );
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_assign_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            tables.coeff.to_raw(),
+                        );
+                    }
                     Tower16Strategy::Ssse3 => {
                         x86::fan_paar::gf16::mul_assign_ssse3(
                             crate::kernel::x86_v2_token(),
@@ -1116,6 +1253,23 @@ pub mod gf16 {
                 },
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 Prepared::Fp(tables) => match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_into_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            tables.coeff.to_raw(),
+                            src,
+                        );
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_into_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            tables.coeff.to_raw(),
+                            src,
+                        );
+                    }
                     Tower16Strategy::Ssse3 => {
                         x86::fan_paar::gf16::mul_into_ssse3(
                             crate::kernel::x86_v2_token(),
@@ -1200,6 +1354,31 @@ pub mod gf16 {
                 return;
             }
             if fanpaar16::<F>() {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_add_scatter_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            rows,
+                            row_len,
+                            coeffs,
+                            src,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_add_scatter_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            rows,
+                            row_len,
+                            coeffs,
+                            src,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
                 for (row, &coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
                     F::mul_add(RawDispatch, row, &F::prepare(RawDispatch, coeff), src);
                 }
@@ -1224,6 +1403,19 @@ pub mod gf16 {
                 // The element slice resolves against the base bank on
                 // access, which is the same work the prepared form holds.
                 return F::mul_add_scatter(RawDispatch, rows, row_len, values, src);
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        return F::mul_add_scatter(RawDispatch, rows, row_len, values, src);
+                    }
+                    Tower16Strategy::Gfni => {
+                        return F::mul_add_scatter(RawDispatch, rows, row_len, values, src);
+                    }
+                    _ => {}
+                }
             }
             F::mul_add_scatter_with(RawDispatch, rows, row_len, coeffs, src);
         }
@@ -1279,12 +1471,105 @@ pub mod gf16 {
                 return;
             }
             if fanpaar16::<F>() {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_add_gather_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_add_gather_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
                 for (&coeff, &src) in coeffs.iter().zip(srcs) {
                     F::mul_add(RawDispatch, dst, &F::prepare(RawDispatch, coeff), src);
                 }
                 return;
             }
             scalar::mul_add_gather::<F>(dst, coeffs, srcs);
+        }
+
+        fn mul_into_gather<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            coeffs: &[Elem<F>],
+            srcs: &[&[u8]],
+        ) {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_into_gather_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_into_gather_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            crate::kernel::fallback::mul_into_gather::<F>(dst, coeffs, srcs);
+        }
+
+        #[cfg(feature = "alloc")]
+        fn mul_into_gather_plan<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            values: &[Elem<F>],
+            coeffs: &[Prepared],
+            srcs: &[&[u8]],
+        ) {
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        x86::fan_paar::gf16::mul_into_gather_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            values,
+                            srcs,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::fan_paar::gf16::mul_into_gather_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            values,
+                            srcs,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            crate::kernel::fallback::mul_into_gather_plan::<F>(dst, values, coeffs, srcs);
         }
 
         #[cfg(feature = "alloc")]
@@ -1315,6 +1600,19 @@ pub mod gf16 {
                             values,
                             srcs,
                         );
+                    }
+                    _ => {}
+                }
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        return F::mul_add_gather(RawDispatch, dst, values, srcs);
+                    }
+                    Tower16Strategy::Gfni => {
+                        return F::mul_add_gather(RawDispatch, dst, values, srcs);
                     }
                     _ => {}
                 }
@@ -1373,6 +1671,33 @@ pub mod gf16 {
                 return;
             }
             if fanpaar16::<F>() {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let wrapped = FpSliceTerms(terms);
+                        x86::fan_paar::gf16::mul_add_matrix_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &wrapped,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let wrapped = FpSliceTerms(terms);
+                        x86::fan_paar::gf16::mul_add_matrix_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &wrapped,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
                 for &(coeffs, src) in terms {
                     for (row, &coeff) in rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs) {
                         F::mul_add(RawDispatch, row, &F::prepare(RawDispatch, coeff), src);
@@ -1437,6 +1762,43 @@ pub mod gf16 {
                     _ => {}
                 }
             }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_add_matrix_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_add_matrix_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             for (term, &src) in srcs.iter().enumerate() {
                 let start = term * nrows;
                 for (row, coeff) in rows
@@ -1488,6 +1850,43 @@ pub mod gf16 {
                     _ => {}
                 }
             }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_into_matrix_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_into_matrix_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             crate::kernel::fallback::mul_into_matrix_plan::<F>(
                 rows, row_len, nrows, values, coeffs, srcs,
             );
@@ -1518,6 +1917,39 @@ pub mod gf16 {
                     Tower16Strategy::Gfni => {
                         let terms = FlatResolved::<F>::new(values, nrows, srcs);
                         x86::gf16::mul_add_matrix_rows_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_add_matrix_rows_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_add_matrix_rows_gfni_with(
                             crate::kernel::x86_v3_gfni_token(),
                             dsts,
                             &terms,
@@ -1570,6 +2002,40 @@ pub mod gf16 {
                     _ => {}
                 }
             }
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if fanpaar16::<F>() {
+                let nrows = dsts.len();
+                match tower16_strategy() {
+                    #[cfg(feature = "simd512")]
+                    Tower16Strategy::Avx512 => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_into_matrix_rows_avx512_with(
+                            crate::kernel::x86_v4x_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        let terms = FpFlatResolved {
+                            values,
+                            nrows,
+                            sources: srcs,
+                        };
+                        x86::fan_paar::gf16::mul_into_matrix_rows_gfni_with(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dsts,
+                            &terms,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             for dst in dsts.iter_mut() {
                 dst.fill(0);
             }
@@ -1590,6 +2056,31 @@ pub mod gf16 {
             // relation (`c1 = 1`); every other row runs the portable
             // scalar path.
             if !rijndael16::<F>() {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                if fanpaar16::<F>() {
+                    match tower16_strategy() {
+                        #[cfg(feature = "simd512")]
+                        Tower16Strategy::Avx512 => {
+                            x86::fan_paar::gf16::mul_elementwise_avx512(
+                                crate::kernel::x86_v4x_token(),
+                                dst,
+                                a,
+                                b,
+                            );
+                            return;
+                        }
+                        Tower16Strategy::Gfni => {
+                            x86::fan_paar::gf16::mul_elementwise_gfni(
+                                crate::kernel::x86_v3_gfni_token(),
+                                dst,
+                                a,
+                                b,
+                            );
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 return scalar::mul_elementwise::<F>(dst, a, b);
             }
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
@@ -1654,6 +2145,29 @@ pub mod gf16 {
             // for the Rijndael relation; the other tiers take the scalar
             // default.
             if !rijndael16::<F>() {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                if fanpaar16::<F>() {
+                    match tower16_strategy() {
+                        #[cfg(feature = "simd512")]
+                        Tower16Strategy::Avx512 => {
+                            x86::fan_paar::gf16::mul_elementwise_assign_avx512(
+                                crate::kernel::x86_v4x_token(),
+                                dst,
+                                src,
+                            );
+                            return;
+                        }
+                        Tower16Strategy::Gfni => {
+                            x86::fan_paar::gf16::mul_elementwise_assign_gfni(
+                                crate::kernel::x86_v3_gfni_token(),
+                                dst,
+                                src,
+                            );
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 return scalar::mul_elementwise_assign::<F>(dst, src);
             }
             // The vector assign kernels are x86-only; the other tiers take
@@ -1715,21 +2229,29 @@ pub mod gf16 {
         ) {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             if rijndael16::<F>() {
-                let use_gfni = match tower16_strategy() {
-                    Tower16Strategy::Gfni => true,
+                match tower16_strategy() {
                     #[cfg(feature = "simd512")]
-                    Tower16Strategy::Avx512 => true,
-                    _ => false,
-                };
-                if use_gfni {
-                    x86::gf16::horner_lanes_gfni(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        points,
-                        coeffs,
-                        RIJNDAEL16_B,
-                    );
-                    return;
+                    Tower16Strategy::Avx512 => {
+                        x86::gf16::horner_lanes_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            points,
+                            coeffs,
+                            RIJNDAEL16_B,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::gf16::horner_lanes_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            points,
+                            coeffs,
+                            RIJNDAEL16_B,
+                        );
+                        return;
+                    }
+                    _ => {}
                 }
             }
             let count = coeffs.len() / F::BYTES;
@@ -1819,8 +2341,8 @@ pub mod gf16 {
 
         fallback_entries!(
             storage: add_assign_rows, sub_assign_rows, sub_into, mul_into_scatter,
-            mul_into_gather, mul_add_scatter_with, mul_add_gather_with,
-            mul_into_gather_with, mul_into_gather_plan, mul_into_matrix,
+            mul_add_scatter_with, mul_add_gather_with,
+            mul_into_gather_with, mul_into_matrix,
             mul_add_matrix_at, mul_add_matrix_at_rows, mul_add_matrix_at_plan,
             mul_into_matrix_at, mul_into_matrix_at_plan, add_assign_scalar,
             sub_assign_scalar, is_zero, is_equal, canonicalize_assign,

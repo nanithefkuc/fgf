@@ -5205,8 +5205,11 @@ fn matrix_rows_with_matches_contiguous_across_families() {
 }
 
 fn check_horner_lanes_matches_scalar<F: FieldBuffer>() {
-    for &npts in &[0usize, 1, 7, 16, 31, 32, 61, 64, 123, 255] {
-        for &ncoeffs in &[0usize, 1, 2, 17, 65] {
+    for &npts in &[
+        0usize, 1, 7, 15, 16, 17, 31, 32, 33, 61, 63, 64, 65, 95, 96, 123, 127, 128, 129, 255, 256,
+        257, 1023, 1025,
+    ] {
+        for &ncoeffs in &[0usize, 1, 2, 3, 4, 5, 17, 61, 65] {
             let pts_bytes = noise(npts * F::BYTES, 0xA100 ^ (npts as u64));
             let coeff_bytes = noise(ncoeffs * F::BYTES, 0xA200 ^ (ncoeffs as u64));
             let mut got = vec![0x5Au8; npts * F::BYTES];
@@ -5243,6 +5246,109 @@ fn horner_lanes_into_matches_scalar_across_families() {
     check_horner_lanes_matches_scalar::<Goldilocks>();
 }
 
+#[test]
+fn gf8_gather_255_sources_and_chunk_tiers_match_scalar() {
+    type Gf256 = FiniteField<2, 8, Polynomial<RS>>;
+    type Aes256 = FiniteField<2, 8, Polynomial<AES>>;
+
+    fn check<F: FieldBuffer>(seed: u64) {
+        let lens: &[usize] = if cfg!(miri) {
+            &[0, 1, 15, 16, 32, 48, 64]
+        } else {
+            &[
+                0, 1, 7, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 96, 127, 128, 129, 192, 224, 240,
+                255, 256, 257, 290,
+            ]
+        };
+        let counts: &[usize] = if cfg!(miri) {
+            &[16, 17, 64, 65]
+        } else {
+            &[15, 16, 17, 63, 64, 65, 255, 256, 257, 300]
+        };
+        for &len in lens {
+            let nrows_region = 8usize;
+            let region = noise(len * nrows_region, seed ^ len as u64);
+            for &count in counts {
+                let coeffs: Vec<Elem<F>> = (0..count)
+                    .map(|i| row_coeff::<F>(i, seed.wrapping_add(i as u64 * 17)))
+                    .collect();
+                let offsets: Vec<u32> = (0..count)
+                    .map(|i| ((i % nrows_region) * len) as u32)
+                    .collect();
+                let refs: Vec<&[u8]> = offsets
+                    .iter()
+                    .map(|&off| &region[off as usize..off as usize + len])
+                    .collect();
+
+                let init = noise(len, seed ^ 0x55AA ^ count as u64);
+                let mut want_add = init.clone();
+                let mut want_into = vec![0u8; len];
+                for (&c, &s) in coeffs.iter().zip(&refs) {
+                    oracle_mul_add::<F>(&mut want_add, c, s);
+                    oracle_mul_add::<F>(&mut want_into, c, s);
+                }
+
+                let mut got = init.clone();
+                ops::mul_add_gather::<F>(&mut got, &coeffs, &refs);
+                assert_eq!(
+                    got,
+                    want_add,
+                    "{}: mul_add_gather {len}B x {count}",
+                    F::NAME
+                );
+
+                let mut got = vec![0xA5u8; len];
+                ops::mul_into_gather::<F>(&mut got, &coeffs, &refs);
+                assert_eq!(
+                    got,
+                    want_into,
+                    "{}: mul_into_gather {len}B x {count}",
+                    F::NAME
+                );
+
+                let mut got = init.clone();
+                ops::mul_add_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+                assert_eq!(
+                    got,
+                    want_add,
+                    "{}: mul_add_gather_offsets {len}B x {count}",
+                    F::NAME
+                );
+
+                let mut got = vec![0xA5u8; len];
+                ops::mul_into_gather_offsets::<F>(&mut got, &coeffs, &offsets, &region);
+                assert_eq!(
+                    got,
+                    want_into,
+                    "{}: mul_into_gather_offsets {len}B x {count}",
+                    F::NAME
+                );
+
+                #[cfg(feature = "alloc")]
+                {
+                    let prepared = ops::CoeffVec::<F>::new(&coeffs);
+                    let mut got = init;
+                    ops::mul_add_gather_offsets_with::<F>(
+                        &mut got,
+                        prepared.as_ref(),
+                        &offsets,
+                        &region,
+                    );
+                    assert_eq!(
+                        got,
+                        want_add,
+                        "{}: mul_add_gather_offsets_with {len}B x {count}",
+                        F::NAME
+                    );
+                }
+            }
+        }
+    }
+
+    check::<Gf256>(0xF243_0001);
+    check::<Aes256>(0xF243_0002);
+}
+
 fn check_dot_product_sweep<F: FieldBuffer>(counts: &[usize], seed: u64) {
     assert_eq!(
         ops::dot_product::<F>(&[], &[]),
@@ -5267,10 +5373,11 @@ fn check_dot_product_sweep<F: FieldBuffer>(counts: &[usize], seed: u64) {
 fn dot_product_matches_oracle_across_representations() {
     #[cfg(not(miri))]
     let counts = [
-        0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1024,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127,
+        128, 129, 255, 256, 257, 1024,
     ];
     #[cfg(miri)]
-    let counts = [0, 1, 2, 15, 16, 17, 33, 65];
+    let counts = [0, 1, 2, 3, 4, 15, 16, 17, 33, 65];
     check_dot_product_sweep::<FiniteField<2, 8, Polynomial<AES>>>(&counts, 0xd001);
     check_dot_product_sweep::<FiniteField<2, 8, Polynomial<RS>>>(&counts, 0xd002);
     check_dot_product_sweep::<FiniteField<2, 8, Normal<0x11B, 0x20>>>(&counts, 0xd003);

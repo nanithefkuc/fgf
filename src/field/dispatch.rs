@@ -77,6 +77,33 @@ pub(crate) trait KernelDispatch: Field {
     /// region.len()`; [`crate::ops::add_gather_offsets`] validates that.
     fn add_gather_offsets(_proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]);
 
+    /// `dst += sum(srcs[i])`: fold slice-addressed sources into one row, every
+    /// coefficient implicitly one.
+    ///
+    /// Callers validate every source length matches `dst.len()`.
+    #[inline]
+    fn add_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        crate::kernel::fallback::add_gather_slices::<Self>(dst, srcs);
+    }
+
+    /// `dst -= sum(srcs[i])`: fold slice-addressed sources out of one row,
+    /// every coefficient implicitly one.
+    ///
+    /// Callers validate every source length matches `dst.len()`.
+    #[inline]
+    fn sub_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        crate::kernel::fallback::sub_gather_slices::<Self>(dst, srcs);
+    }
+
+    /// `dst -= sum(region[off..off + dst.len()])`: fold byte-offset sources
+    /// out of one backing region into one row, every coefficient implicitly one.
+    ///
+    /// Callers pass offsets that satisfy `offset + dst.len() <= region.len()`.
+    #[inline]
+    fn sub_gather_offsets(_proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]) {
+        crate::kernel::fallback::sub_gather_offsets::<Self>(region, dst, offsets);
+    }
+
     /// `dst -= src`, elementwise field subtraction.
     ///
     /// Identical to [`KernelDispatch::add_assign`] in characteristic two; prime
@@ -113,6 +140,13 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst += coeff * src`. The workhorse AXPY.
     fn mul_add(_proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared, src: &[u8]);
+
+    /// `dst += coeff * src` from an unprepared element, allowing backends to
+    /// skip preparing unused coefficient representations on hot paths.
+    #[inline]
+    fn mul_add_elem(_proof: RawDispatch, dst: &mut [u8], coeff: Elem<Self>, src: &[u8]) {
+        Self::mul_add(RawDispatch, dst, &Self::prepare(RawDispatch, coeff), src);
+    }
 
     /// `dst = coeff * src`, out of place.
     ///

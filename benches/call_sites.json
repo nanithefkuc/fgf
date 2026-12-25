@@ -1082,9 +1082,17 @@
       "module": "fgf::kernel::goldilocks"
     },
     {
+      "call": "crate::kernel::x86::mersenne31::add_assign_avx512",
+      "caller": "add_assign_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::add_assign_avx512",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
+    },
+    {
       "call": "crate::kernel::x86::mersenne31::canonicalize_assign_avx2",
       "caller": "canonicalize_assign",
-      "count": 1,
+      "count": 2,
       "entry": "fgf::kernel::x86::mersenne31::avx2::canonicalize_assign_avx2",
       "file": "src/kernel/extension.rs",
       "module": "fgf::kernel::extension"
@@ -1100,7 +1108,7 @@
     {
       "call": "crate::kernel::x86::mersenne31::is_equal_avx2",
       "caller": "is_equal",
-      "count": 1,
+      "count": 2,
       "entry": "fgf::kernel::x86::mersenne31::avx2::is_equal_avx2",
       "file": "src/kernel/extension.rs",
       "module": "fgf::kernel::extension"
@@ -1116,7 +1124,7 @@
     {
       "call": "crate::kernel::x86::mersenne31::is_zero_avx2",
       "caller": "is_zero",
-      "count": 1,
+      "count": 2,
       "entry": "fgf::kernel::x86::mersenne31::avx2::is_zero_avx2",
       "file": "src/kernel/extension.rs",
       "module": "fgf::kernel::extension"
@@ -1130,6 +1138,14 @@
       "module": "fgf::kernel::extension"
     },
     {
+      "call": "crate::kernel::x86::mersenne31::sub_assign_avx512",
+      "caller": "sub_assign_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::mersenne31::avx512::sub_assign_avx512",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
+    },
+    {
       "call": "crate::kernel::x86::quad_mersenne31::add_assign_avx2",
       "caller": "add_assign",
       "count": 1,
@@ -1138,10 +1154,26 @@
       "module": "fgf::kernel::quad_mersenne31"
     },
     {
+      "call": "crate::kernel::x86::quad_mersenne31::add_assign_avx512",
+      "caller": "add_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::add_assign_avx512",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
       "call": "crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx2",
       "caller": "add_assign_scalar",
       "count": 1,
       "entry": "fgf::kernel::x86::quad_mersenne31::avx2::add_assign_scalar_avx2",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
+      "call": "crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx512",
+      "caller": "add_assign_scalar",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::add_assign_scalar_avx512",
       "file": "src/kernel/quad_mersenne31.rs",
       "module": "fgf::kernel::quad_mersenne31"
     },
@@ -1266,10 +1298,26 @@
       "module": "fgf::kernel::quad_mersenne31"
     },
     {
+      "call": "crate::kernel::x86::quad_mersenne31::sub_assign_avx512",
+      "caller": "sub_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::sub_assign_avx512",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
       "call": "crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx2",
       "caller": "sub_assign_scalar",
       "count": 1,
       "entry": "fgf::kernel::x86::quad_mersenne31::avx2::sub_assign_scalar_avx2",
+      "file": "src/kernel/quad_mersenne31.rs",
+      "module": "fgf::kernel::quad_mersenne31"
+    },
+    {
+      "call": "crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx512",
+      "caller": "sub_assign_scalar",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx512::sub_assign_scalar_avx512",
       "file": "src/kernel/quad_mersenne31.rs",
       "module": "fgf::kernel::quad_mersenne31"
     },
@@ -1866,12 +1914,36 @@
       "module": "fgf::kernel::x86::gf16::avx512"
     },
     {
+      "call": "gfni::horner_lanes_gfni",
+      "caller": "horner_lanes_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::gf16::gfni::elementwise::horner_lanes_gfni",
+      "file": "src/kernel/x86/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_add_gather_gfni",
+      "caller": "mul_add_gather_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_gather_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
       "call": "gfni::mul_add_gfni",
       "caller": "matrix_group",
       "count": 1,
       "entry": "fgf::kernel::x86::gf16::gfni::single::mul_add_gfni",
       "file": "src/kernel/x86/gf16/avx512.rs",
       "module": "fgf::kernel::x86::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_add_gfni",
+      "caller": "mul_add_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
     },
     {
       "call": "gfni::mul_add_gfni",
@@ -1883,6 +1955,14 @@
     },
     {
       "call": "gfni::mul_add_matrix_gfni_with",
+      "caller": "mul_matrix_contiguous_512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_matrix_gfni_with",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_add_matrix_gfni_with",
       "caller": "mul_matrix_contiguous_avx512",
       "count": 1,
       "entry": "fgf::kernel::x86::gf16::gfni::matrix::mul_add_matrix_gfni_with",
@@ -1891,11 +1971,35 @@
     },
     {
       "call": "gfni::mul_add_matrix_rows_gfni_with",
+      "caller": "mul_matrix_rows_512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_matrix_rows_gfni_with",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_add_matrix_rows_gfni_with",
       "caller": "mul_matrix_rows_avx512",
       "count": 1,
       "entry": "fgf::kernel::x86::gf16::gfni::matrix::mul_add_matrix_rows_gfni_with",
       "file": "src/kernel/x86/gf16/avx512.rs",
       "module": "fgf::kernel::x86::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_add_scatter_gfni",
+      "caller": "mul_add_scatter_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_scatter_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_assign_gfni",
+      "caller": "mul_assign_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_assign_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
     },
     {
       "call": "gfni::mul_assign_gfni",
@@ -1909,6 +2013,14 @@
       "call": "gfni::mul_elementwise_assign_gfni",
       "caller": "mul_elementwise_assign_avx512",
       "count": 2,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_elementwise_assign_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_elementwise_assign_gfni",
+      "caller": "mul_elementwise_assign_avx512",
+      "count": 2,
       "entry": "fgf::kernel::x86::gf16::gfni::elementwise::mul_elementwise_assign_gfni",
       "file": "src/kernel/x86/gf16/avx512.rs",
       "module": "fgf::kernel::x86::gf16::avx512"
@@ -1917,9 +2029,33 @@
       "call": "gfni::mul_elementwise_gfni",
       "caller": "mul_elementwise_avx512",
       "count": 2,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_elementwise_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_elementwise_gfni",
+      "caller": "mul_elementwise_avx512",
+      "count": 2,
       "entry": "fgf::kernel::x86::gf16::gfni::elementwise::mul_elementwise_gfni",
       "file": "src/kernel/x86/gf16/avx512.rs",
       "module": "fgf::kernel::x86::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_into_gather_gfni",
+      "caller": "mul_into_gather_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_gather_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_into_gfni",
+      "caller": "mul_into_avx512",
+      "count": 2,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_gfni",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
     },
     {
       "call": "gfni::mul_into_gfni",
@@ -1931,11 +2067,27 @@
     },
     {
       "call": "gfni::mul_into_matrix_gfni_with",
+      "caller": "mul_matrix_contiguous_512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_matrix_gfni_with",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_into_matrix_gfni_with",
       "caller": "mul_matrix_contiguous_avx512",
       "count": 1,
       "entry": "fgf::kernel::x86::gf16::gfni::matrix::mul_into_matrix_gfni_with",
       "file": "src/kernel/x86/gf16/avx512.rs",
       "module": "fgf::kernel::x86::gf16::avx512"
+    },
+    {
+      "call": "gfni::mul_into_matrix_rows_gfni_with",
+      "caller": "mul_matrix_rows_512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_matrix_rows_gfni_with",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
     },
     {
       "call": "gfni::mul_into_matrix_rows_gfni_with",
@@ -1976,6 +2128,22 @@
       "entry": "fgf::kernel::x86::gf16::avx2::mul_add_avx2",
       "file": "src/kernel/x86/gf16/avx2.rs",
       "module": "fgf::kernel::x86::gf16::avx2"
+    },
+    {
+      "call": "mul_add_avx512",
+      "caller": "gather_dispatch_512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_avx512",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "mul_add_avx512",
+      "caller": "mul_add_scatter_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_avx512",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
     },
     {
       "call": "mul_add_gfni",
@@ -2211,6 +2379,14 @@
     },
     {
       "call": "mul_into_avx512",
+      "caller": "gather_dispatch_512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_into_avx512",
+      "file": "src/kernel/x86/fan_paar/gf16/avx512.rs",
+      "module": "fgf::kernel::x86::fan_paar::gf16::avx512"
+    },
+    {
+      "call": "mul_into_avx512",
       "caller": "inv_into_avx512",
       "count": 1,
       "entry": "fgf::kernel::x86::small_binary::avx512::mul_into_avx512",
@@ -2250,6 +2426,38 @@
       "module": "fgf::kernel::x86::quad_mersenne31::avx512"
     },
     {
+      "call": "super::avx2::add_assign_scalar_avx2",
+      "caller": "add_assign_scalar_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::add_assign_scalar_avx2",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
+    },
+    {
+      "call": "super::avx2::and_assign_avx2",
+      "caller": "and_assign_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx2::and_assign_avx2",
+      "file": "src/kernel/x86/bytes/avx512.rs",
+      "module": "fgf::kernel::x86::bytes::avx512"
+    },
+    {
+      "call": "super::avx2::and_into_avx2",
+      "caller": "and_into_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx2::and_into_avx2",
+      "file": "src/kernel/x86/bytes/avx512.rs",
+      "module": "fgf::kernel::x86::bytes::avx512"
+    },
+    {
+      "call": "super::avx2::andnot_assign_avx2",
+      "caller": "andnot_assign_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx2::andnot_assign_avx2",
+      "file": "src/kernel/x86/bytes/avx512.rs",
+      "module": "fgf::kernel::x86::bytes::avx512"
+    },
+    {
       "call": "super::avx2::mul_add_scatter_avx2",
       "caller": "mul_add_scatter_avx512",
       "count": 1,
@@ -2264,6 +2472,30 @@
       "entry": "fgf::kernel::x86::small_binary::avx2::mul_into_scatter_avx2",
       "file": "src/kernel/x86/small_binary/avx512.rs",
       "module": "fgf::kernel::x86::small_binary::avx512"
+    },
+    {
+      "call": "super::avx2::pack_avx2",
+      "caller": "pack_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx2::pack_avx2",
+      "file": "src/kernel/x86/bytes/avx512.rs",
+      "module": "fgf::kernel::x86::bytes::avx512"
+    },
+    {
+      "call": "super::avx2::parity_avx2",
+      "caller": "parity_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx2::parity_avx2",
+      "file": "src/kernel/x86/bytes/avx512.rs",
+      "module": "fgf::kernel::x86::bytes::avx512"
+    },
+    {
+      "call": "super::avx2::sub_assign_scalar_avx2",
+      "caller": "sub_assign_scalar_avx512",
+      "count": 1,
+      "entry": "fgf::kernel::x86::quad_mersenne31::avx2::sub_assign_scalar_avx2",
+      "file": "src/kernel/x86/quad_mersenne31/avx512.rs",
+      "module": "fgf::kernel::x86::quad_mersenne31::avx512"
     },
     {
       "call": "super::dot_product_avx2",
@@ -2378,10 +2610,98 @@
       "module": "fgf::kernel::x86::small_binary::avx2"
     },
     {
+      "call": "super::x86::bytes::and_assign_avx2",
+      "caller": "and_assign",
+      "count": 2,
+      "entry": "fgf::kernel::x86::bytes::avx2::and_assign_avx2",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::and_assign_avx512",
+      "caller": "and_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx512::and_assign_avx512",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::and_into_avx2",
+      "caller": "and_into",
+      "count": 2,
+      "entry": "fgf::kernel::x86::bytes::avx2::and_into_avx2",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::and_into_avx512",
+      "caller": "and_into",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx512::and_into_avx512",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::andnot_assign_avx2",
+      "caller": "andnot_assign",
+      "count": 2,
+      "entry": "fgf::kernel::x86::bytes::avx2::andnot_assign_avx2",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::andnot_assign_avx512",
+      "caller": "andnot_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx512::andnot_assign_avx512",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::count_ones_avx2",
+      "caller": "whole_word_weight",
+      "count": 2,
+      "entry": "fgf::kernel::x86::bytes::avx2::count_ones_avx2",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
       "call": "super::x86::bytes::count_ones_avx512",
       "caller": "whole_word_weight",
       "count": 1,
       "entry": "fgf::kernel::x86::bytes::avx512::count_ones_avx512",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::pack_avx2",
+      "caller": "pack",
+      "count": 2,
+      "entry": "fgf::kernel::x86::bytes::avx2::pack_avx2",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::pack_avx512",
+      "caller": "pack",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx512::pack_avx512",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::parity_avx2",
+      "caller": "parity",
+      "count": 3,
+      "entry": "fgf::kernel::x86::bytes::avx2::parity_avx2",
+      "file": "src/kernel/gf1.rs",
+      "module": "fgf::kernel::gf1"
+    },
+    {
+      "call": "super::x86::bytes::parity_avx512",
+      "caller": "parity",
+      "count": 1,
+      "entry": "fgf::kernel::x86::bytes::avx512::parity_avx512",
       "file": "src/kernel/gf1.rs",
       "module": "fgf::kernel::gf1"
     },
@@ -2770,14 +3090,6 @@
       "macro": "wide_tower_dispatch"
     },
     {
-      "call": "x86::bytes::xor_avx512",
-      "caller": "xor",
-      "count": 1,
-      "entry": "fgf::kernel::x86::bytes::avx512::xor_avx512",
-      "file": "src/kernel/bytes.rs",
-      "module": "fgf::kernel::bytes"
-    },
-    {
       "call": "x86::bytes::xor_broadcast_avx2",
       "caller": "xor_broadcast",
       "count": 3,
@@ -2868,6 +3180,102 @@
       "module": "fgf::kernel::tower::gf16"
     },
     {
+      "call": "x86::fan_paar::gf16::mul_add_avx512",
+      "caller": "mul_add",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_gather_avx512",
+      "caller": "mul_add_gather",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_gather_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_gather_gfni",
+      "caller": "mul_add_gather",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_gather_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_gfni",
+      "caller": "mul_add",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_matrix_avx512_with",
+      "caller": "mul_add_matrix",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_matrix_avx512_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_matrix_avx512_with",
+      "caller": "mul_add_matrix_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_matrix_avx512_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_matrix_gfni_with",
+      "caller": "mul_add_matrix",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_matrix_gfni_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_matrix_gfni_with",
+      "caller": "mul_add_matrix_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_matrix_gfni_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_matrix_rows_avx512_with",
+      "caller": "mul_add_matrix_rows_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_matrix_rows_avx512_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_matrix_rows_gfni_with",
+      "caller": "mul_add_matrix_rows_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_matrix_rows_gfni_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_scatter_avx512",
+      "caller": "mul_add_scatter",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_add_scatter_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_add_scatter_gfni",
+      "caller": "mul_add_scatter",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_add_scatter_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
       "call": "x86::fan_paar::gf16::mul_add_ssse3",
       "caller": "mul_add",
       "count": 1,
@@ -2884,6 +3292,22 @@
       "module": "fgf::kernel::tower::gf16"
     },
     {
+      "call": "x86::fan_paar::gf16::mul_assign_avx512",
+      "caller": "mul_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_assign_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_assign_gfni",
+      "caller": "mul_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_assign_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
       "call": "x86::fan_paar::gf16::mul_assign_ssse3",
       "caller": "mul_assign",
       "count": 1,
@@ -2892,10 +3316,122 @@
       "module": "fgf::kernel::tower::gf16"
     },
     {
+      "call": "x86::fan_paar::gf16::mul_elementwise_assign_avx512",
+      "caller": "mul_elementwise_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_elementwise_assign_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_elementwise_assign_gfni",
+      "caller": "mul_elementwise_assign",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_elementwise_assign_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_elementwise_avx512",
+      "caller": "mul_elementwise",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_elementwise_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_elementwise_gfni",
+      "caller": "mul_elementwise",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_elementwise_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
       "call": "x86::fan_paar::gf16::mul_into_avx2",
       "caller": "mul_into",
       "count": 1,
       "entry": "fgf::kernel::x86::fan_paar::gf16::avx2::mul_into_avx2",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_avx512",
+      "caller": "mul_into",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_into_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_gather_avx512",
+      "caller": "mul_into_gather",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_into_gather_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_gather_avx512",
+      "caller": "mul_into_gather_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_into_gather_avx512",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_gather_gfni",
+      "caller": "mul_into_gather",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_gather_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_gather_gfni",
+      "caller": "mul_into_gather_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_gather_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_gfni",
+      "caller": "mul_into",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_gfni",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_matrix_avx512_with",
+      "caller": "mul_into_matrix_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_into_matrix_avx512_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_matrix_gfni_with",
+      "caller": "mul_into_matrix_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_matrix_gfni_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_matrix_rows_avx512_with",
+      "caller": "mul_into_matrix_rows_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::avx512::mul_into_matrix_rows_avx512_with",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::fan_paar::gf16::mul_into_matrix_rows_gfni_with",
+      "caller": "mul_into_matrix_rows_plan",
+      "count": 1,
+      "entry": "fgf::kernel::x86::fan_paar::gf16::gfni::mul_into_matrix_rows_gfni_with",
       "file": "src/kernel/tower.rs",
       "module": "fgf::kernel::tower::gf16"
     },
@@ -2936,6 +3472,14 @@
       "caller": "dot_product",
       "count": 1,
       "entry": "fgf::kernel::x86::gf16::ssse3::dot_product_ssse3",
+      "file": "src/kernel/tower.rs",
+      "module": "fgf::kernel::tower::gf16"
+    },
+    {
+      "call": "x86::gf16::horner_lanes_avx512",
+      "caller": "horner_lanes_into",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf16::avx512::horner_lanes_avx512",
       "file": "src/kernel/tower.rs",
       "module": "fgf::kernel::tower::gf16"
     },
@@ -3541,17 +4085,17 @@
     },
     {
       "call": "x86::gf8::mul_add_avx2",
-      "caller": "mul_add_scatter",
+      "caller": "mul_add_elem",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::avx2::mul_add_avx2",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
     },
     {
-      "call": "x86::gf8::mul_add_avx512",
-      "caller": "mul_add",
+      "call": "x86::gf8::mul_add_avx2",
+      "caller": "mul_add_scatter",
       "count": 1,
-      "entry": "fgf::kernel::x86::gf8::avx512::single::mul_add_avx512",
+      "entry": "fgf::kernel::x86::gf8::avx2::mul_add_avx2",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
     },
@@ -3600,22 +4144,6 @@
       "caller": "mul_add_gather",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_gather_ssse3",
-      "file": "src/kernel/gf8.rs",
-      "module": "fgf::kernel::gf8"
-    },
-    {
-      "call": "x86::gf8::mul_add_gfni::<false>",
-      "caller": "mul_add",
-      "count": 1,
-      "entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni",
-      "file": "src/kernel/gf8.rs",
-      "module": "fgf::kernel::gf8"
-    },
-    {
-      "call": "x86::gf8::mul_add_gfni::<true>",
-      "caller": "mul_add",
-      "count": 1,
-      "entry": "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni",
       "file": "src/kernel/gf8.rs",
       "module": "fgf::kernel::gf8"
     },
@@ -3878,6 +4406,14 @@
     {
       "call": "x86::gf8::mul_add_ssse3",
       "caller": "mul_add",
+      "count": 1,
+      "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_ssse3",
+      "file": "src/kernel/gf8.rs",
+      "module": "fgf::kernel::gf8"
+    },
+    {
+      "call": "x86::gf8::mul_add_ssse3",
+      "caller": "mul_add_elem",
       "count": 1,
       "entry": "fgf::kernel::x86::gf8::ssse3::mul_add_ssse3",
       "file": "src/kernel/gf8.rs",
@@ -4274,30 +4810,6 @@
       "entry": "fgf::kernel::x86::quad_mersenne31::avx512::butterfly_dit_stage_avx512",
       "file": "src/kernel/extension.rs",
       "module": "fgf::kernel::extension"
-    },
-    {
-      "call": "x86::xor_avx2",
-      "caller": "xor",
-      "count": 3,
-      "entry": "fgf::kernel::x86::bytes::avx2::xor_avx2",
-      "file": "src/kernel/bytes.rs",
-      "module": "fgf::kernel::bytes"
-    },
-    {
-      "call": "x86::xor_sse2",
-      "caller": "xor",
-      "count": 1,
-      "entry": "fgf::kernel::x86::bytes::sse2::xor_sse2",
-      "file": "src/kernel/bytes.rs",
-      "module": "fgf::kernel::bytes"
-    },
-    {
-      "call": "x86::xor_sse2",
-      "caller": "xor_gather_validated",
-      "count": 1,
-      "entry": "fgf::kernel::x86::bytes::sse2::xor_sse2",
-      "file": "src/kernel/bytes.rs",
-      "module": "fgf::kernel::bytes"
     }
   ]
 }

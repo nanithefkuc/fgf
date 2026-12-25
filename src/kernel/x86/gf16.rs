@@ -55,10 +55,10 @@ pub use avx2::{
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    dot_product_avx512, mul_add_avx512, mul_add_matrix_avx512, mul_add_matrix_avx512_with,
-    mul_add_matrix_rows_avx512_with, mul_assign_avx512, mul_elementwise_assign_avx512,
-    mul_elementwise_avx512, mul_into_avx512, mul_into_matrix_avx512_with,
-    mul_into_matrix_rows_avx512_with,
+    dot_product_avx512, horner_lanes_avx512, mul_add_avx512, mul_add_matrix_avx512,
+    mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with, mul_assign_avx512,
+    mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
+    mul_into_matrix_avx512_with, mul_into_matrix_rows_avx512_with,
 };
 pub use gfni::{
     dot_product_gfni, horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_gfni,
@@ -83,7 +83,7 @@ use core::arch::x86_64::*;
 
 /// Rejects byte lengths that end inside a GF(2^16) element.
 #[inline]
-fn check_elements(name: &str, bytes: usize) {
+pub(super) fn check_elements(name: &str, bytes: usize) {
     assert!(
         bytes.is_multiple_of(2),
         "{name}: buffer of {bytes} bytes ends with a partial GF(2^16) element",
@@ -114,7 +114,7 @@ const SWAP_ADJACENT_AVX2: [u8; 32] = {
 /// `to_ne_bytes`/`from_ne_bytes` rather than a cast: this is a
 /// reinterpretation of the same 16 bits, not a numeric conversion.
 #[inline]
-fn broadcast_words(coeff: TowerCoeff) -> (i16, i16) {
+pub(super) fn broadcast_words(coeff: TowerCoeff) -> (i16, i16) {
     (
         i16::from_ne_bytes(coeff.same.to_ne_bytes()),
         i16::from_ne_bytes(coeff.cross.to_ne_bytes()),

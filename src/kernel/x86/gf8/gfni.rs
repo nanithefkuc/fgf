@@ -41,7 +41,10 @@ pub use recip::{
     div_elementwise_assign_gfni, div_elementwise_into_gfni, inv_assign_gfni, inv_into_gfni,
 };
 pub use scatter::mul_add_scatter_gfni;
-pub use single::{mul_add_gfni, mul_assign_gfni, mul_into_gfni};
+#[cfg(any(test, feature = "internals"))]
+pub use single::mul_add_gfni;
+pub(crate) use single::mul_add_gfni_raw;
+pub use single::{mul_assign_gfni, mul_into_gfni};
 
 use super::PeelBody;
 use crate::kernel::gf8::Prepared;
@@ -102,7 +105,12 @@ pub(super) fn bmul_gfni_half<const NATIVE: bool>(x: __m128i, factor: __m128i) ->
 /// entry.
 #[archmage::attune(v3_gfni_crypto)]
 pub(super) fn brem_gfni<const NATIVE: bool>(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
-    single::mul_add_gfni_impl::<NATIVE, PeelBody>(dst, coeff, src);
+    let word = if NATIVE {
+        u64::from(coeff.byte())
+    } else {
+        coeff.affine
+    };
+    single::mul_add_gfni_impl::<NATIVE, PeelBody>(dst, word, src);
 }
 
 /// The multiply factor of one coefficient, as a word the tile loop can

@@ -203,3 +203,53 @@ fn gf16_avx512_matrix_into_and_rows_match_reference() {
         },
     );
 }
+
+#[test]
+fn gf16_avx512_horner_lanes_matches_reference() {
+    tier_gate::run_entry(x86::gf16::horner_lanes_avx512, |token, entry| {
+        for &len in &[
+            0usize, 2, 30, 32, 34, 62, 64, 66, 126, 128, 130, 190, 254, 256, 258, 384, 448, 2046,
+            2050,
+        ] {
+            for &deg_coeffs in &[0usize, 1, 2, 3, 4, 5, 61] {
+                let points = noise(len, 0x9e8 ^ len as u64);
+                let coeffs = noise(deg_coeffs * 2, 0x9e9 ^ deg_coeffs as u64);
+                let mut want = vec![0u8; len];
+                for (dst, pt) in want.chunks_exact_mut(2).zip(points.chunks_exact(2)) {
+                    let x = Elem::<Rijndael16Field>::from_raw(u16::from_le_bytes([pt[0], pt[1]]));
+                    let mut acc = Elem::<Rijndael16Field>::ZERO;
+                    for c_bytes in coeffs.chunks_exact(2).rev() {
+                        let c = Elem::<Rijndael16Field>::from_raw(u16::from_le_bytes([
+                            c_bytes[0], c_bytes[1],
+                        ]));
+                        acc = acc * x + c;
+                    }
+                    dst.copy_from_slice(&acc.to_raw().to_le_bytes());
+                }
+                let mut got = noise(len, 0x9ea ^ len as u64);
+                entry(token, &mut got, &points, &coeffs, DELTA_BYTE);
+                assert_eq!(
+                    got, want,
+                    "gf16 horner_lanes_avx512 len={len} ncoeffs={deg_coeffs}"
+                );
+                if len == 2046 && deg_coeffs == 61 {
+                    let mut p_unaligned = vec![0u8; len + 5];
+                    p_unaligned[5..].copy_from_slice(&points);
+                    let mut g_unaligned = vec![0x5Au8; len + 3];
+                    entry(
+                        token,
+                        &mut g_unaligned[3..],
+                        &p_unaligned[5..],
+                        &coeffs,
+                        DELTA_BYTE,
+                    );
+                    assert_eq!(
+                        &g_unaligned[3..],
+                        want.as_slice(),
+                        "gf16 horner_lanes_avx512 unaligned"
+                    );
+                }
+            }
+        }
+    });
+}

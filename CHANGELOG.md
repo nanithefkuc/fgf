@@ -19,6 +19,13 @@ All notable changes to this project are documented here. The format follows
   (refs [#240](https://github.com/nanithefkuc/fgf/issues/240),
   [#241](https://github.com/nanithefkuc/fgf/issues/241)).
 - Redesigned `v4.5.1` benchmark reporting into highlight-first pivot pages, 10 deterministic SVG charts, committed machine-readable `benchmarks/audit/*.json` records, and an offline `benches/publish.py --verify` gate in `scripts/checks.sh`. [#247](https://github.com/nanithefkuc/fgf/issues/247).
+- Rewrote `xor_gather_{avx2,avx512}_validated` with fixed register-promoted tiles, added register-blocked slice-addressed `add_gather`/`sub_gather`/`sub_gather_offsets` dispatch in characteristic two, and vectorized max-offset bounds checks with a `#[cold]` failing-index resolver. [#237](https://github.com/nanithefkuc/fgf/issues/237).
+- Inlined short `GF(2^8)` nibble helpers, `KernelDispatch::mul_add`, and `bytes::xor`, read cached x86 capability proof once per `mul_{add,assign,into}`, avoided eager `R::SCALE` table preparation on GFNI/AVX-512 paths, and removed redundant internal length assertions while preserving public panics. [#238](https://github.com/nanithefkuc/fgf/issues/238).
+- Added tile-level canonical screening to AVX2 `Goldilocks` and `Mersenne31` `add_assign`/`sub_assign` (preserving strict `< p` canonical output, with cold slow-path helpers to avoid register spills), delegated `QuadMersenne31` AVX-512 vector and scalar `add_assign`/`sub_assign` to tile-screened AVX-512 paths, and streamlined the `Goldilocks::reduce_wide` tail. [#240](https://github.com/nanithefkuc/fgf/issues/240).
+- Added safe AVX2 and AVX-512 `gf1` kernels (`count_ones_avx2`, `and_into`, `and_assign`, `andnot_assign`, `parity`, `pack`) and safe GFNI and AVX-512 `FanPaar16` kernels across single-row, scatter, gather, matrix, and elementwise operations. [#241](https://github.com/nanithefkuc/fgf/issues/241).
+- Added a short-slice scalar threshold (`<= 8` bytes in `ops::dot_product`) to avoid SIMD setup overhead on tiny dot products. [#242](https://github.com/nanithefkuc/fgf/issues/242).
+- Register-blocked `GF(2^8)` AVX-512 `gather_remainder` and 1-row `matrix_rows1` tails over `128/64/32/16`-byte vector accumulators and used tiered `16/64`-slice stack windows in `ops::gather` offset helpers. [#243](https://github.com/nanithefkuc/fgf/issues/243).
+- Reduced `GF(2^16)` `horner_lanes_gfni` to a shorter per-step GFNI chain with four independent YMM accumulators and added native AVX-512 four-ZMM `horner_lanes_avx512`. [#244](https://github.com/nanithefkuc/fgf/issues/244).
 
 ## [4.5.1] - 2026-12-16
 

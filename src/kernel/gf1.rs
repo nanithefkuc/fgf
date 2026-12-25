@@ -9,12 +9,12 @@
 //!
 //! XOR of whole buffers is byte-local and layout-identical to the
 //! field-independent dispatched byte XOR, so `xor` here reuses that
-//! dispatched kernel — no second arithmetic core for one shape. Everything
-//! else is the portable `u64` word loop: AND/XOR are memory-bandwidth-bound
-//! and the word loop saturates them under autovectorization, so a
-//! hand-written vector body has to beat memory before it earns a line here.
-//! `weight` is compute-bound and counts whole words with `VPOPCNTQ` on
-//! `V4x` under `simd512`. The dispatch seam is this module: backend-specific
+//! dispatched kernel — no second arithmetic core for one shape. On `x86_64`
+//! with `simd`, whole-buffer `and_into`, `and_assign`, `andnot_assign`,
+//! `weight`, `parity`, and `pack` dispatch to safe AVX2 (`V3` /
+//! `V3GfniCrypto`) and AVX-512 (`V4x`, under `simd512`) kernels in
+//! [`super::x86::bytes`]; other tiers and short remainders execute the
+//! portable loops below. The dispatch seam is this module: backend-specific
 //! arms attach beside the portable bodies, never in [`crate::ops::bits`].
 //!
 //! Preconditions (length pairing, `from <= to <= bits`, buffer coverage) are
@@ -31,6 +31,26 @@ pub(crate) fn xor(dst: &mut [u8], src: &[u8]) {
 /// `dst = a & b`, elementwise GF(2) multiplication.
 pub(crate) fn and_into(dst: &mut [u8], a: &[u8], b: &[u8]) {
     debug_assert!(dst.len() == a.len() && a.len() == b.len());
+
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if dst.len() >= 16 {
+        match super::x86_proof() {
+            #[cfg(feature = "simd512")]
+            super::X86Proof::V4x(token) => {
+                super::x86::bytes::and_into_avx512(token, dst, a, b);
+                return;
+            }
+            super::X86Proof::V3GfniCrypto(token) => {
+                super::x86::bytes::and_into_avx2(token.v3(), dst, a, b);
+                return;
+            }
+            super::X86Proof::V3(token) => {
+                super::x86::bytes::and_into_avx2(token, dst, a, b);
+                return;
+            }
+            super::X86Proof::V2(_) | super::X86Proof::Scalar => {}
+        }
+    }
 
     let mut dst_chunks = dst.chunks_exact_mut(8);
     let mut a_chunks = a.chunks_exact(8);
@@ -58,6 +78,26 @@ pub(crate) fn and_into(dst: &mut [u8], a: &[u8], b: &[u8]) {
 pub(crate) fn and_assign(dst: &mut [u8], src: &[u8]) {
     debug_assert_eq!(dst.len(), src.len());
 
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if dst.len() >= 16 {
+        match super::x86_proof() {
+            #[cfg(feature = "simd512")]
+            super::X86Proof::V4x(token) => {
+                super::x86::bytes::and_assign_avx512(token, dst, src);
+                return;
+            }
+            super::X86Proof::V3GfniCrypto(token) => {
+                super::x86::bytes::and_assign_avx2(token.v3(), dst, src);
+                return;
+            }
+            super::X86Proof::V3(token) => {
+                super::x86::bytes::and_assign_avx2(token, dst, src);
+                return;
+            }
+            super::X86Proof::V2(_) | super::X86Proof::Scalar => {}
+        }
+    }
+
     let mut dst_chunks = dst.chunks_exact_mut(8);
     let mut src_chunks = src.chunks_exact(8);
     for (d, s) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
@@ -77,6 +117,26 @@ pub(crate) fn and_assign(dst: &mut [u8], src: &[u8]) {
 /// `dst &= !mask`: clears every bit of `dst` where `mask` has a 1.
 pub(crate) fn andnot_assign(dst: &mut [u8], mask: &[u8]) {
     debug_assert_eq!(dst.len(), mask.len());
+
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if dst.len() >= 16 {
+        match super::x86_proof() {
+            #[cfg(feature = "simd512")]
+            super::X86Proof::V4x(token) => {
+                super::x86::bytes::andnot_assign_avx512(token, dst, mask);
+                return;
+            }
+            super::X86Proof::V3GfniCrypto(token) => {
+                super::x86::bytes::andnot_assign_avx2(token.v3(), dst, mask);
+                return;
+            }
+            super::X86Proof::V3(token) => {
+                super::x86::bytes::andnot_assign_avx2(token, dst, mask);
+                return;
+            }
+            super::X86Proof::V2(_) | super::X86Proof::Scalar => {}
+        }
+    }
 
     let mut dst_chunks = dst.chunks_exact_mut(8);
     let mut mask_chunks = mask.chunks_exact(8);
@@ -343,11 +403,23 @@ pub(crate) fn weight(buf: &[u8], bits: usize) -> u32 {
 
 /// Set bits in `words`, a whole number of 8-byte words.
 fn whole_word_weight(words: &[u8]) -> u32 {
-    #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-    if let super::X86Proof::V4x(token) = super::x86_proof() {
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    match super::x86_proof() {
         // At most `u32::MAX` live bits reach this kernel, so the count fits.
+        #[cfg(feature = "simd512")]
         #[allow(clippy::cast_possible_truncation)]
-        return super::x86::bytes::count_ones_avx512(token, words) as u32;
+        super::X86Proof::V4x(token) => {
+            return super::x86::bytes::count_ones_avx512(token, words) as u32;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        super::X86Proof::V3GfniCrypto(token) if words.len() >= 32 => {
+            return super::x86::bytes::count_ones_avx2(token.v3(), words) as u32;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        super::X86Proof::V3(token) if words.len() >= 32 => {
+            return super::x86::bytes::count_ones_avx2(token, words) as u32;
+        }
+        _ => {}
     }
     let (blocks, tail) = words.as_chunks::<64>();
     let mut acc = [0u32; 8];
@@ -385,6 +457,43 @@ macro_rules! fold_words {
 pub(crate) fn parity(a: &[u8], b: &[u8], bits: usize) -> u32 {
     debug_assert_eq!(a.len(), b.len());
     let whole = bits / 64 * 8;
+    let rem = bits % 64;
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if whole >= 32 {
+        let vec_parity =
+            match super::x86_proof() {
+                #[cfg(feature = "simd512")]
+                super::X86Proof::V4x(token) if whole >= 64 => Some(
+                    super::x86::bytes::parity_avx512(token, &a[..whole], &b[..whole]),
+                ),
+                #[cfg(feature = "simd512")]
+                super::X86Proof::V4x(token) => Some(super::x86::bytes::parity_avx2(
+                    token.v3(),
+                    &a[..whole],
+                    &b[..whole],
+                )),
+                super::X86Proof::V3GfniCrypto(token) => Some(super::x86::bytes::parity_avx2(
+                    token.v3(),
+                    &a[..whole],
+                    &b[..whole],
+                )),
+                super::X86Proof::V3(token) => Some(super::x86::bytes::parity_avx2(
+                    token,
+                    &a[..whole],
+                    &b[..whole],
+                )),
+                super::X86Proof::V2(_) | super::X86Proof::Scalar => None,
+            };
+        if let Some(mut p) = vec_parity {
+            if rem != 0 {
+                let live = low_mask(rem);
+                p ^= (partial_word(a, bits / 64, live) & partial_word(b, bits / 64, live))
+                    .count_ones()
+                    & 1;
+            }
+            return p;
+        }
+    }
     let (blocks_a, rest_a) = a[..whole].as_chunks::<512>();
     let (blocks_b, rest_b) = b[..whole].as_chunks::<512>();
     let mut acc = if blocks_a.is_empty() {
@@ -403,7 +512,6 @@ pub(crate) fn parity(a: &[u8], b: &[u8], bits: usize) -> u32 {
     if !rest_a.is_empty() {
         acc ^= remainder_and_fold(rest_a, rest_b);
     }
-    let rem = bits % 64;
     if rem != 0 {
         let live = low_mask(rem);
         acc ^= partial_word(a, bits / 64, live) & partial_word(b, bits / 64, live);
@@ -460,6 +568,26 @@ pub(crate) fn xor_gather(dst: &mut [u8], srcs: &[&[u8]], mut selector: u64) {
 /// fixed-size chunks so no output write carries a bounds check.
 pub(crate) fn pack(dst: &mut [u8], src: &[u8]) {
     debug_assert!(dst.len() >= src.len().div_ceil(8));
+
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if src.len() >= 16 {
+        match super::x86_proof() {
+            #[cfg(feature = "simd512")]
+            super::X86Proof::V4x(token) => {
+                super::x86::bytes::pack_avx512(token, dst, src);
+                return;
+            }
+            super::X86Proof::V3GfniCrypto(token) => {
+                super::x86::bytes::pack_avx2(token.v3(), dst, src);
+                return;
+            }
+            super::X86Proof::V3(token) => {
+                super::x86::bytes::pack_avx2(token, dst, src);
+                return;
+            }
+            super::X86Proof::V2(_) | super::X86Proof::Scalar => {}
+        }
+    }
 
     let (chunks, tail) = src.as_chunks::<8>();
     let (dst_full, dst_rest) = dst.split_at_mut(chunks.len());

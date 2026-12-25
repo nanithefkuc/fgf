@@ -31,6 +31,39 @@ pub(crate) fn add_gather_offsets<F: KernelDispatch>(
     }
 }
 
+/// Folds slice-addressed sources one at a time through `add_assign`.
+#[inline]
+pub(crate) fn add_gather_slices<F: KernelDispatch>(dst: &mut [u8], srcs: &[&[u8]]) {
+    for &src in srcs {
+        F::add_assign(RawDispatch, dst, src);
+    }
+}
+
+/// Folds slice-addressed sources one at a time through `sub_assign`.
+#[inline]
+pub(crate) fn sub_gather_slices<F: KernelDispatch>(dst: &mut [u8], srcs: &[&[u8]]) {
+    for &src in srcs {
+        F::sub_assign(RawDispatch, dst, src);
+    }
+}
+
+/// Folds byte-offset sources one at a time through `sub_assign`.
+#[inline]
+pub(crate) fn sub_gather_offsets<F: KernelDispatch>(
+    region: &[u8],
+    dst: &mut [u8],
+    offsets: &[u32],
+) {
+    let live = dst.len();
+    for &start in offsets {
+        F::sub_assign(
+            RawDispatch,
+            dst,
+            &region[start as usize..start as usize + live],
+        );
+    }
+}
+
 /// Pairwise row addition over the whole buffers.
 pub(crate) fn add_assign_rows<F: KernelDispatch>(dst: &mut [u8], src: &[u8], _row_len: usize) {
     F::add_assign(RawDispatch, dst, src);

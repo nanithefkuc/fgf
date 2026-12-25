@@ -1163,7 +1163,7 @@ macro_rules! small_binary_dispatch {
 
             #[inline]
             fn add_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             #[inline]
@@ -1177,8 +1177,28 @@ macro_rules! small_binary_dispatch {
             }
 
             #[inline]
+            fn add_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_offsets(
+                _proof: RawDispatch,
+                region: &[u8],
+                dst: &mut [u8],
+                offsets: &[u32],
+            ) {
+                crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+            }
+
+            #[inline]
             fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             #[inline]
@@ -1364,7 +1384,7 @@ macro_rules! flat_dispatch {
 
             #[inline]
             fn add_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             #[inline]
@@ -1378,8 +1398,28 @@ macro_rules! flat_dispatch {
             }
 
             #[inline]
+            fn add_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_offsets(
+                _proof: RawDispatch,
+                region: &[u8],
+                dst: &mut [u8],
+                offsets: &[u32],
+            ) {
+                crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+            }
+
+            #[inline]
             fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             #[inline]

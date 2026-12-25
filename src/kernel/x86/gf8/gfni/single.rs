@@ -26,9 +26,30 @@ use crate::kernel::routing::HALF_LANE_PEEL_MIN;
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gfni<const NATIVE: bool>(
-    _token: archmage::X64V3GfniCryptoToken,
+    token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
     coeff: Prepared,
+    src: &[u8],
+) {
+    let factor_word = if NATIVE {
+        u64::from(coeff.byte())
+    } else {
+        coeff.affine
+    };
+    mul_add_gfni_raw::<NATIVE>(token, dst, factor_word, src);
+}
+
+/// `dst ^= coeff * src` over 32-byte lanes from a raw factor word (`raw` byte
+/// when `NATIVE`, affine map qword otherwise).
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn mul_add_gfni_raw<const NATIVE: bool>(
+    _token: archmage::X64V3GfniCryptoToken,
+    dst: &mut [u8],
+    factor_word: u64,
     src: &[u8],
 ) {
     assert_eq!(
@@ -40,7 +61,7 @@ pub fn mul_add_gfni<const NATIVE: bool>(
     // remaining AVX2 stores then avoid split cache lines. The aligned path
     // hands its slices to the body untouched.
     if dst.len() >= HALF_LANE_PEEL_MIN && dst.as_ptr().align_offset(32) == 16 {
-        let factor_half = _mm256_castsi256_si128(bfactor_gfni::<NATIVE>(coeff));
+        let factor_half = _mm256_castsi256_si128(bfactor_gfni_raw::<NATIVE>(factor_word));
         let (d, _) = dst[..16].as_chunks_mut::<16>();
         let (s, _) = src[..16].as_chunks::<16>();
         let x = _mm_loadu_si128(&s[0]);
@@ -49,9 +70,21 @@ pub fn mul_add_gfni<const NATIVE: bool>(
             &mut d[0],
             _mm_xor_si128(d0, bmul_gfni_half::<NATIVE>(x, factor_half)),
         );
-        mul_add_gfni_impl::<NATIVE, EntryBody>(&mut dst[16..], coeff, &src[16..]);
+        mul_add_gfni_impl::<NATIVE, EntryBody>(&mut dst[16..], factor_word, &src[16..]);
     } else {
-        mul_add_gfni_impl::<NATIVE, EntryBody>(dst, coeff, src);
+        mul_add_gfni_impl::<NATIVE, EntryBody>(dst, factor_word, src);
+    }
+}
+
+/// Broadcast a raw factor word (`raw` byte when `NATIVE`, affine map qword
+/// otherwise) into a 256-bit multiply factor.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn bfactor_gfni_raw<const NATIVE: bool>(factor_word: u64) -> core::arch::x86_64::__m256i {
+    if NATIVE {
+        _mm256_set1_epi8(factor_word.to_le_bytes()[0].cast_signed())
+    } else {
+        _mm256_set1_epi64x(factor_word.cast_signed())
     }
 }
 
@@ -173,10 +206,10 @@ fn mul_into_sub16_gfni<const NATIVE: bool>(
 #[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 pub(in crate::kernel::x86::gf8) fn mul_add_gfni_impl<const NATIVE: bool, S: BodySite>(
     dst: &mut [u8],
-    coeff: Prepared,
+    factor_word: u64,
     src: &[u8],
 ) {
-    let factor = bfactor_gfni::<NATIVE>(coeff);
+    let factor = bfactor_gfni_raw::<NATIVE>(factor_word);
     let factor_half = _mm256_castsi256_si128(factor);
 
     // Four independent multiply chains per iteration. A single destination
