@@ -88,15 +88,28 @@ TIER_RANK = {
 PRIVATE_ALLOWLIST: frozenset[str] = frozenset({
     # Checked xor_gather_avx2/avx512 entries exercise these validated workers.
     # Keep them private so direct internals callers cannot skip offset checks.
+    "fgf::kernel::x86::bytes::avx2::xor_avx2_validated",
     "fgf::kernel::x86::bytes::avx2::xor_gather_avx2_validated",
+    "fgf::kernel::x86::bytes::avx2::xor_gather_slices_avx2_validated",
+    "fgf::kernel::x86::bytes::avx512::xor_avx512_validated",
     "fgf::kernel::x86::bytes::avx512::xor_gather_avx512_validated",
+    "fgf::kernel::x86::bytes::avx512::xor_gather_slices_avx512_validated",
+    "fgf::kernel::x86::bytes::sse2::xor_gather_slices_sse2_validated",
+    "fgf::kernel::x86::bytes::sse2::xor_gather_sse2_validated",
+    "fgf::kernel::x86::bytes::sse2::xor_sse2_validated",
     # Checked mul_add_gather_avx2 exercises this validated worker; keep it
     # private so direct internals callers cannot skip length checks.
     "fgf::kernel::x86::gf8::avx2::mul_add_gather_avx2_validated",
+    "fgf::kernel::x86::gf8::avx512::single::mul_add_avx512_raw",
+    "fgf::kernel::x86::gf8::gfni::single::mul_add_gfni_raw",
     # mul_add_scatter_avx2 checks the row windows consumed by this group.
     "fgf::kernel::x86::gf16::avx2::scatter_rows",
     # mul_add_matrix_avx512 drives disjoint reference-based row groups.
     "fgf::kernel::x86::gf16::avx512::matrix_group",
+    # FanPaar16 AVX-512 checked entries drive these internal dispatchers.
+    "fgf::kernel::x86::fan_paar::gf16::avx512::gather_dispatch_512",
+    "fgf::kernel::x86::fan_paar::gf16::avx512::mul_matrix_contiguous_512",
+    "fgf::kernel::x86::fan_paar::gf16::avx512::mul_matrix_rows_512",
     # The corresponding public GFNI gather/matrix/scatter entries drive groups.
     "fgf::kernel::x86::gf16::gfni::gather::gather_group",
     "fgf::kernel::x86::gf16::gfni::matrix::matrix_group",

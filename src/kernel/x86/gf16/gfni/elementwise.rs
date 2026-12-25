@@ -4,6 +4,8 @@
 //! field multiplies directly with `GF2P8MULB`.
 
 use super::super::{check_elements, swap_mask_avx2};
+#[cfg(target_arch = "x86_64")]
+use core::arch::x86_64::__m256i;
 
 /// `dst[i] = a[i] * b[i]` over interleaved tower elements using GFNI.
 ///
@@ -237,12 +239,47 @@ pub fn dot_product_gfni(
     u16::from_le_bytes([ac ^ delta_bd, ad ^ bc ^ bd])
 }
 
+/// Precompute the fixed-point tower multiply factors `(y_same, y_cross)` for
+/// `y = c + d*u` with `u^2 = u + DELTA`:
+/// `y_same = [c, c ^ d]`, `y_cross = [DELTA * d, d]`.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn prep_point_avx2(
+    y: __m256i,
+    swap: __m256i,
+    even: __m256i,
+    delta_even: __m256i,
+) -> (__m256i, __m256i) {
+    let ysw = _mm256_shuffle_epi8(y, swap);
+    let ys = _mm256_xor_si256(y, _mm256_andnot_si256(even, ysw));
+    let yc = _mm256_xor_si256(
+        _mm256_gf2p8mul_epi8(ysw, delta_even),
+        _mm256_andnot_si256(even, y),
+    );
+    (ys, yc)
+}
+
+/// One Horner step `acc * y + c` using precomputed `(y_same, y_cross)`.
+///
+/// Reduces each step from 3 `GF2P8MULB` + 2 `PSHUFB` + 2 masks + 4 `XOR`
+/// (~11 cycles serial) to 2 `GF2P8MULB` + 1 `PSHUFB` + 2 `XOR` (~5 cycles).
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn horner_step_avx2(acc: __m256i, ys: __m256i, yc: __m256i, swap: __m256i, c: __m256i) -> __m256i {
+    let p0 = _mm256_gf2p8mul_epi8(acc, ys);
+    let sw = _mm256_shuffle_epi8(acc, swap);
+    let p1 = _mm256_gf2p8mul_epi8(sw, yc);
+    _mm256_xor_si256(_mm256_xor_si256(p0, c), p1)
+}
+
 /// Fused register-resident lane-Horner evaluation over interleaved `GF(2^16)`
 /// tower elements using GFNI.
 ///
-/// Keeps point vectors, swapped point vectors, and accumulators in registers
-/// across all Horner steps, processing two 32-byte lanes (32 elements) per
-/// pass and handling trailing elements via a bounded 32-byte stack buffer.
+/// Precomputes `(y_same, y_cross)` once per point lane so each Horner step
+/// executes only two `GF2P8MULB` instructions (~5 cycles latency), and unrolls
+/// four independent 32-byte accumulators (128 B = 64 elements) per pass so
+/// execution stays throughput-bound rather than latency-bound on wide inputs,
+/// followed by 64 B, 32 B, and stack-staged `< 32 B` tails.
 ///
 /// # Panics
 /// Panics unless `dst` and `points` have equal even byte lengths and `coeffs`
@@ -276,74 +313,58 @@ pub fn horner_lanes_gfni(
     let even = _mm256_set1_epi16(0x00ff);
     let delta_even = _mm256_set1_epi16(i16::from_ne_bytes([b_raw, 0]));
     let (lower, lead_bytes) = coeffs.split_at(coeffs.len() - 2);
+    let (lower_elems, _) = lower.as_chunks::<2>();
     let lead_word = i16::from_le_bytes([lead_bytes[0], lead_bytes[1]]);
     let lead_vec = _mm256_set1_epi16(lead_word);
 
-    let (dst64, dst_rem) = dst.as_chunks_mut::<64>();
-    let (pts64, pts_rem) = points.as_chunks::<64>();
-    for (d64, p64) in dst64.iter_mut().zip(pts64) {
-        let (p0, p1) = p64.split_at(32);
-        let p0: &[u8; 32] = p0.try_into().expect("32-byte half");
-        let p1: &[u8; 32] = p1.try_into().expect("32-byte half");
-        let y0 = _mm256_loadu_si256(p0);
-        let y1 = _mm256_loadu_si256(p1);
-        let ysw0 = _mm256_shuffle_epi8(y0, swap);
-        let ysw1 = _mm256_shuffle_epi8(y1, swap);
-        let mut acc0 = lead_vec;
-        let mut acc1 = lead_vec;
-        for c_bytes in lower.chunks_exact(2).rev() {
-            let c_vec = _mm256_set1_epi16(i16::from_le_bytes([c_bytes[0], c_bytes[1]]));
-
-            let direct0 = _mm256_gf2p8mul_epi8(acc0, y0);
-            let crossed0 = _mm256_gf2p8mul_epi8(acc0, ysw0);
-            let delta_bd0 = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct0, swap), delta_even);
-            let constant0 = _mm256_xor_si256(direct0, delta_bd0);
-            let cross_sum0 = _mm256_xor_si256(crossed0, _mm256_shuffle_epi8(crossed0, swap));
-            let extension0 = _mm256_xor_si256(cross_sum0, direct0);
-            let prod0 = _mm256_xor_si256(
-                _mm256_and_si256(constant0, even),
-                _mm256_andnot_si256(even, extension0),
-            );
-            acc0 = _mm256_xor_si256(prod0, c_vec);
-
-            let direct1 = _mm256_gf2p8mul_epi8(acc1, y1);
-            let crossed1 = _mm256_gf2p8mul_epi8(acc1, ysw1);
-            let delta_bd1 = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct1, swap), delta_even);
-            let constant1 = _mm256_xor_si256(direct1, delta_bd1);
-            let cross_sum1 = _mm256_xor_si256(crossed1, _mm256_shuffle_epi8(crossed1, swap));
-            let extension1 = _mm256_xor_si256(cross_sum1, direct1);
-            let prod1 = _mm256_xor_si256(
-                _mm256_and_si256(constant1, even),
-                _mm256_andnot_si256(even, extension1),
-            );
-            acc1 = _mm256_xor_si256(prod1, c_vec);
+    let (dst128, dst_rem) = dst.as_chunks_mut::<128>();
+    let (pts128, pts_rem) = points.as_chunks::<128>();
+    for (d128, p128) in dst128.iter_mut().zip(pts128) {
+        let (p, _) = p128.as_chunks::<32>();
+        let (ys0, yc0) = prep_point_avx2(_mm256_loadu_si256(&p[0]), swap, even, delta_even);
+        let (ys1, yc1) = prep_point_avx2(_mm256_loadu_si256(&p[1]), swap, even, delta_even);
+        let (ys2, yc2) = prep_point_avx2(_mm256_loadu_si256(&p[2]), swap, even, delta_even);
+        let (ys3, yc3) = prep_point_avx2(_mm256_loadu_si256(&p[3]), swap, even, delta_even);
+        let (mut acc0, mut acc1, mut acc2, mut acc3) = (lead_vec, lead_vec, lead_vec, lead_vec);
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc0 = horner_step_avx2(acc0, ys0, yc0, swap, c_vec);
+            acc1 = horner_step_avx2(acc1, ys1, yc1, swap, c_vec);
+            acc2 = horner_step_avx2(acc2, ys2, yc2, swap, c_vec);
+            acc3 = horner_step_avx2(acc3, ys3, yc3, swap, c_vec);
         }
-        let (d0, d1) = d64.split_at_mut(32);
-        let d0: &mut [u8; 32] = d0.try_into().expect("32-byte half");
-        let d1: &mut [u8; 32] = d1.try_into().expect("32-byte half");
-        _mm256_storeu_si256(d0, acc0);
-        _mm256_storeu_si256(d1, acc1);
+        let (d, _) = d128.as_chunks_mut::<32>();
+        _mm256_storeu_si256(&mut d[0], acc0);
+        _mm256_storeu_si256(&mut d[1], acc1);
+        _mm256_storeu_si256(&mut d[2], acc2);
+        _mm256_storeu_si256(&mut d[3], acc3);
+    }
+
+    let (dst64, dst_rem) = dst_rem.as_chunks_mut::<64>();
+    let (pts64, pts_rem) = pts_rem.as_chunks::<64>();
+    for (d64, p64) in dst64.iter_mut().zip(pts64) {
+        let (p, _) = p64.as_chunks::<32>();
+        let (ys0, yc0) = prep_point_avx2(_mm256_loadu_si256(&p[0]), swap, even, delta_even);
+        let (ys1, yc1) = prep_point_avx2(_mm256_loadu_si256(&p[1]), swap, even, delta_even);
+        let (mut acc0, mut acc1) = (lead_vec, lead_vec);
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc0 = horner_step_avx2(acc0, ys0, yc0, swap, c_vec);
+            acc1 = horner_step_avx2(acc1, ys1, yc1, swap, c_vec);
+        }
+        let (d, _) = d64.as_chunks_mut::<32>();
+        _mm256_storeu_si256(&mut d[0], acc0);
+        _mm256_storeu_si256(&mut d[1], acc1);
     }
 
     let (dst32, dst_tail) = dst_rem.as_chunks_mut::<32>();
     let (pts32, pts_tail) = pts_rem.as_chunks::<32>();
     for (d32, p32) in dst32.iter_mut().zip(pts32) {
-        let y = _mm256_loadu_si256(p32);
-        let ysw = _mm256_shuffle_epi8(y, swap);
+        let (ys, yc) = prep_point_avx2(_mm256_loadu_si256(p32), swap, even, delta_even);
         let mut acc = lead_vec;
-        for c_bytes in lower.chunks_exact(2).rev() {
-            let c_vec = _mm256_set1_epi16(i16::from_le_bytes([c_bytes[0], c_bytes[1]]));
-            let direct = _mm256_gf2p8mul_epi8(acc, y);
-            let crossed = _mm256_gf2p8mul_epi8(acc, ysw);
-            let delta_bd = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct, swap), delta_even);
-            let constant = _mm256_xor_si256(direct, delta_bd);
-            let cross_sum = _mm256_xor_si256(crossed, _mm256_shuffle_epi8(crossed, swap));
-            let extension = _mm256_xor_si256(cross_sum, direct);
-            let prod = _mm256_xor_si256(
-                _mm256_and_si256(constant, even),
-                _mm256_andnot_si256(even, extension),
-            );
-            acc = _mm256_xor_si256(prod, c_vec);
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc = horner_step_avx2(acc, ys, yc, swap, c_vec);
         }
         _mm256_storeu_si256(d32, acc);
     }
@@ -353,22 +374,11 @@ pub fn horner_lanes_gfni(
         let mut p_buf = [0u8; 32];
         let mut d_buf = [0u8; 32];
         p_buf[..len].copy_from_slice(pts_tail);
-        let y = _mm256_loadu_si256(&p_buf);
-        let ysw = _mm256_shuffle_epi8(y, swap);
+        let (ys, yc) = prep_point_avx2(_mm256_loadu_si256(&p_buf), swap, even, delta_even);
         let mut acc = lead_vec;
-        for c_bytes in lower.chunks_exact(2).rev() {
-            let c_vec = _mm256_set1_epi16(i16::from_le_bytes([c_bytes[0], c_bytes[1]]));
-            let direct = _mm256_gf2p8mul_epi8(acc, y);
-            let crossed = _mm256_gf2p8mul_epi8(acc, ysw);
-            let delta_bd = _mm256_gf2p8mul_epi8(_mm256_shuffle_epi8(direct, swap), delta_even);
-            let constant = _mm256_xor_si256(direct, delta_bd);
-            let cross_sum = _mm256_xor_si256(crossed, _mm256_shuffle_epi8(crossed, swap));
-            let extension = _mm256_xor_si256(cross_sum, direct);
-            let prod = _mm256_xor_si256(
-                _mm256_and_si256(constant, even),
-                _mm256_andnot_si256(even, extension),
-            );
-            acc = _mm256_xor_si256(prod, c_vec);
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm256_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc = horner_step_avx2(acc, ys, yc, swap, c_vec);
         }
         _mm256_storeu_si256(&mut d_buf, acc);
         dst_tail.copy_from_slice(&d_buf[..len]);

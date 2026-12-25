@@ -234,8 +234,7 @@ macro_rules! prime_dispatch {
 
             fallback_defaults!(
                 row: add_gather_offsets, mul_add_scatter_plan,
-                mul_into_gather,
-                mul_into_matrix, mul_add_matrix_at,
+                mul_add_matrix_at,
                 mul_add_matrix_at_plan, mul_into_matrix_at, mul_into_matrix_at_plan,
             );
 
@@ -249,13 +248,18 @@ macro_rules! prime_dispatch {
             ) {
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 {
-                    let use_avx2 = match $crate::kernel::prime_strategy() {
-                        $crate::kernel::PrimeStrategy::Avx2 => true,
-                        #[cfg(feature = "simd512")]
-                        $crate::kernel::PrimeStrategy::Avx512 => true,
-                        _ => false,
-                    };
-                    if use_avx2 {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_add_gather_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
                         $crate::kernel::x86::$kernels::mul_add_gather_avx2(
                             $crate::kernel::x86_v3_token(),
                             dst,
@@ -278,13 +282,18 @@ macro_rules! prime_dispatch {
             ) {
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 {
-                    let use_avx2 = match $crate::kernel::prime_strategy() {
-                        $crate::kernel::PrimeStrategy::Avx2 => true,
-                        #[cfg(feature = "simd512")]
-                        $crate::kernel::PrimeStrategy::Avx512 => true,
-                        _ => false,
-                    };
-                    if use_avx2 {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_into_gather_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
                         $crate::kernel::x86::$kernels::mul_into_gather_avx2(
                             $crate::kernel::x86_v3_token(),
                             dst,
@@ -307,13 +316,18 @@ macro_rules! prime_dispatch {
             ) {
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 {
-                    let use_avx2 = match $crate::kernel::prime_strategy() {
-                        $crate::kernel::PrimeStrategy::Avx2 => true,
-                        #[cfg(feature = "simd512")]
-                        $crate::kernel::PrimeStrategy::Avx512 => true,
-                        _ => false,
-                    };
-                    if use_avx2 {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_add_matrix_rows_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            dsts,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
                         $crate::kernel::x86::$kernels::mul_add_matrix_rows_avx2(
                             $crate::kernel::x86_v3_token(),
                             dsts,
@@ -347,13 +361,18 @@ macro_rules! prime_dispatch {
             ) {
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
                 {
-                    let use_avx2 = match $crate::kernel::prime_strategy() {
-                        $crate::kernel::PrimeStrategy::Avx2 => true,
-                        #[cfg(feature = "simd512")]
-                        $crate::kernel::PrimeStrategy::Avx512 => true,
-                        _ => false,
-                    };
-                    if use_avx2 {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_into_matrix_rows_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            dsts,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
                         $crate::kernel::x86::$kernels::mul_into_matrix_rows_avx2(
                             $crate::kernel::x86_v3_token(),
                             dsts,
@@ -386,14 +405,21 @@ macro_rules! prime_dispatch {
                 srcs: &[&[u8]],
             ) {
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                {
-                    let use_avx2 = match $crate::kernel::prime_strategy() {
-                        $crate::kernel::PrimeStrategy::Avx2 => true,
-                        #[cfg(feature = "simd512")]
-                        $crate::kernel::PrimeStrategy::Avx512 => true,
-                        _ => false,
-                    };
-                    if use_avx2 && nrows > 0 && row_len > 0 {
+                if nrows > 0 && row_len > 0 {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_add_matrix_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
                         $crate::kernel::x86::$kernels::mul_add_matrix_avx2(
                             $crate::kernel::x86_v3_token(),
                             rows,
@@ -421,14 +447,21 @@ macro_rules! prime_dispatch {
                 srcs: &[&[u8]],
             ) {
                 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-                {
-                    let use_avx2 = match $crate::kernel::prime_strategy() {
-                        $crate::kernel::PrimeStrategy::Avx2 => true,
-                        #[cfg(feature = "simd512")]
-                        $crate::kernel::PrimeStrategy::Avx512 => true,
-                        _ => false,
-                    };
-                    if use_avx2 && nrows > 0 && row_len > 0 {
+                if nrows > 0 && row_len > 0 {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_into_matrix_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            rows,
+                            row_len,
+                            nrows,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
                         $crate::kernel::x86::$kernels::mul_into_matrix_avx2(
                             $crate::kernel::x86_v3_token(),
                             rows,
@@ -675,7 +708,14 @@ macro_rules! prime_dispatch {
                 coeffs: &[$crate::field::Elem<$field>],
                 src: &[u8],
             ) {
-                $crate::kernel::prime::mul_add_scatter::<$field>(rows, row_len, coeffs, src);
+                for (row, coeff) in rows.chunks_exact_mut(row_len).zip(coeffs) {
+                    <Self as $crate::field::dispatch::KernelDispatch>::mul_add(
+                        $crate::field::dispatch::RawDispatch,
+                        row,
+                        coeff,
+                        src,
+                    );
+                }
             }
 
             fn mul_add_gather(
@@ -684,7 +724,50 @@ macro_rules! prime_dispatch {
                 coeffs: &[$crate::field::Elem<$field>],
                 srcs: &[&[u8]],
             ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    let strategy = $crate::kernel::prime_strategy();
+                    #[cfg(feature = "simd512")]
+                    if strategy == $crate::kernel::PrimeStrategy::Avx512 {
+                        $crate::kernel::x86::$kernels::mul_add_gather_avx512(
+                            $crate::kernel::x86_v4_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                        $crate::kernel::x86::$kernels::mul_add_gather_avx2(
+                            $crate::kernel::x86_v3_token(),
+                            dst,
+                            coeffs,
+                            srcs,
+                        );
+                        return;
+                    }
+                    if strategy == $crate::kernel::PrimeStrategy::Sse42 {
+                        for (coeff, &src) in coeffs.iter().zip(srcs) {
+                            <Self as $crate::field::dispatch::KernelDispatch>::mul_add(
+                                $crate::field::dispatch::RawDispatch,
+                                dst,
+                                coeff,
+                                src,
+                            );
+                        }
+                        return;
+                    }
+                }
                 $crate::kernel::prime::mul_add_gather::<$field>(dst, coeffs, srcs);
+            }
+
+            fn mul_into_gather(
+                _proof: $crate::field::dispatch::RawDispatch,
+                dst: &mut [u8],
+                coeffs: &[$crate::field::Elem<$field>],
+                srcs: &[&[u8]],
+            ) {
+                $crate::kernel::fallback::mul_into_gather::<$field>(dst, coeffs, srcs);
             }
 
             fn mul_add_matrix(
@@ -694,7 +777,168 @@ macro_rules! prime_dispatch {
                 nrows: usize,
                 terms: &[(&[$crate::field::Elem<$field>], &[u8])],
             ) {
-                $crate::kernel::prime::mul_add_matrix::<$field>(rows, row_len, nrows, terms);
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    const MAX_TERMS: usize = 16;
+                    const MAX_COEFFS: usize = 128;
+                    if nrows > 0
+                        && nrows <= MAX_COEFFS
+                        && row_len > 0
+                        && !terms.is_empty()
+                        && terms
+                            .iter()
+                            .all(|(c, s)| c.len() == nrows && s.len() == row_len)
+                    {
+                        let strategy = $crate::kernel::prime_strategy();
+                        let is_avx512 = {
+                            #[cfg(feature = "simd512")]
+                            {
+                                strategy == $crate::kernel::PrimeStrategy::Avx512
+                            }
+                            #[cfg(not(feature = "simd512"))]
+                            {
+                                false
+                            }
+                        };
+                        if is_avx512 || strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                            let chunk_terms = (MAX_COEFFS / nrows).min(MAX_TERMS);
+                            let zero = <$crate::field::Elem<$field> as $crate::field::FieldElem>::ZERO;
+                            let mut flat_coeffs = [zero; MAX_COEFFS];
+                            let mut srcs: [&[u8]; MAX_TERMS] = [&[]; MAX_TERMS];
+                            for chunk in terms.chunks(chunk_terms) {
+                                let n = chunk.len();
+                                for (t, &(coeffs, src)) in chunk.iter().enumerate() {
+                                    flat_coeffs[t * nrows..(t + 1) * nrows]
+                                        .copy_from_slice(coeffs);
+                                    srcs[t] = src;
+                                }
+                                #[cfg(feature = "simd512")]
+                                if is_avx512 {
+                                    $crate::kernel::x86::$kernels::mul_add_matrix_avx512(
+                                        $crate::kernel::x86_v4_token(),
+                                        rows,
+                                        row_len,
+                                        nrows,
+                                        &flat_coeffs[..n * nrows],
+                                        &srcs[..n],
+                                    );
+                                    continue;
+                                }
+                                $crate::kernel::x86::$kernels::mul_add_matrix_avx2(
+                                    $crate::kernel::x86_v3_token(),
+                                    rows,
+                                    row_len,
+                                    nrows,
+                                    &flat_coeffs[..n * nrows],
+                                    &srcs[..n],
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+                for &(coeffs, src) in terms {
+                    for (row, coeff) in rows.chunks_exact_mut(row_len).take(nrows).zip(coeffs) {
+                        <Self as $crate::field::dispatch::KernelDispatch>::mul_add(
+                            $crate::field::dispatch::RawDispatch,
+                            row,
+                            coeff,
+                            src,
+                        );
+                    }
+                }
+            }
+
+            fn mul_into_matrix(
+                _proof: $crate::field::dispatch::RawDispatch,
+                rows: &mut [u8],
+                row_len: usize,
+                nrows: usize,
+                terms: &[(&[$crate::field::Elem<$field>], &[u8])],
+            ) {
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                {
+                    const MAX_TERMS: usize = 16;
+                    const MAX_COEFFS: usize = 128;
+                    if nrows > 0
+                        && nrows <= MAX_COEFFS
+                        && row_len > 0
+                        && !terms.is_empty()
+                        && terms
+                            .iter()
+                            .all(|(c, s)| c.len() == nrows && s.len() == row_len)
+                    {
+                        let strategy = $crate::kernel::prime_strategy();
+                        let is_avx512 = {
+                            #[cfg(feature = "simd512")]
+                            {
+                                strategy == $crate::kernel::PrimeStrategy::Avx512
+                            }
+                            #[cfg(not(feature = "simd512"))]
+                            {
+                                false
+                            }
+                        };
+                        if is_avx512 || strategy == $crate::kernel::PrimeStrategy::Avx2 {
+                            let chunk_terms = (MAX_COEFFS / nrows).min(MAX_TERMS);
+                            let zero = <$crate::field::Elem<$field> as $crate::field::FieldElem>::ZERO;
+                            let mut flat_coeffs = [zero; MAX_COEFFS];
+                            let mut srcs: [&[u8]; MAX_TERMS] = [&[]; MAX_TERMS];
+                            for (chunk_idx, chunk) in terms.chunks(chunk_terms).enumerate() {
+                                let n = chunk.len();
+                                for (t, &(coeffs, src)) in chunk.iter().enumerate() {
+                                    flat_coeffs[t * nrows..(t + 1) * nrows]
+                                        .copy_from_slice(coeffs);
+                                    srcs[t] = src;
+                                }
+                                #[cfg(feature = "simd512")]
+                                if is_avx512 {
+                                    if chunk_idx == 0 {
+                                        $crate::kernel::x86::$kernels::mul_into_matrix_avx512(
+                                            $crate::kernel::x86_v4_token(),
+                                            rows,
+                                            row_len,
+                                            nrows,
+                                            &flat_coeffs[..n * nrows],
+                                            &srcs[..n],
+                                        );
+                                    } else {
+                                        $crate::kernel::x86::$kernels::mul_add_matrix_avx512(
+                                            $crate::kernel::x86_v4_token(),
+                                            rows,
+                                            row_len,
+                                            nrows,
+                                            &flat_coeffs[..n * nrows],
+                                            &srcs[..n],
+                                        );
+                                    }
+                                    continue;
+                                }
+                                if chunk_idx == 0 {
+                                    $crate::kernel::x86::$kernels::mul_into_matrix_avx2(
+                                        $crate::kernel::x86_v3_token(),
+                                        rows,
+                                        row_len,
+                                        nrows,
+                                        &flat_coeffs[..n * nrows],
+                                        &srcs[..n],
+                                    );
+                                } else {
+                                    $crate::kernel::x86::$kernels::mul_add_matrix_avx2(
+                                        $crate::kernel::x86_v3_token(),
+                                        rows,
+                                        row_len,
+                                        nrows,
+                                        &flat_coeffs[..n * nrows],
+                                        &srcs[..n],
+                                    );
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+                $crate::kernel::fallback::mul_into_matrix::<$field>(rows, row_len, nrows, terms);
             }
 
             fn mul_elementwise(
@@ -1129,6 +1373,41 @@ impl PrimeStrategy {
     }
 }
 
+/// The kernel class serving small flat binary rows (`N ∈ {2, 3, 4}`).
+///
+/// Resolved once per process; GF(4), GF(8), and GF(16) share this single
+/// `PSHUFB` tier ladder across all representations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SmallBinaryStrategy {
+    /// 64-byte AVX-512 `VPSHUFB` lanes.
+    #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+    Avx512,
+    /// 32-byte AVX2 `VPSHUFB` lanes.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    Avx2,
+    /// 16-byte SSSE3 `PSHUFB` lanes.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    Ssse3,
+    /// The portable LUT bodies.
+    Scalar,
+}
+
+impl SmallBinaryStrategy {
+    /// The process tier label this strategy reports.
+    #[must_use]
+    pub(crate) fn report(self) -> Backend {
+        match self {
+            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+            Self::Avx512 => Backend::V4x,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Self::Avx2 => Backend::V3,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Self::Ssse3 => Backend::V2,
+            Self::Scalar => Backend::Scalar,
+        }
+    }
+}
+
 /// The kernel class serving GF(2^8) rows, before each representation's own
 /// const descriptor facts narrow it.
 ///
@@ -1138,19 +1417,21 @@ impl PrimeStrategy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gf8Strategy {
     /// 64-byte AVX-512 byte-field kernels.
+    // Sparse discriminants prevent jump-table lowering on the hot row-dispatch
+    // path, mirroring `PrimeStrategy`.
     #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-    Avx512,
+    Avx512 = 8,
     /// GFNI byte-multiply kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Gfni,
+    Gfni = 4,
     /// 32-byte nibble-shuffle kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Avx2,
+    Avx2 = 2,
     /// 16-byte nibble-shuffle kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Ssse3,
+    Ssse3 = 6,
     /// The portable nibble-table bodies.
-    Scalar,
+    Scalar = 0,
 }
 
 impl Gf8Strategy {
@@ -1236,10 +1517,10 @@ pub(crate) enum WideTowerStrategy {
 
 /// The kernel class serving `QuadMersenne31` multiply rows.
 ///
-/// The multiplies take the AVX-512 kernels on an `Avx512` host and the AVX2
-/// kernels on an `Avx2` host; the additive and scalar-broadcast operations
-/// dispatch through `QuadMersenneAddToken` (AVX2 on `V4x`/`V3`, SSE4.2 on
-/// `V2`).
+/// The multiplies and vector `add_assign`/`sub_assign` take the AVX-512 kernels
+/// on an `Avx512` host and the AVX2 kernels on an `Avx2` host; scalar-broadcast
+/// and query operations dispatch through `QuadMersenneAddToken` (AVX2 on
+/// `V4x`/`V3`, SSE4.2 on `V2`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuadMersenneStrategy {
     /// The AVX-512 host class.
@@ -1329,6 +1610,19 @@ pub(crate) fn prime_strategy() -> PrimeStrategy {
     }
 }
 
+/// The cached small binary (`GF(4)`, `GF(8)`, `GF(16)`) strategy for this process.
+#[inline]
+pub(crate) fn small_binary_strategy() -> SmallBinaryStrategy {
+    #[cfg(feature = "simd")]
+    {
+        BACKEND.small_binary
+    }
+    #[cfg(not(feature = "simd"))]
+    {
+        SmallBinaryStrategy::Scalar
+    }
+}
+
 /// The cached GF(2^8) strategy for this process.
 #[inline]
 pub(crate) fn gf8_strategy() -> Gf8Strategy {
@@ -1372,7 +1666,10 @@ pub(crate) fn wide_tower_strategy() -> WideTowerStrategy {
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[derive(Clone, Copy)]
 pub(crate) enum QuadMersenneAddToken {
-    /// AVX2 (used on both `V3` and `V4x` hosts).
+    /// AVX-512 (`V4x` hosts; scalar-broadcast and query helpers narrow via `.v3()`).
+    #[cfg(feature = "simd512")]
+    V4(archmage::X64V4Token),
+    /// AVX2 (`V3`/`V3GfniCrypto` hosts).
     V3(archmage::X64V3Token),
     /// SSE4.2 (`V2` hosts).
     V2(archmage::X64V2Token),
@@ -1420,6 +1717,7 @@ struct ResolvedBackend {
     #[cfg(target_arch = "x86_64")]
     x86: X86Proof,
     prime: PrimeStrategy,
+    small_binary: SmallBinaryStrategy,
     gf8: Gf8Strategy,
     tower16: Tower16Strategy,
     wide_tower: WideTowerStrategy,
@@ -1463,6 +1761,7 @@ impl ResolvedBackend {
             Backend::V2 => PrimeStrategy::Sse42,
             _ => PrimeStrategy::Scalar,
         };
+        let small_binary = Self::small_binary_strategy(backend);
         let gf8 = match backend {
             #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
             Backend::V4x => Gf8Strategy::Avx512,
@@ -1515,6 +1814,7 @@ impl ResolvedBackend {
             #[cfg(target_arch = "x86_64")]
             x86,
             prime,
+            small_binary,
             gf8,
             tower16,
             wide_tower,
@@ -1525,11 +1825,23 @@ impl ResolvedBackend {
         }
     }
 
+    fn small_binary_strategy(backend: Backend) -> SmallBinaryStrategy {
+        match backend {
+            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+            Backend::V4x => SmallBinaryStrategy::Avx512,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Backend::V3GfniCrypto | Backend::V3 => SmallBinaryStrategy::Avx2,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Backend::V2 => SmallBinaryStrategy::Ssse3,
+            _ => SmallBinaryStrategy::Scalar,
+        }
+    }
+
     #[cfg(target_arch = "x86_64")]
     fn quad_mersenne_add_token(x86: X86Proof) -> QuadMersenneAddToken {
         match x86 {
             #[cfg(feature = "simd512")]
-            X86Proof::V4x(token) => QuadMersenneAddToken::V3(token.v3()),
+            X86Proof::V4x(token) => QuadMersenneAddToken::V4(token.v4()),
             X86Proof::V3GfniCrypto(token) => QuadMersenneAddToken::V3(token.v3()),
             X86Proof::V3(token) => QuadMersenneAddToken::V3(token),
             X86Proof::V2(token) => QuadMersenneAddToken::V2(token),

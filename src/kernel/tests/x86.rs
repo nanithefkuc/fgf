@@ -14,3 +14,4 @@ mod gf8;
 #[cfg(feature = "simd512")]
 mod goldilocks;
 mod prime;
+mod small_binary;

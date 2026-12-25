@@ -1309,9 +1309,116 @@ fn add_recip<F: FieldBuffer>(cells: &mut Vec<Cell>, field: &'static str, family:
     }
 }
 
+fn add_small_binary(cells: &mut Vec<Cell>) {
+    for_small(cells, fields::GF4_POLY, add_small_field::<fields::Gf4Poly>);
+    for_small(cells, fields::GF8_POLY, add_small_field::<fields::Gf8Poly>);
+    for_small(
+        cells,
+        fields::GF16_POLY,
+        add_small_field::<fields::Gf16Poly>,
+    );
+}
+
+fn for_small(
+    cells: &mut Vec<Cell>,
+    label: &'static str,
+    f: fn(&mut Vec<Cell>, &'static str, &'static str),
+) {
+    f(cells, label, fields::FAMILY_GF);
+}
+
+fn add_small_field<F: FieldBuffer>(
+    cells: &mut Vec<Cell>,
+    field: &'static str,
+    family: &'static str,
+) {
+    add_field::<F>(cells, field, family);
+    // Cover short-row descent below 64, 32, and 16 bytes (including 8-byte
+    // Hermitian GF(4) rows) and tails past lane boundaries.
+    for row_len in [8, 48] {
+        for operation in [
+            "mul_add",
+            "mul_into",
+            "mul_assign",
+            "mul_elementwise_into",
+            "mul_elementwise_assign",
+            "inv_into",
+            "inv_assign",
+            "div_elementwise_into",
+            "div_elementwise_assign",
+            "dot_product",
+        ] {
+            push_single::<F>(cells, field, family, operation, "unprepared", row_len, 0);
+        }
+        push_scatter::<F>(
+            cells,
+            field,
+            family,
+            "mul_add_scatter",
+            "unprepared",
+            row_len,
+            5,
+            0,
+        );
+        push_scatter::<F>(
+            cells,
+            field,
+            family,
+            "mul_into_scatter",
+            "unprepared",
+            row_len,
+            5,
+            0,
+        );
+        push_gather::<F>(
+            cells,
+            field,
+            family,
+            "mul_add_gather",
+            "unprepared",
+            row_len,
+            4,
+            0,
+        );
+        push_gather::<F>(
+            cells,
+            field,
+            family,
+            "mul_into_gather",
+            "unprepared",
+            row_len,
+            4,
+            0,
+        );
+        push_matrix::<F>(
+            cells,
+            field,
+            family,
+            "mul_add_matrix",
+            "unprepared",
+            row_len,
+            5,
+            4,
+            0,
+        );
+        push_matrix::<F>(
+            cells,
+            field,
+            family,
+            "mul_into_matrix",
+            "unprepared",
+            row_len,
+            5,
+            4,
+            0,
+        );
+    }
+}
+
 /// Build the fixed cell list in registration order.
 pub fn registry() -> Vec<Cell> {
     let mut cells = Vec::new();
+    add_small_binary(&mut cells);
     add_field::<fields::Gf8Aes>(&mut cells, fields::GF8_AES, fields::FAMILY_GF);
     add_field::<fields::Gf8Rs>(&mut cells, fields::GF8_RS, fields::FAMILY_GF);
     add_field::<fields::Gf16Rijndael>(&mut cells, fields::GF16_RIJNDAEL, fields::FAMILY_GF);
@@ -1352,7 +1459,11 @@ pub fn registry() -> Vec<Cell> {
         fields::FAMILY_M31,
     );
     add_recip::<fgf::prime::Mersenne31>(&mut cells, fields::M31, fields::FAMILY_M31);
+    add_recip::<fields::Gf4Poly>(&mut cells, fields::GF4_POLY, fields::FAMILY_GF);
+    add_recip::<fields::Gf8Poly>(&mut cells, fields::GF8_POLY, fields::FAMILY_GF);
+    add_recip::<fields::Gf16Poly>(&mut cells, fields::GF16_POLY, fields::FAMILY_GF);
     add_recip::<fields::Gf8Aes>(&mut cells, fields::GF8_AES, fields::FAMILY_GF);
+    add_recip::<fields::Gf8Rs>(&mut cells, fields::GF8_RS, fields::FAMILY_GF);
     // One streaming-store cell per routing family: GF(2^8) and GF(2^16).
     push_single::<fields::Gf8Aes>(
         &mut cells,

@@ -8,9 +8,10 @@
 //! hosts resolving the AVX2 class, rows at or above the vector floors in
 //! [`super::routing`] dispatch to the AVX2 extension kernels (four complex
 //! elements per vector); shorter rows stay here. On hosts resolving the
-//! AVX-512 class, the coefficient multiply, multiply-accumulate, and
-//! elementwise product run the AVX-512 kernels (eight complex elements per
-//! vector) and the remaining operations run the AVX2 kernels.
+//! AVX-512 class, vector add/sub, the coefficient multiply,
+//! multiply-accumulate, and elementwise product run the AVX-512 kernels
+//! (eight complex elements per vector) and the remaining operations run the
+//! AVX2 kernels.
 //!
 //! The scalar loops canonicalize each loaded limb once and then run raw
 //! modular add/sub/mul on limbs known to be `< p`: one conditional subtract
@@ -129,6 +130,11 @@ pub(crate) fn add_assign(dst: &mut [u8], src: &[u8]) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if dst.len() >= crate::kernel::routing::QUAD_VECTOR_ADD_MIN_BYTES {
         match crate::kernel::quad_mersenne_add_token() {
+            #[cfg(feature = "simd512")]
+            QuadMersenneAddToken::V4(token) => {
+                crate::kernel::x86::quad_mersenne31::add_assign_avx512(token, dst, src);
+                return;
+            }
             QuadMersenneAddToken::V3(token) => {
                 crate::kernel::x86::quad_mersenne31::add_assign_avx2(token, dst, src);
                 return;
@@ -171,6 +177,11 @@ pub(crate) fn sub_assign(dst: &mut [u8], src: &[u8]) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if dst.len() >= crate::kernel::routing::QUAD_VECTOR_ADD_MIN_BYTES {
         match crate::kernel::quad_mersenne_add_token() {
+            #[cfg(feature = "simd512")]
+            QuadMersenneAddToken::V4(token) => {
+                crate::kernel::x86::quad_mersenne31::sub_assign_avx512(token, dst, src);
+                return;
+            }
             QuadMersenneAddToken::V3(token) => {
                 crate::kernel::x86::quad_mersenne31::sub_assign_avx2(token, dst, src);
                 return;
@@ -470,6 +481,11 @@ pub(crate) fn add_assign_scalar(dst: &mut [u8], value: Elem<QuadMersenne31>) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if dst.len() >= crate::kernel::routing::QUAD_VECTOR_ADD_MIN_BYTES {
         match crate::kernel::quad_mersenne_add_token() {
+            #[cfg(feature = "simd512")]
+            QuadMersenneAddToken::V4(token) => {
+                crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx512(token, dst, value);
+                return;
+            }
             QuadMersenneAddToken::V3(token) => {
                 crate::kernel::x86::quad_mersenne31::add_assign_scalar_avx2(token, dst, value);
                 return;
@@ -499,6 +515,11 @@ pub(crate) fn sub_assign_scalar(dst: &mut [u8], value: Elem<QuadMersenne31>) {
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     if dst.len() >= crate::kernel::routing::QUAD_VECTOR_ADD_MIN_BYTES {
         match crate::kernel::quad_mersenne_add_token() {
+            #[cfg(feature = "simd512")]
+            QuadMersenneAddToken::V4(token) => {
+                crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx512(token, dst, value);
+                return;
+            }
             QuadMersenneAddToken::V3(token) => {
                 crate::kernel::x86::quad_mersenne31::sub_assign_scalar_avx2(token, dst, value);
                 return;

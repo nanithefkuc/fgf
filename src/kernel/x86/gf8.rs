@@ -39,6 +39,7 @@ mod rows;
 mod ssse3;
 
 pub(crate) use avx2::{mul_add_gather_avx2_validated, multiply_vectors_avx2};
+pub(super) use ssse3::hxor_128_to_u8;
 pub(crate) use ssse3::multiply_vectors_ssse3;
 
 #[cfg(any(test, feature = "internals"))]
@@ -47,19 +48,28 @@ pub use avx2::{
     dot_product_avx2, mul_add_avx2, mul_add_matrix_avx2_with, mul_add_scatter_avx2,
     mul_assign_avx2, mul_elementwise_assign_avx2, mul_elementwise_avx2, mul_into_avx2,
 };
+#[cfg(all(feature = "simd512", any(test, feature = "internals")))]
+pub use avx512::mul_add_avx512;
+#[cfg(feature = "simd512")]
+pub(crate) use avx512::mul_add_avx512_raw;
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    dot_product_avx512, mul_add_avx512, mul_add_gather_avx512, mul_add_matrix_at_avx512_with,
+    div_elementwise_assign_avx512, div_elementwise_into_avx512, dot_product_avx512,
+    inv_assign_avx512, inv_into_avx512, mul_add_gather_avx512, mul_add_matrix_at_avx512_with,
     mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with, mul_add_scatter_avx512,
     mul_assign_avx512, mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
     mul_into_matrix_at_avx512_with, mul_into_matrix_avx512_with, mul_into_matrix_rows_avx512_with,
 };
+#[cfg(any(test, feature = "internals"))]
+pub use gfni::mul_add_gfni;
+#[cfg(feature = "simd")]
+pub(crate) use gfni::mul_add_gfni_raw;
 pub use gfni::{
-    dot_product_gfni, horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni,
-    mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
-    mul_add_scatter_gfni, mul_assign_gfni, mul_elementwise_assign_gfni, mul_elementwise_gfni,
-    mul_into_gfni, mul_into_matrix_at_gfni_with, mul_into_matrix_gfni_with,
-    mul_into_matrix_rows_gfni_with,
+    div_elementwise_assign_gfni, div_elementwise_into_gfni, dot_product_gfni, horner_lanes_gfni,
+    inv_assign_gfni, inv_into_gfni, mul_add_gather_gfni, mul_add_matrix_at_gfni_with,
+    mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with, mul_add_scatter_gfni, mul_assign_gfni,
+    mul_elementwise_assign_gfni, mul_elementwise_gfni, mul_into_gfni, mul_into_matrix_at_gfni_with,
+    mul_into_matrix_gfni_with, mul_into_matrix_rows_gfni_with,
 };
 #[cfg(test)]
 pub(crate) use rows::MATRIX_PREFETCH_MIN;

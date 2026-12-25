@@ -1,0 +1,32 @@
+{
+  "schema": "fgf-hosts/1",
+  "order": ["willow-cove", "golden-cove"],
+  "hosts": {
+    "willow-cove": {
+      "label": "Willow Cove",
+      "microarchitecture": "Tiger Lake (Willow Cove)",
+      "cpu": "Intel Core i5-1135G7",
+      "native_tier": "v4x",
+      "os": "Linux 7.2.7-arch1-1",
+      "pinned_core": 3,
+      "profile": "precision"
+    },
+    "golden-cove": {
+      "label": "Golden Cove",
+      "microarchitecture": "Alder Lake P-core (Golden Cove)",
+      "cpu": "Intel Core i7-12700K",
+      "native_tier": "v3_gfni_crypto",
+      "os": "Linux 7.2.6-1-cachyos",
+      "pinned_core": 8,
+      "profile": "precision"
+    }
+  },
+  "unverified": [
+    {
+      "label": "ARMv9-A (aarch64)",
+      "cpu": "-",
+      "native_tier": "scalar (portable in 4.x)",
+      "note": "NEON/SVE2 host unreachable during measurement"
+    }
+  ]
+}

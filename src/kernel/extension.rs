@@ -78,6 +78,27 @@ where
     }
 
     #[inline]
+    fn add_gather_slices(proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::add_gather_slices::<Self>(
+            proof, dst, srcs,
+        );
+    }
+
+    #[inline]
+    fn sub_gather_slices(proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_gather_slices::<Self>(
+            proof, dst, srcs,
+        );
+    }
+
+    #[inline]
+    fn sub_gather_offsets(proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_gather_offsets::<Self>(
+            proof, region, dst, offsets,
+        );
+    }
+
+    #[inline]
     fn sub_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::sub_assign::<Self>(proof, dst, src);
     }
@@ -409,6 +430,30 @@ where
     }
 
     #[inline]
+    fn inv_into(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::inv_into::<Self>(proof, dst, src);
+    }
+
+    #[inline]
+    fn inv_assign(proof: RawDispatch, dst: &mut [u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::inv_assign::<Self>(proof, dst);
+    }
+
+    #[inline]
+    fn div_elementwise_into(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::div_elementwise_into::<Self>(
+            proof, dst, a, b,
+        );
+    }
+
+    #[inline]
+    fn div_elementwise_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::div_elementwise_assign::<Self>(
+            proof, dst, src,
+        );
+    }
+
+    #[inline]
     fn dot_product(proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::dot_product::<Self>(proof, a, b)
     }
@@ -611,7 +656,7 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
 
     #[inline]
     fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        crate::kernel::xor(dst, src);
+        crate::kernel::bytes::xor_validated(dst, src);
     }
 
     #[inline]
@@ -625,8 +670,36 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
     }
 
     #[inline]
+    fn add_gather_slices<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        srcs: &[&[u8]],
+    ) {
+        crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+    }
+
+    #[inline]
+    fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        srcs: &[&[u8]],
+    ) {
+        crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+    }
+
+    #[inline]
+    fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        region: &[u8],
+        dst: &mut [u8],
+        offsets: &[u32],
+    ) {
+        crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+    }
+
+    #[inline]
     fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        crate::kernel::xor(dst, src);
+        crate::kernel::bytes::xor_validated(dst, src);
     }
 
     fn mul_add<F: StorageRow<B, D, Self>>(
@@ -850,6 +923,72 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
         b: &[u8],
     ) {
         scalar::mul_elementwise::<F>(dst, a, b);
+    }
+
+    fn inv_into<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        if is_fan_paar_byte::<F>() {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = crate::field::binary::tower::fanpaar8_inv(s);
+            }
+            return;
+        }
+        crate::kernel::fallback::inv_into::<F>(dst, src);
+    }
+
+    fn inv_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8]) {
+        if is_fan_paar_byte::<F>() {
+            for d in dst.iter_mut() {
+                *d = crate::field::binary::tower::fanpaar8_inv(*d);
+            }
+            return;
+        }
+        crate::kernel::fallback::inv_assign::<F>(dst);
+    }
+
+    fn div_elementwise_into<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        a: &[u8],
+        b: &[u8],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            const DIV_CHUNK_BYTES: usize = 4096;
+            for ((d_chunk, a_chunk), b_chunk) in dst
+                .chunks_mut(DIV_CHUNK_BYTES)
+                .zip(a.chunks(DIV_CHUNK_BYTES))
+                .zip(b.chunks(DIV_CHUNK_BYTES))
+            {
+                for (d, &b_byte) in d_chunk.iter_mut().zip(b_chunk) {
+                    *d = crate::field::binary::tower::fanpaar8_inv(b_byte);
+                }
+                Self::mul_elementwise_assign::<F>(RawDispatch, d_chunk, a_chunk);
+            }
+            return;
+        }
+        crate::kernel::fallback::div_elementwise_into::<F>(dst, a, b);
+    }
+
+    fn div_elementwise_assign<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        src: &[u8],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            const DIV_CHUNK_BYTES: usize = 4096;
+            let mut tmp = [0u8; DIV_CHUNK_BYTES];
+            for (d_chunk, s_chunk) in dst
+                .chunks_mut(DIV_CHUNK_BYTES)
+                .zip(src.chunks(DIV_CHUNK_BYTES))
+            {
+                let n = s_chunk.len();
+                for (t, &s_byte) in tmp[..n].iter_mut().zip(s_chunk) {
+                    *t = crate::field::binary::tower::fanpaar8_inv(s_byte);
+                }
+                Self::mul_elementwise_assign::<F>(RawDispatch, d_chunk, &tmp[..n]);
+            }
+            return;
+        }
+        crate::kernel::fallback::div_elementwise_assign::<F>(dst, src);
     }
 
     #[cfg(feature = "alloc")]
@@ -1165,6 +1304,10 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         if is_quad_mersenne::<F>() {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             match crate::kernel::quad_mersenne_add_token() {
+                #[cfg(feature = "simd512")]
+                crate::kernel::QuadMersenneAddToken::V4(token) => {
+                    return crate::kernel::x86::mersenne31::is_zero_avx2(token.v3(), row);
+                }
                 crate::kernel::QuadMersenneAddToken::V3(token) => {
                     return crate::kernel::x86::mersenne31::is_zero_avx2(token, row);
                 }
@@ -1181,6 +1324,10 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         if is_quad_mersenne::<F>() {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             match crate::kernel::quad_mersenne_add_token() {
+                #[cfg(feature = "simd512")]
+                crate::kernel::QuadMersenneAddToken::V4(token) => {
+                    return crate::kernel::x86::mersenne31::is_equal_avx2(token.v3(), left, right);
+                }
                 crate::kernel::QuadMersenneAddToken::V3(token) => {
                     return crate::kernel::x86::mersenne31::is_equal_avx2(token, left, right);
                 }
@@ -1197,6 +1344,13 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         if is_quad_mersenne::<F>() {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             match crate::kernel::quad_mersenne_add_token() {
+                #[cfg(feature = "simd512")]
+                crate::kernel::QuadMersenneAddToken::V4(token) => {
+                    return crate::kernel::x86::mersenne31::canonicalize_assign_avx2(
+                        token.v3(),
+                        dst,
+                    );
+                }
                 crate::kernel::QuadMersenneAddToken::V3(token) => {
                     return crate::kernel::x86::mersenne31::canonicalize_assign_avx2(token, dst);
                 }

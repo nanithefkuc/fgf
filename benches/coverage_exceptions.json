@@ -504,7 +504,7 @@
       ]
     },
     {
-      "key": "src/ops/recip.rs::CHUNK_ELEMS",
+      "key": "src/kernel/fallback.rs::RECIP_CHUNK_ELEMS",
       "class": "unmapped_arcane",
       "reason": "some sites have no compiler mapping; every mapped site passed; the cited batch-inversion cells stage 64-element chunks on both registered fields",
       "straddling_cells": [

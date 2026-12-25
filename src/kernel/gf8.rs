@@ -48,6 +48,7 @@ use crate::kernel::x86;
 /// Two table reads and two XORs per byte, versus a log/antilog pair with a
 /// modular reduction. Also the tail handler for every vector kernel, which is
 /// why it takes the already-built table rather than a coefficient.
+#[inline]
 pub fn mul_add_nibble(dst: &mut [u8], table: &impl NibbleTable, src: &[u8]) {
     debug_assert_eq!(dst.len(), src.len());
     let (lo, hi) = table.halves();
@@ -57,6 +58,7 @@ pub fn mul_add_nibble(dst: &mut [u8], table: &impl NibbleTable, src: &[u8]) {
 }
 
 /// `dst *= coeff` via split-nibble lookup.
+#[inline]
 pub fn mul_assign_nibble(dst: &mut [u8], table: &impl NibbleTable) {
     let (lo, hi) = table.halves();
     for d in dst.iter_mut() {
@@ -68,6 +70,7 @@ pub fn mul_assign_nibble(dst: &mut [u8], table: &impl NibbleTable) {
 ///
 /// Tail handler for the fused out-of-place kernels, mirroring
 /// [`mul_add_nibble`].
+#[inline]
 pub fn mul_into_nibble(dst: &mut [u8], table: &impl NibbleTable, src: &[u8]) {
     debug_assert_eq!(dst.len(), src.len());
     let (lo, hi) = table.halves();
@@ -380,7 +383,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
 
     #[inline]
     fn add_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        crate::kernel::xor(dst, src);
+        crate::kernel::bytes::xor_validated(dst, src);
     }
 
     #[inline]
@@ -389,161 +392,201 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
     }
 
     #[inline]
-    fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-        crate::kernel::xor(dst, src);
+    fn add_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
     }
 
+    #[inline]
+    fn sub_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+    }
+
+    #[inline]
+    fn sub_gather_offsets(_proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]) {
+        crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+    }
+
+    #[inline]
+    fn sub_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        crate::kernel::bytes::xor_validated(dst, src);
+    }
+
+    #[inline]
     fn mul_add(_proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared, src: &[u8]) {
         if const { !R::DESCRIPTION.is_polynomial_root() } {
             let coeff = <Elem<FiniteField<2, 8, R>>>::from_raw(coeff.table.coeff);
             return scalar::mul_add::<FiniteField<2, 8, R>>(dst, coeff, src);
         }
-        let strategy = row_strategy::<R>();
-        #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-        let strategy = if strategy == Gf8Strategy::Avx512
-            && dst.len() < crate::kernel::routing::GF8_MUL_ADD_AVX512_MIN
-        {
-            Gf8Strategy::Gfni
-        } else {
-            strategy
-        };
-        match strategy {
-            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-            Gf8Strategy::Avx512 => {
-                x86::gf8::mul_add_avx512(crate::kernel::x86_v4x_token(), dst, *coeff, src);
-            }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Gfni => {
-                if R::AES_NATIVE {
-                    x86::gf8::mul_add_gfni::<true>(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        *coeff,
-                        src,
-                    );
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        match crate::kernel::x86_proof() {
+            #[cfg(feature = "simd512")]
+            crate::kernel::X86Proof::V4x(token) => {
+                if dst.len() < crate::kernel::routing::GF8_MUL_ADD_AVX512_MIN {
+                    if R::AES_NATIVE {
+                        x86::gf8::mul_add_gfni_raw::<true>(
+                            token.v3_gfni_crypto(),
+                            dst,
+                            u64::from(coeff.byte()),
+                            src,
+                        );
+                    } else {
+                        x86::gf8::mul_add_gfni_raw::<false>(
+                            token.v3_gfni_crypto(),
+                            dst,
+                            coeff.affine,
+                            src,
+                        );
+                    }
                 } else {
-                    x86::gf8::mul_add_gfni::<false>(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        *coeff,
-                        src,
-                    );
+                    x86::gf8::mul_add_avx512_raw(token, dst, coeff.affine, src);
                 }
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 => {
-                x86::gf8::mul_add_avx2(crate::kernel::x86_v3_token(), dst, coeff.table, src);
+            crate::kernel::X86Proof::V3GfniCrypto(token) => {
+                if R::AES_NATIVE {
+                    x86::gf8::mul_add_gfni_raw::<true>(token, dst, u64::from(coeff.byte()), src);
+                } else {
+                    x86::gf8::mul_add_gfni_raw::<false>(token, dst, coeff.affine, src);
+                }
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Ssse3 => {
-                x86::gf8::mul_add_ssse3(crate::kernel::x86_v2_token(), dst, coeff.table, src);
+            crate::kernel::X86Proof::V3(token) => {
+                x86::gf8::mul_add_avx2(token, dst, coeff.table, src);
             }
-            _ => mul_add_nibble(dst, coeff.table, src),
+            crate::kernel::X86Proof::V2(token) => {
+                x86::gf8::mul_add_ssse3(token, dst, coeff.table, src);
+            }
+            crate::kernel::X86Proof::Scalar => mul_add_nibble(dst, coeff.table, src),
         }
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+        mul_add_nibble(dst, coeff.table, src);
     }
 
+    #[inline]
+    fn mul_add_elem(_proof: RawDispatch, dst: &mut [u8], coeff: Elem<Self>, src: &[u8]) {
+        if const { !R::DESCRIPTION.is_polynomial_root() } {
+            return scalar::mul_add::<FiniteField<2, 8, R>>(dst, coeff, src);
+        }
+        let raw = coeff.to_raw();
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        match crate::kernel::x86_proof() {
+            #[cfg(feature = "simd512")]
+            crate::kernel::X86Proof::V4x(token) => {
+                if dst.len() < crate::kernel::routing::GF8_MUL_ADD_AVX512_MIN {
+                    if R::AES_NATIVE {
+                        x86::gf8::mul_add_gfni_raw::<true>(
+                            token.v3_gfni_crypto(),
+                            dst,
+                            u64::from(raw),
+                            src,
+                        );
+                    } else {
+                        x86::gf8::mul_add_gfni_raw::<false>(
+                            token.v3_gfni_crypto(),
+                            dst,
+                            R::AFFINE[raw as usize],
+                            src,
+                        );
+                    }
+                } else {
+                    x86::gf8::mul_add_avx512_raw(token, dst, R::AFFINE[raw as usize], src);
+                }
+            }
+            crate::kernel::X86Proof::V3GfniCrypto(token) => {
+                if R::AES_NATIVE {
+                    x86::gf8::mul_add_gfni_raw::<true>(token, dst, u64::from(raw), src);
+                } else {
+                    x86::gf8::mul_add_gfni_raw::<false>(token, dst, R::AFFINE[raw as usize], src);
+                }
+            }
+            crate::kernel::X86Proof::V3(token) => {
+                x86::gf8::mul_add_avx2(token, dst, &R::SCALE[raw as usize], src);
+            }
+            crate::kernel::X86Proof::V2(token) => {
+                x86::gf8::mul_add_ssse3(token, dst, &R::SCALE[raw as usize], src);
+            }
+            crate::kernel::X86Proof::Scalar => {
+                mul_add_nibble(dst, &R::SCALE[raw as usize], src);
+            }
+        }
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+        mul_add_nibble(dst, &R::SCALE[raw as usize], src);
+    }
+
+    #[inline]
     fn mul_assign(_proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared) {
         if const { !R::DESCRIPTION.is_polynomial_root() } {
             let coeff = <Elem<FiniteField<2, 8, R>>>::from_raw(coeff.table.coeff);
             return scalar::mul_assign::<FiniteField<2, 8, R>>(dst, coeff);
         }
-        match row_strategy::<R>() {
-            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-            Gf8Strategy::Avx512 => {
-                x86::gf8::mul_assign_avx512(crate::kernel::x86_v4x_token(), dst, *coeff);
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        match crate::kernel::x86_proof() {
+            #[cfg(feature = "simd512")]
+            crate::kernel::X86Proof::V4x(token) => {
+                x86::gf8::mul_assign_avx512(token, dst, *coeff);
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Gfni => {
+            crate::kernel::X86Proof::V3GfniCrypto(token) => {
                 // The affine in-place form selects the nibble shuffle for
                 // long buffers; the native AES multiply leads at every size.
                 if R::AES_NATIVE {
-                    x86::gf8::mul_assign_gfni::<true>(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        *coeff,
-                    );
+                    x86::gf8::mul_assign_gfni::<true>(token, dst, *coeff);
                 } else if dst.len() >= crate::kernel::routing::GF8_NIBBLE_MUL_ASSIGN_MIN {
-                    x86::gf8::mul_assign_avx2(crate::kernel::x86_v3_token(), dst, coeff.table);
+                    x86::gf8::mul_assign_avx2(token.v3(), dst, coeff.table);
                 } else {
-                    x86::gf8::mul_assign_gfni::<false>(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        *coeff,
-                    );
+                    x86::gf8::mul_assign_gfni::<false>(token, dst, *coeff);
                 }
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 => {
-                x86::gf8::mul_assign_avx2(crate::kernel::x86_v3_token(), dst, coeff.table);
+            crate::kernel::X86Proof::V3(token) => {
+                x86::gf8::mul_assign_avx2(token, dst, coeff.table);
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Ssse3 => {
-                x86::gf8::mul_assign_ssse3(crate::kernel::x86_v2_token(), dst, coeff.table);
+            crate::kernel::X86Proof::V2(token) => {
+                x86::gf8::mul_assign_ssse3(token, dst, coeff.table);
             }
-            _ => mul_assign_nibble(dst, coeff.table),
+            crate::kernel::X86Proof::Scalar => mul_assign_nibble(dst, coeff.table),
         }
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+        mul_assign_nibble(dst, coeff.table);
     }
 
+    #[inline]
     fn mul_into(_proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared, src: &[u8]) {
         if const { !R::DESCRIPTION.is_polynomial_root() } {
             let coeff = <Elem<FiniteField<2, 8, R>>>::from_raw(coeff.table.coeff);
             dst.copy_from_slice(src);
             return scalar::mul_assign::<FiniteField<2, 8, R>>(dst, coeff);
         }
-        match row_strategy::<R>() {
-            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-            Gf8Strategy::Avx512 => {
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        match crate::kernel::x86_proof() {
+            #[cfg(feature = "simd512")]
+            crate::kernel::X86Proof::V4x(token) => {
                 // Past the streaming threshold the destination will not be
                 // read back soon: the AVX2 non-temporal body owns that shape.
                 // Below it the 64-byte temporal form leads.
                 if crate::kernel::x86::wants_nt_store(dst.len()) {
                     if R::AES_NATIVE {
-                        x86::gf8::mul_into_gfni::<true>(
-                            crate::kernel::x86_v3_gfni_token(),
-                            dst,
-                            *coeff,
-                            src,
-                        );
+                        x86::gf8::mul_into_gfni::<true>(token.v3_gfni_crypto(), dst, *coeff, src);
                     } else {
-                        x86::gf8::mul_into_gfni::<false>(
-                            crate::kernel::x86_v3_gfni_token(),
-                            dst,
-                            *coeff,
-                            src,
-                        );
+                        x86::gf8::mul_into_gfni::<false>(token.v3_gfni_crypto(), dst, *coeff, src);
                     }
                 } else {
-                    x86::gf8::mul_into_avx512(crate::kernel::x86_v4x_token(), dst, *coeff, src);
+                    x86::gf8::mul_into_avx512(token, dst, *coeff, src);
                 }
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Gfni => {
+            crate::kernel::X86Proof::V3GfniCrypto(token) => {
                 if R::AES_NATIVE {
-                    x86::gf8::mul_into_gfni::<true>(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        *coeff,
-                        src,
-                    );
+                    x86::gf8::mul_into_gfni::<true>(token, dst, *coeff, src);
                 } else {
-                    x86::gf8::mul_into_gfni::<false>(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        *coeff,
-                        src,
-                    );
+                    x86::gf8::mul_into_gfni::<false>(token, dst, *coeff, src);
                 }
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Avx2 => {
-                x86::gf8::mul_into_avx2(crate::kernel::x86_v3_token(), dst, coeff.table, src);
+            crate::kernel::X86Proof::V3(token) => {
+                x86::gf8::mul_into_avx2(token, dst, coeff.table, src);
             }
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            Gf8Strategy::Ssse3 => {
-                x86::gf8::mul_into_ssse3(crate::kernel::x86_v2_token(), dst, coeff.table, src);
+            crate::kernel::X86Proof::V2(token) => {
+                x86::gf8::mul_into_ssse3(token, dst, coeff.table, src);
             }
-            _ => mul_into_nibble(dst, coeff.table, src),
+            crate::kernel::X86Proof::Scalar => mul_into_nibble(dst, coeff.table, src),
         }
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
+        mul_into_nibble(dst, coeff.table, src);
     }
 
     fn mul_add_scatter(
@@ -1639,6 +1682,7 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
         }
     }
 
+    #[inline]
     fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
         if const { !R::DESCRIPTION.is_polynomial_root() } {
             return scalar::dot_product::<Self>(a, b);
@@ -1758,5 +1802,499 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
             Self::mul_elementwise_assign(RawDispatch, dst, points);
             Self::add_assign_scalar(RawDispatch, dst, &Self::prepare(RawDispatch, value));
         }
+    }
+
+    fn inv_into(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        let Some(tables) = R::LOG_EXP else {
+            crate::kernel::fallback::inv_into::<Self>(dst, src);
+            return;
+        };
+        let inv_table = tables.inv_table();
+        if const { R::DESCRIPTION.is_polynomial_root() } {
+            match row_strategy::<R>() {
+                #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+                Gf8Strategy::Avx512 => {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_into_avx512::<true>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            src,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_into_avx512::<false>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            src,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Gf8Strategy::Gfni => {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_into_gfni::<true>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            src,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_into_gfni::<false>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            src,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = inv_table[s as usize];
+        }
+    }
+
+    fn inv_assign(_proof: RawDispatch, dst: &mut [u8]) {
+        let Some(tables) = R::LOG_EXP else {
+            crate::kernel::fallback::inv_assign::<Self>(dst);
+            return;
+        };
+        let inv_table = tables.inv_table();
+        if const { R::DESCRIPTION.is_polynomial_root() } {
+            match row_strategy::<R>() {
+                #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+                Gf8Strategy::Avx512 => {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_assign_avx512::<true>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_assign_avx512::<false>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Gf8Strategy::Gfni => {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_assign_gfni::<true>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_assign_gfni::<false>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        for d in dst.iter_mut() {
+            *d = inv_table[*d as usize];
+        }
+    }
+
+    fn div_elementwise_into(_proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
+        let Some(tables) = R::LOG_EXP else {
+            crate::kernel::fallback::div_elementwise_into::<Self>(dst, a, b);
+            return;
+        };
+        let inv_table = tables.inv_table();
+        if const { R::DESCRIPTION.is_polynomial_root() } {
+            match row_strategy::<R>() {
+                #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+                Gf8Strategy::Avx512 => {
+                    if R::AES_NATIVE {
+                        x86::gf8::div_elementwise_into_avx512::<true>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            a,
+                            b,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::div_elementwise_into_avx512::<false>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            a,
+                            b,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Gf8Strategy::Gfni => {
+                    if R::AES_NATIVE {
+                        x86::gf8::div_elementwise_into_gfni::<true>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            a,
+                            b,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::div_elementwise_into_gfni::<false>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            a,
+                            b,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        for ((d_chunk, a_chunk), b_chunk) in dst
+            .chunks_mut(DIV_CHUNK_BYTES)
+            .zip(a.chunks(DIV_CHUNK_BYTES))
+            .zip(b.chunks(DIV_CHUNK_BYTES))
+        {
+            for (d, &b_byte) in d_chunk.iter_mut().zip(b_chunk) {
+                *d = inv_table[b_byte as usize];
+            }
+            Self::mul_elementwise_assign(RawDispatch, d_chunk, a_chunk);
+        }
+    }
+
+    fn div_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        let Some(tables) = R::LOG_EXP else {
+            crate::kernel::fallback::div_elementwise_assign::<Self>(dst, src);
+            return;
+        };
+        let inv_table = tables.inv_table();
+        if const { R::DESCRIPTION.is_polynomial_root() } {
+            match row_strategy::<R>() {
+                #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+                Gf8Strategy::Avx512 => {
+                    if R::AES_NATIVE {
+                        x86::gf8::div_elementwise_assign_avx512::<true>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            src,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::div_elementwise_assign_avx512::<false>(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            src,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+                Gf8Strategy::Gfni => {
+                    if R::AES_NATIVE {
+                        x86::gf8::div_elementwise_assign_gfni::<true>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            src,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::div_elementwise_assign_gfni::<false>(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            src,
+                            aes_isomorphism::<R>(),
+                            R::REDUCTION_LOW,
+                            inv_table,
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let mut tmp = [0u8; DIV_CHUNK_BYTES];
+        for (d_chunk, s_chunk) in dst
+            .chunks_mut(DIV_CHUNK_BYTES)
+            .zip(src.chunks(DIV_CHUNK_BYTES))
+        {
+            let n = s_chunk.len();
+            for (t, &s_byte) in tmp[..n].iter_mut().zip(s_chunk) {
+                *t = inv_table[s_byte as usize];
+            }
+            Self::mul_elementwise_assign(RawDispatch, d_chunk, &tmp[..n]);
+        }
+    }
+}
+
+/// L1-resident staging chunk width for non-GFNI GF(2^8) elementwise division.
+const DIV_CHUNK_BYTES: usize = 4096;
+
+/// Minimum element count at which typed `Elem<F>` batch inversion stages
+/// through 64-byte stack chunks onto the GFNI/AVX-512 kernels.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+const BATCH_INV_SIMD_MIN: usize = 16;
+
+/// Stage 64-element chunks of `values` safely through `buf` into `inv_chunk`,
+/// handling any sub-[`BATCH_INV_SIMD_MIN`] remainder directly via `inv_table`.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+fn chunk_inv_assign<R: BinaryRepr<8>>(
+    values: &mut [Elem<FiniteField<2, 8, R>>],
+    inv_table: &[u8; 256],
+    mut inv_chunk: impl FnMut(&mut [u8]),
+) {
+    let mut buf = [0u8; 64];
+    let (chunks, rem) = values.as_chunks_mut::<64>();
+    for chunk in chunks {
+        for (slot, elem) in buf.iter_mut().zip(&*chunk) {
+            *slot = elem.raw;
+        }
+        inv_chunk(&mut buf);
+        for (elem, &byte) in chunk.iter_mut().zip(&buf) {
+            elem.raw = byte;
+        }
+    }
+    if rem.len() >= BATCH_INV_SIMD_MIN {
+        let len = rem.len();
+        for (slot, elem) in buf[..len].iter_mut().zip(&*rem) {
+            *slot = elem.raw;
+        }
+        inv_chunk(&mut buf[..len]);
+        for (elem, &byte) in rem.iter_mut().zip(&buf[..len]) {
+            elem.raw = byte;
+        }
+    } else {
+        for elem in rem {
+            elem.raw = inv_table[elem.raw as usize];
+        }
+    }
+}
+
+/// Stage 64-element chunks of `src` safely through stack buffers into
+/// `inv_chunk`, writing into `dst`, with a direct `inv_table` remainder.
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+fn chunk_inv_into<R: BinaryRepr<8>>(
+    dst: &mut [Elem<FiniteField<2, 8, R>>],
+    src: &[Elem<FiniteField<2, 8, R>>],
+    inv_table: &[u8; 256],
+    mut inv_chunk: impl FnMut(&mut [u8], &[u8]),
+) {
+    let mut in_buf = [0u8; 64];
+    let mut out_buf = [0u8; 64];
+    let (dchunks, drem) = dst.as_chunks_mut::<64>();
+    let (schunks, srem) = src.as_chunks::<64>();
+    for (dchunk, schunk) in dchunks.iter_mut().zip(schunks) {
+        for (slot, elem) in in_buf.iter_mut().zip(schunk) {
+            *slot = elem.raw;
+        }
+        inv_chunk(&mut out_buf, &in_buf);
+        for (elem, &byte) in dchunk.iter_mut().zip(&out_buf) {
+            elem.raw = byte;
+        }
+    }
+    if srem.len() >= BATCH_INV_SIMD_MIN {
+        let len = srem.len();
+        for (slot, elem) in in_buf[..len].iter_mut().zip(srem) {
+            *slot = elem.raw;
+        }
+        inv_chunk(&mut out_buf[..len], &in_buf[..len]);
+        for (elem, &byte) in drem.iter_mut().zip(&out_buf[..len]) {
+            elem.raw = byte;
+        }
+    } else {
+        for (d, s) in drem.iter_mut().zip(srem) {
+            d.raw = inv_table[s.raw as usize];
+        }
+    }
+}
+
+/// Batch-invert `values` in place for degree-eight binary presentations.
+///
+/// On polynomial presentations with GFNI/AVX-512 and at least
+/// [`BATCH_INV_SIMD_MIN`] elements, copies 64-element chunks safely through a
+/// `[u8; 64]` stack buffer into the dispatched reciprocal kernel (no `unsafe`,
+/// no transmute). All other paths use the direct 256-byte inverse table.
+pub(crate) fn batch_inv_assign<R: BinaryRepr<8>>(values: &mut [Elem<FiniteField<2, 8, R>>]) {
+    let Some(tables) = R::LOG_EXP else {
+        for elem in values {
+            *elem = elem.inv();
+        }
+        return;
+    };
+    let inv_table = tables.inv_table();
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if const { R::DESCRIPTION.is_polynomial_root() } && values.len() >= BATCH_INV_SIMD_MIN {
+        match row_strategy::<R>() {
+            #[cfg(feature = "simd512")]
+            Gf8Strategy::Avx512 => {
+                let token = crate::kernel::x86_v4x_token();
+                chunk_inv_assign::<R>(values, inv_table, |buf| {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_assign_avx512::<true>(
+                            token,
+                            buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_assign_avx512::<false>(
+                            token,
+                            buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                });
+                return;
+            }
+            Gf8Strategy::Gfni => {
+                let token = crate::kernel::x86_v3_gfni_token();
+                chunk_inv_assign::<R>(values, inv_table, |buf| {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_assign_gfni::<true>(
+                            token,
+                            buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_assign_gfni::<false>(
+                            token,
+                            buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                });
+                return;
+            }
+            _ => {}
+        }
+    }
+    for elem in values {
+        elem.raw = inv_table[elem.raw as usize];
+    }
+}
+
+/// Batch-invert `src` into `dst` for degree-eight binary presentations.
+///
+/// Mirrors [`batch_inv_assign`] using safe `[u8; 64]` stack chunks on
+/// GFNI/AVX-512 polynomial rows and the direct 256-byte inverse table on all
+/// other paths.
+pub(crate) fn batch_inv_into<R: BinaryRepr<8>>(
+    dst: &mut [Elem<FiniteField<2, 8, R>>],
+    src: &[Elem<FiniteField<2, 8, R>>],
+) {
+    let Some(tables) = R::LOG_EXP else {
+        for (d, s) in dst.iter_mut().zip(src) {
+            *d = s.inv();
+        }
+        return;
+    };
+    let inv_table = tables.inv_table();
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    if const { R::DESCRIPTION.is_polynomial_root() } && src.len() >= BATCH_INV_SIMD_MIN {
+        match row_strategy::<R>() {
+            #[cfg(feature = "simd512")]
+            Gf8Strategy::Avx512 => {
+                let token = crate::kernel::x86_v4x_token();
+                chunk_inv_into::<R>(dst, src, inv_table, |out_buf, in_buf| {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_into_avx512::<true>(
+                            token,
+                            out_buf,
+                            in_buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_into_avx512::<false>(
+                            token,
+                            out_buf,
+                            in_buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                });
+                return;
+            }
+            Gf8Strategy::Gfni => {
+                let token = crate::kernel::x86_v3_gfni_token();
+                chunk_inv_into::<R>(dst, src, inv_table, |out_buf, in_buf| {
+                    if R::AES_NATIVE {
+                        x86::gf8::inv_into_gfni::<true>(
+                            token,
+                            out_buf,
+                            in_buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    } else {
+                        x86::gf8::inv_into_gfni::<false>(
+                            token,
+                            out_buf,
+                            in_buf,
+                            R::AES_MAP_FORWARD,
+                            R::AES_MAP_INVERSE,
+                            inv_table,
+                        );
+                    }
+                });
+                return;
+            }
+            _ => {}
+        }
+    }
+    for (d, s) in dst.iter_mut().zip(src) {
+        d.raw = inv_table[s.raw as usize];
     }
 }

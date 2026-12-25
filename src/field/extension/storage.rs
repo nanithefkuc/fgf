@@ -212,6 +212,37 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         offsets: &[u32],
     );
 
+    /// `KernelDispatch::add_gather_slices`.
+    #[inline]
+    fn add_gather_slices<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        srcs: &[&[u8]],
+    ) {
+        crate::kernel::fallback::add_gather_slices::<F>(dst, srcs);
+    }
+
+    /// `KernelDispatch::sub_gather_slices`.
+    #[inline]
+    fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        srcs: &[&[u8]],
+    ) {
+        crate::kernel::fallback::sub_gather_slices::<F>(dst, srcs);
+    }
+
+    /// `KernelDispatch::sub_gather_offsets`.
+    #[inline]
+    fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        region: &[u8],
+        dst: &mut [u8],
+        offsets: &[u32],
+    ) {
+        crate::kernel::fallback::sub_gather_offsets::<F>(region, dst, offsets);
+    }
+
     /// `KernelDispatch::sub_assign`.
     fn sub_assign<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
@@ -490,6 +521,35 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         dst: &mut [u8],
         src: &[u8],
     );
+
+    /// `KernelDispatch::inv_into`.
+    fn inv_into<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        crate::kernel::fallback::inv_into::<F>(dst, src);
+    }
+
+    /// `KernelDispatch::inv_assign`.
+    fn inv_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8]) {
+        crate::kernel::fallback::inv_assign::<F>(dst);
+    }
+
+    /// `KernelDispatch::div_elementwise_into`.
+    fn div_elementwise_into<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        a: &[u8],
+        b: &[u8],
+    ) {
+        crate::kernel::fallback::div_elementwise_into::<F>(dst, a, b);
+    }
+
+    /// `KernelDispatch::div_elementwise_assign`.
+    fn div_elementwise_assign<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        src: &[u8],
+    ) {
+        crate::kernel::fallback::div_elementwise_assign::<F>(dst, src);
+    }
 
     /// `KernelDispatch::dot_product`.
     fn dot_product<F: StorageRow<B, D, Self>>(proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<F>;

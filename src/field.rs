@@ -70,6 +70,32 @@ mod private {
         }
         /// Raw multiplicative inverse. Maps zero to zero by convention.
         fn inv_raw(value: Raw) -> Raw;
+        /// Batch-inverts `values` in place, mapping zero to zero.
+        ///
+        /// Callers guarantee `scratch.len() >= values.len()`. The default uses
+        /// Montgomery's trick with `scratch` holding running prefix products.
+        fn batch_invert_assign_raw(
+            values: &mut [super::Elem<Self>],
+            scratch: &mut [super::Elem<Self>],
+        ) where
+            Self: Field,
+        {
+            super::montgomery_batch_invert_assign(values, scratch);
+        }
+        /// Batch-inverts `src` into `dst`, mapping zero to zero.
+        ///
+        /// Callers guarantee `dst.len() == src.len()` and
+        /// `scratch.len() >= src.len()`. The default uses Montgomery's trick
+        /// with `scratch` holding running prefix products.
+        fn batch_invert_into_raw(
+            dst: &mut [super::Elem<Self>],
+            src: &[super::Elem<Self>],
+            scratch: &mut [super::Elem<Self>],
+        ) where
+            Self: Field,
+        {
+            super::montgomery_batch_invert_into(dst, src, scratch);
+        }
     }
 
     /// The selected multiplicative generator of a field row.
@@ -164,6 +190,73 @@ mod private {
             Self: Field;
     }
 }
+/// Montgomery batch inversion in place over `Elem<F>` slices, mapping zero
+/// to zero. Callers must ensure `scratch.len() >= values.len()`.
+pub(crate) fn montgomery_batch_invert_assign<F: Field>(
+    values: &mut [Elem<F>],
+    scratch: &mut [Elem<F>],
+) {
+    let count = values.len();
+    let scratch = &mut scratch[..count];
+
+    // Forward pass: `scratch[i]` holds the product of every nonzero entry
+    // before `i`; zero entries leave the running product unchanged.
+    let mut acc = Elem::<F>::ONE;
+    for (slot, value) in scratch.iter_mut().zip(&*values) {
+        *slot = acc;
+        if !value.is_zero() {
+            acc = acc.mul(*value);
+        }
+    }
+
+    // One inversion of the whole nonzero batch product. An all-zero input
+    // leaves `acc` at one, every entry below still reads zero, and the
+    // backward pass reads `values[i]` before overwriting it.
+    let mut inv_acc = acc.inv();
+    for index in (0..count).rev() {
+        let value = values[index];
+        if value.is_zero() {
+            values[index] = Elem::<F>::ZERO;
+        } else {
+            values[index] = scratch[index].mul(inv_acc);
+            inv_acc = inv_acc.mul(value);
+        }
+    }
+}
+
+/// Montgomery batch inversion out of place over `Elem<F>` slices, mapping zero
+/// to zero. Callers must ensure `dst.len() == src.len()` and
+/// `scratch.len() >= src.len()`.
+pub(crate) fn montgomery_batch_invert_into<F: Field>(
+    dst: &mut [Elem<F>],
+    src: &[Elem<F>],
+    scratch: &mut [Elem<F>],
+) {
+    let count = src.len();
+    let scratch = &mut scratch[..count];
+
+    // Forward pass over the source; the prefix products stage in `scratch`
+    // and the source is read again on the way out.
+    let mut acc = Elem::<F>::ONE;
+    for (slot, value) in scratch.iter_mut().zip(src) {
+        *slot = acc;
+        if !value.is_zero() {
+            acc = acc.mul(*value);
+        }
+    }
+
+    let mut inv_acc = acc.inv();
+    for index in (0..count).rev() {
+        let value = src[index];
+        if value.is_zero() {
+            dst[index] = Elem::<F>::ZERO;
+        } else {
+            dst[index] = scratch[index].mul(inv_acc);
+            inv_acc = inv_acc.mul(value);
+        }
+    }
+}
+
 /// Checks a residue against the characteristic before narrowing.
 ///
 /// Returns `value` when it names an element of the prime subfield and

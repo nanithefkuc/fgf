@@ -322,6 +322,7 @@ case "${cmd}" in
         ;;
     benchmark-check)
         python3 -m unittest discover -s benches -p 'test_*.py'
+        python3 benches/publish.py --verify
         bin=$(cargo build --profile test --all-features --bench surfaces --message-format=json-render-diagnostics \
             | jq -rs '[.[] | select(.executable != null) | .executable] | last')
         scratch=$(mktemp -d)

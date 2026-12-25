@@ -26,6 +26,78 @@ pub const fn reduce(x: u32) -> u32 {
     if s >= MODULUS { s - MODULUS } else { s }
 }
 
+/// Adds two canonical lanes `0..p`.
+#[inline]
+#[must_use]
+const fn add_canonical(a: u32, b: u32) -> u32 {
+    let sum = a + b;
+    if sum >= MODULUS { sum - MODULUS } else { sum }
+}
+
+/// Subtracts two canonical lanes `0..p`.
+#[inline]
+#[must_use]
+const fn sub_canonical(a: u32, b: u32) -> u32 {
+    let (diff, borrow) = a.overflowing_sub(b);
+    if borrow {
+        diff.wrapping_add(MODULUS)
+    } else {
+        diff
+    }
+}
+
+/// Negates a canonical lane `0..p`, mapping zero to zero.
+#[inline]
+#[must_use]
+const fn neg_canonical(a: u32) -> u32 {
+    if a == 0 { 0 } else { MODULUS - a }
+}
+
+/// Multiplies two canonical lanes `0..p` without branches or conditional moves.
+///
+/// For `0 <= a, b < p = 2^31 - 1`, `lo + hi <= 2p - 3` and `lo + hi != p`
+/// (since `p` is prime and cannot divide `a * b` unless `a == 0` or `b == 0`,
+/// which gives `lo + hi == 0`). Thus folding bit 31 back with `+ 1` is exact.
+#[inline]
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+pub(crate) const fn mul_canonical(a: u32, b: u32) -> u32 {
+    let product = a as u64 * b as u64;
+    let lo = (product as u32) & MODULUS;
+    let hi = (product >> 31) as u32;
+    let s = lo + hi;
+    (s & MODULUS) + (s >> 31)
+}
+
+/// Squares a canonical lane `n` times.
+#[inline]
+#[must_use]
+const fn sq_n(mut x: u32, n: u32) -> u32 {
+    let mut i = 0;
+    while i < n {
+        x = mul_canonical(x, x);
+        i += 1;
+    }
+    x
+}
+
+/// Multiplicative inverse of a canonical lane via a fixed 38-multiply
+/// addition chain for `p - 2 = 2^31 - 3 = (2^29 - 1) * 4 + 1`.
+///
+/// Maps zero to zero naturally because every intermediate product is zero.
+#[inline]
+#[must_use]
+const fn inv_canonical(x: u32) -> u32 {
+    let x2 = mul_canonical(mul_canonical(x, x), x); // 2^2 - 1
+    let x3 = mul_canonical(mul_canonical(x2, x2), x); // 2^3 - 1
+    let x6 = mul_canonical(sq_n(x3, 3), x3); // 2^6 - 1
+    let x7 = mul_canonical(mul_canonical(x6, x6), x); // 2^7 - 1
+    let x14 = mul_canonical(sq_n(x7, 7), x7); // 2^14 - 1
+    let x15 = mul_canonical(mul_canonical(x14, x14), x); // 2^15 - 1
+    let x29 = mul_canonical(sq_n(x15, 14), x14); // 2^29 - 1
+    mul_canonical(sq_n(x29, 2), x) // 2^31 - 3
+}
+
 /// The Mersenne fold presentation of GF(2^31 − 1).
 ///
 /// One canonical `u32` per element, reduced with `2^31 ≡ 1`. Field
@@ -91,38 +163,27 @@ impl super::private::RawArithmetic<u32> for Mersenne31 {
 
     #[inline]
     fn add_raw(left: u32, right: u32) -> u32 {
-        let sum = reduce(left) + reduce(right);
-        if sum >= MODULUS { sum - MODULUS } else { sum }
+        add_canonical(left, right)
     }
 
     #[inline]
     fn sub_raw(left: u32, right: u32) -> u32 {
-        let sum = reduce(left) + (MODULUS - reduce(right));
-        if sum >= MODULUS { sum - MODULUS } else { sum }
+        sub_canonical(left, right)
     }
 
     #[inline]
     fn neg_raw(value: u32) -> u32 {
-        let reduced = reduce(value);
-        if reduced == 0 { 0 } else { MODULUS - reduced }
+        neg_canonical(value)
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     fn mul_raw(left: u32, right: u32) -> u32 {
-        let product = reduce(left) as u64 * reduce(right) as u64;
-        let lo = (product as u32) & MODULUS;
-        let hi = (product >> 31) as u32;
-        reduce(lo + hi)
+        mul_canonical(left, right)
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     fn inv_raw(value: u32) -> u32 {
-        if reduce(value) == 0 {
-            return 0;
-        }
-        super::powmod(reduce(value) as u64, (MODULUS - 2) as u64, MODULUS as u64) as u32
+        inv_canonical(reduce(value))
     }
 }
 
@@ -270,9 +331,8 @@ impl Elem<Mersenne31> {
     #[inline]
     #[must_use]
     pub const fn add(self, rhs: Self) -> Self {
-        let sum = reduce(self.raw) + reduce(rhs.raw);
         Elem {
-            raw: if sum >= MODULUS { sum - MODULUS } else { sum },
+            raw: add_canonical(self.raw, rhs.raw),
         }
     }
 
@@ -280,9 +340,8 @@ impl Elem<Mersenne31> {
     #[inline]
     #[must_use]
     pub const fn sub(self, rhs: Self) -> Self {
-        let sum = reduce(self.raw) + (MODULUS - reduce(rhs.raw));
         Elem {
-            raw: if sum >= MODULUS { sum - MODULUS } else { sum },
+            raw: sub_canonical(self.raw, rhs.raw),
         }
     }
 
@@ -290,22 +349,17 @@ impl Elem<Mersenne31> {
     #[inline]
     #[must_use]
     pub const fn neg(self) -> Self {
-        let reduced = reduce(self.raw);
         Elem {
-            raw: if reduced == 0 { 0 } else { MODULUS - reduced },
+            raw: neg_canonical(self.raw),
         }
     }
 
     /// Field multiplication, folding the 62-bit product with `2^31 ≡ 1`.
     #[inline]
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
     pub const fn mul(self, rhs: Self) -> Self {
-        let product = reduce(self.raw) as u64 * reduce(rhs.raw) as u64;
-        let lo = (product as u32) & MODULUS;
-        let hi = (product >> 31) as u32;
         Elem {
-            raw: reduce(lo + hi),
+            raw: mul_canonical(self.raw, rhs.raw),
         }
     }
 
@@ -322,7 +376,9 @@ impl Elem<Mersenne31> {
     #[inline]
     #[must_use]
     pub const fn inv(self) -> Self {
-        self.pow((MODULUS - 2) as u128)
+        Elem {
+            raw: inv_canonical(self.raw),
+        }
     }
 
     /// Field division. Returns zero when the divisor is zero.
@@ -333,7 +389,7 @@ impl Elem<Mersenne31> {
     #[inline]
     #[must_use]
     pub const fn div(self, rhs: Self) -> Self {
-        if reduce(rhs.raw) == 0 {
+        if rhs.raw == 0 {
             return Self::ZERO;
         }
         self.mul(rhs.inv())
@@ -414,6 +470,67 @@ mod tests {
                 !is_primitive(core::hint::black_box(candidate)),
                 "{candidate}"
             );
+        }
+    }
+
+    /// Canonical arithmetic helpers and the fixed addition-chain inverse match
+    /// widening `u128 % p` arithmetic across boundary values.
+    #[test]
+    fn canonical_ops_and_inv_chain_match_model() {
+        use crate::field::private::RawArithmetic;
+
+        let p = u128::from(MODULUS);
+        let edges: [u32; 10] = [
+            0,
+            1,
+            2,
+            7,
+            0x3FFF_FFFF,
+            0x4000_0000,
+            MODULUS - 3,
+            MODULUS - 2,
+            MODULUS - 1,
+            0x1234_5678,
+        ];
+        assert_eq!(Elem::<Mersenne31>::from_raw(0).inv().to_raw(), 0);
+        assert_eq!(Mersenne31::inv_raw(MODULUS), 0);
+        for &a in &edges {
+            let ea = Elem::<Mersenne31>::from_raw(a);
+            assert_eq!(u128::from(ea.neg().to_raw()), (p - u128::from(a)) % p);
+            assert_eq!(Mersenne31::neg_raw(a), ea.neg().to_raw());
+            let inv = ea.inv();
+            assert_eq!(Mersenne31::inv_raw(a), inv.to_raw());
+            if a == 0 {
+                assert_eq!(inv.to_raw(), 0);
+            } else {
+                assert_eq!(ea.mul(inv).to_raw(), 1, "inv failed for {a}");
+                assert_eq!(
+                    u128::from(inv.to_raw()),
+                    u128::from(crate::field::powmod(
+                        u64::from(a),
+                        u64::from(MODULUS - 2),
+                        u64::from(MODULUS),
+                    ))
+                );
+            }
+            for &b in &edges {
+                let eb = Elem::<Mersenne31>::from_raw(b);
+                assert_eq!(
+                    u128::from(ea.add(eb).to_raw()),
+                    (u128::from(a) + u128::from(b)) % p
+                );
+                assert_eq!(Mersenne31::add_raw(a, b), ea.add(eb).to_raw());
+                assert_eq!(
+                    u128::from(ea.sub(eb).to_raw()),
+                    (u128::from(a) + p - u128::from(b)) % p
+                );
+                assert_eq!(Mersenne31::sub_raw(a, b), ea.sub(eb).to_raw());
+                assert_eq!(
+                    u128::from(ea.mul(eb).to_raw()),
+                    (u128::from(a) * u128::from(b)) % p
+                );
+                assert_eq!(Mersenne31::mul_raw(a, b), ea.mul(eb).to_raw());
+            }
         }
     }
 }

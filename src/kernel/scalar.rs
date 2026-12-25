@@ -67,6 +67,7 @@ pub(crate) fn xor_broadcast_bytes(dst: &mut [u8], value_bytes: &[u8]) {
 }
 
 /// Field inner product `sum(a[i] * b[i])`, elementwise.
+#[inline]
 #[must_use]
 pub fn dot_product<F: crate::field::FieldBuffer>(a: &[u8], b: &[u8]) -> crate::field::Elem<F> {
     debug_assert_eq!(a.len(), b.len());

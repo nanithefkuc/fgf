@@ -77,6 +77,33 @@ pub(crate) trait KernelDispatch: Field {
     /// region.len()`; [`crate::ops::add_gather_offsets`] validates that.
     fn add_gather_offsets(_proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]);
 
+    /// `dst += sum(srcs[i])`: fold slice-addressed sources into one row, every
+    /// coefficient implicitly one.
+    ///
+    /// Callers validate every source length matches `dst.len()`.
+    #[inline]
+    fn add_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        crate::kernel::fallback::add_gather_slices::<Self>(dst, srcs);
+    }
+
+    /// `dst -= sum(srcs[i])`: fold slice-addressed sources out of one row,
+    /// every coefficient implicitly one.
+    ///
+    /// Callers validate every source length matches `dst.len()`.
+    #[inline]
+    fn sub_gather_slices(_proof: RawDispatch, dst: &mut [u8], srcs: &[&[u8]]) {
+        crate::kernel::fallback::sub_gather_slices::<Self>(dst, srcs);
+    }
+
+    /// `dst -= sum(region[off..off + dst.len()])`: fold byte-offset sources
+    /// out of one backing region into one row, every coefficient implicitly one.
+    ///
+    /// Callers pass offsets that satisfy `offset + dst.len() <= region.len()`.
+    #[inline]
+    fn sub_gather_offsets(_proof: RawDispatch, region: &[u8], dst: &mut [u8], offsets: &[u32]) {
+        crate::kernel::fallback::sub_gather_offsets::<Self>(region, dst, offsets);
+    }
+
     /// `dst -= src`, elementwise field subtraction.
     ///
     /// Identical to [`KernelDispatch::add_assign`] in characteristic two; prime
@@ -113,6 +140,13 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst += coeff * src`. The workhorse AXPY.
     fn mul_add(_proof: RawDispatch, dst: &mut [u8], coeff: &Self::Prepared, src: &[u8]);
+
+    /// `dst += coeff * src` from an unprepared element, allowing backends to
+    /// skip preparing unused coefficient representations on hot paths.
+    #[inline]
+    fn mul_add_elem(_proof: RawDispatch, dst: &mut [u8], coeff: Elem<Self>, src: &[u8]) {
+        Self::mul_add(RawDispatch, dst, &Self::prepare(RawDispatch, coeff), src);
+    }
 
     /// `dst = coeff * src`, out of place.
     ///
@@ -439,6 +473,38 @@ pub(crate) trait KernelDispatch: Field {
 
     /// `dst[i] *= src[i]`, elementwise, in place.
     fn mul_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]);
+
+    /// `dst[i] = 1 / src[i]`, with `1 / 0 == 0`.
+    fn inv_into(_proof: RawDispatch, dst: &mut [u8], src: &[u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::inv_into::<Self>(dst, src);
+    }
+
+    /// `dst[i] = 1 / dst[i]`, with `1 / 0 == 0`.
+    fn inv_assign(_proof: RawDispatch, dst: &mut [u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::inv_assign::<Self>(dst);
+    }
+
+    /// `dst[i] = a[i] / b[i]`, with `x / 0 == 0`.
+    fn div_elementwise_into(_proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::div_elementwise_into::<Self>(dst, a, b);
+    }
+
+    /// `dst[i] /= src[i]`, with `x / 0 == 0`.
+    fn div_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::div_elementwise_assign::<Self>(dst, src);
+    }
 
     /// Field inner product `sum(a[i] * b[i])`, returning the canonical element.
     fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self>

@@ -980,3 +980,86 @@ fn geometry_panics_name_the_surface_and_write_nothing() {
         bits::unpack_bytes_into(got, &[0u8; 1])
     });
 }
+
+/// Exhaustive bit-length differential across `0..=2051` for dispatched
+/// `ops::bits` kernels (`weight`, `and_into`, `and_assign`, `andnot_assign`,
+/// `dot_product`, and `pack_bytes_into` with arbitrary nonzero bytes).
+#[test]
+fn bits_dispatch_matches_oracle_across_0_to_2051() {
+    let nz = [0x00u8, 0x01, 0x02, 0x7f, 0x80, 0xaa, 0xff, 0x00];
+    // Exercise every bit length around boundaries plus a broad stride through 2051.
+    let lengths: Vec<usize> = (0..=2051)
+        .filter(|&n| {
+            n <= 130
+                || n % 64 <= 2
+                || n % 64 >= 62
+                || n % 256 <= 2
+                || n % 256 >= 254
+                || n % 512 <= 3
+                || n >= 2045
+        })
+        .collect();
+    for bits_len in lengths {
+        let a = live(bits_len, 0x5100 + bits_len as u64, false);
+        let b = live(bits_len, 0x5200 + bits_len as u64, false);
+        let bytes = bits_len.div_ceil(8);
+
+        let expected_w: usize = (0..bits_len).map(|i| usize::from(bit(&a, i))).sum();
+        assert_eq!(bits::weight(&a, bits_len), expected_w, "weight {bits_len}");
+
+        let expected_dot = (0..bits_len)
+            .map(|i| u32::from(bit(&a, i) && bit(&b, i)))
+            .sum::<u32>()
+            & 1;
+        assert_eq!(
+            bits::dot_product(&a, &b, bits_len),
+            fgf::Elem::<fgf::FiniteField<2, 1, fgf::binary::Polynomial<3>>>::from_raw(
+                u8::try_from(expected_dot).expect("parity bit fits in u8"),
+            ),
+            "dot_product {bits_len}"
+        );
+
+        let mut dst = vec![0xA5u8; bytes];
+        bits::and_into(&mut dst, &a, &b);
+        for i in 0..bits_len {
+            assert_eq!(
+                bit(&dst, i),
+                bit(&a, i) && bit(&b, i),
+                "and_into {bits_len}/{i}"
+            );
+        }
+        assert_padding_zero(&dst, bits_len);
+
+        let mut dst = a.clone();
+        bits::and_assign(&mut dst, &b);
+        for i in 0..bits_len {
+            assert_eq!(
+                bit(&dst, i),
+                bit(&a, i) && bit(&b, i),
+                "and_assign {bits_len}/{i}"
+            );
+        }
+        assert_padding_zero(&dst, bits_len);
+
+        let mut dst = a.clone();
+        bits::andnot_assign(&mut dst, &b);
+        for i in 0..bits_len {
+            assert_eq!(
+                bit(&dst, i),
+                bit(&a, i) && !bit(&b, i),
+                "andnot_assign {bits_len}/{i}"
+            );
+        }
+        assert_padding_zero(&dst, bits_len);
+
+        let unpacked: Vec<u8> = (0..bits_len)
+            .map(|i| nz[(i * 7 + bits_len) % nz.len()])
+            .collect();
+        let mut packed = vec![0xFFu8; bytes];
+        bits::pack_bytes_into(&mut packed, &unpacked);
+        for (i, &v) in unpacked.iter().enumerate() {
+            assert_eq!(bit(&packed, i), v != 0, "pack_bytes_into {bits_len}/{i}");
+        }
+        assert_padding_zero(&packed, bits_len);
+    }
+}

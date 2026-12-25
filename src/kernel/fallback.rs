@@ -31,6 +31,39 @@ pub(crate) fn add_gather_offsets<F: KernelDispatch>(
     }
 }
 
+/// Folds slice-addressed sources one at a time through `add_assign`.
+#[inline]
+pub(crate) fn add_gather_slices<F: KernelDispatch>(dst: &mut [u8], srcs: &[&[u8]]) {
+    for &src in srcs {
+        F::add_assign(RawDispatch, dst, src);
+    }
+}
+
+/// Folds slice-addressed sources one at a time through `sub_assign`.
+#[inline]
+pub(crate) fn sub_gather_slices<F: KernelDispatch>(dst: &mut [u8], srcs: &[&[u8]]) {
+    for &src in srcs {
+        F::sub_assign(RawDispatch, dst, src);
+    }
+}
+
+/// Folds byte-offset sources one at a time through `sub_assign`.
+#[inline]
+pub(crate) fn sub_gather_offsets<F: KernelDispatch>(
+    region: &[u8],
+    dst: &mut [u8],
+    offsets: &[u32],
+) {
+    let live = dst.len();
+    for &start in offsets {
+        F::sub_assign(
+            RawDispatch,
+            dst,
+            &region[start as usize..start as usize + live],
+        );
+    }
+}
+
 /// Pairwise row addition over the whole buffers.
 pub(crate) fn add_assign_rows<F: KernelDispatch>(dst: &mut [u8], src: &[u8], _row_len: usize) {
     F::add_assign(RawDispatch, dst, src);
@@ -412,6 +445,123 @@ pub(crate) fn canonicalize_assign<F: FieldBuffer>(dst: &mut [u8]) {
     for lane in dst.chunks_exact_mut(F::BYTES) {
         let value = F::decode(lane);
         F::encode(lane, value);
+    }
+}
+
+/// Montgomery chunk: stack scratch sized to cover a 512-bit AVX-512 lane
+/// of the widest 8-byte lanes without touching the heap.
+const RECIP_CHUNK_ELEMS: usize = 64;
+
+/// Stack scratch per staged chunk: `RECIP_CHUNK_ELEMS` lanes of 8-byte storage.
+/// Wider component elements stage fewer lanes per chunk; the 64-coordinate
+/// degree cap keeps every element within this many bytes.
+const RECIP_SCRATCH_BYTES: usize = RECIP_CHUNK_ELEMS * 8;
+
+/// Lanes per chunk that fit both the prefix array and the byte scratch.
+fn recip_chunk_elems<F: FieldBuffer>() -> usize {
+    assert!(
+        F::BYTES <= RECIP_SCRATCH_BYTES,
+        "element width exceeds the batch scratch"
+    );
+    (RECIP_SCRATCH_BYTES / F::BYTES).min(RECIP_CHUNK_ELEMS)
+}
+
+/// Default `dst[i] = 1 / src[i]` using chunked Montgomery batch inversion.
+pub(crate) fn inv_into<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+    let bytes = F::BYTES;
+    let mut offset = 0;
+    while offset < dst.len() {
+        let len = (dst.len() - offset).min(RECIP_CHUNK_ELEMS * bytes);
+        batch_invert_into::<F>(&mut dst[offset..offset + len], &src[offset..offset + len]);
+        offset += len;
+    }
+}
+
+/// Default `dst[i] = 1 / dst[i]` using chunked Montgomery batch inversion.
+pub(crate) fn inv_assign<F: FieldBuffer>(dst: &mut [u8]) {
+    let bytes = F::BYTES;
+    let mut scratch = [0u8; RECIP_SCRATCH_BYTES];
+    let mut offset = 0;
+    while offset < dst.len() {
+        let len = (dst.len() - offset).min(recip_chunk_elems::<F>() * bytes);
+        scratch[..len].copy_from_slice(&dst[offset..offset + len]);
+        batch_invert_into::<F>(&mut dst[offset..offset + len], &scratch[..len]);
+        offset += len;
+    }
+}
+
+/// Default `dst[i] = a[i] / b[i]` using chunked Montgomery batch inversion.
+pub(crate) fn div_elementwise_into<F: FieldBuffer>(dst: &mut [u8], a: &[u8], b: &[u8]) {
+    let bytes = F::BYTES;
+    let elems = dst.len() / bytes;
+    let mut recip = [0u8; RECIP_SCRATCH_BYTES];
+    let mut offset = 0;
+    while offset < elems {
+        let count = (elems - offset).min(recip_chunk_elems::<F>());
+        let (rbuf, _) = recip.split_at_mut(count * bytes);
+        batch_invert_into::<F>(rbuf, &b[offset * bytes..(offset + count) * bytes]);
+        for index in 0..count {
+            let lane = offset + index;
+            let value = F::decode(&a[lane * bytes..(lane + 1) * bytes]);
+            let inverse = F::decode(&rbuf[index * bytes..(index + 1) * bytes]);
+            F::encode(
+                &mut dst[lane * bytes..(lane + 1) * bytes],
+                value.mul(inverse),
+            );
+        }
+        offset += count;
+    }
+}
+
+/// Default `dst[i] /= src[i]` using chunked Montgomery batch inversion.
+pub(crate) fn div_elementwise_assign<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+    let bytes = F::BYTES;
+    let mut num = [0u8; RECIP_SCRATCH_BYTES];
+    let mut den = [0u8; RECIP_SCRATCH_BYTES];
+    let mut offset = 0;
+    while offset < dst.len() {
+        let len = (dst.len() - offset).min(recip_chunk_elems::<F>() * bytes);
+        num[..len].copy_from_slice(&dst[offset..offset + len]);
+        den[..len].copy_from_slice(&src[offset..offset + len]);
+        div_elementwise_into::<F>(&mut dst[offset..offset + len], &num[..len], &den[..len]);
+        offset += len;
+    }
+}
+
+/// Montgomery batch inversion of one `dst.len() <= RECIP_CHUNK_ELEMS * BYTES`
+/// chunk: prefix products as `Elem`s on the stack, one scalar inversion,
+/// then a backward pass writing reciprocals. Zero lanes hold the running
+/// product unchanged and read back zero.
+fn batch_invert_into<F: FieldBuffer>(dst: &mut [u8], src: &[u8]) {
+    let bytes = F::BYTES;
+    let elems = src.len() / bytes;
+    // `Elem<F>` is `Copy`; the prefix array costs one element per lane
+    // on the stack, no heap, no decode overhead beyond the lane reads.
+    let mut prefix = [Elem::<F>::ZERO; RECIP_CHUNK_ELEMS];
+    let mut acc = Elem::<F>::ONE;
+    for (slot, lane) in prefix.iter_mut().take(elems).zip(src.chunks_exact(bytes)) {
+        let value = F::decode(lane);
+        if !value.is_zero() {
+            acc = acc.mul(value);
+        }
+        *slot = acc;
+    }
+    // One inversion of the nonzero product. An all-zero chunk inverts the
+    // identity, and every lane below still maps to zero.
+    let mut suffix = acc.inv();
+    for i in (0..elems).rev() {
+        let value = F::decode(&src[i * bytes..(i + 1) * bytes]);
+        if value.is_zero() {
+            F::encode(&mut dst[i * bytes..(i + 1) * bytes], Elem::<F>::ZERO);
+        } else {
+            let before = if i == 0 {
+                Elem::<F>::ONE
+            } else {
+                prefix[i - 1]
+            };
+            F::encode(&mut dst[i * bytes..(i + 1) * bytes], before.mul(suffix));
+            suffix = suffix.mul(value);
+        }
     }
 }
 

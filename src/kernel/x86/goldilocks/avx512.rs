@@ -611,3 +611,609 @@ pub fn butterfly_dit_stage_avx512(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Multi-row gather and matrix kernels
+// ---------------------------------------------------------------------------
+
+const TERM_BLOCK_GATHER: usize = 32;
+const TERM_BLOCK_MATRIX: usize = 16;
+
+/// `(x · y) mod p` for arbitrary raw 64-bit `x`, reusing hoisted `x_hi` and
+/// broadcast coefficient halves `(y, y_hi)` across output rows.
+#[inline]
+#[archmage::attune(v4)]
+fn mulmod_prepared(x: __m512i, x_hi: __m512i, y: __m512i, y_hi: __m512i, c: Consts) -> __m512i {
+    let ll = _mm512_mul_epu32(x, y);
+    let lh = _mm512_mul_epu32(x, y_hi);
+    let hl = _mm512_mul_epu32(x_hi, y);
+    let hh = _mm512_mul_epu32(x_hi, y_hi);
+    let t0 = _mm512_add_epi64(hl, _mm512_srli_epi64::<32>(ll));
+    let t1 = _mm512_add_epi64(lh, _mm512_and_si512(t0, c.eps));
+    let hi = _mm512_add_epi64(
+        _mm512_add_epi64(hh, _mm512_srli_epi64::<32>(t0)),
+        _mm512_srli_epi64::<32>(t1),
+    );
+    let lo = _mm512_mask_blend_epi32(ODD_LANES, ll, _mm512_slli_epi64::<32>(t1));
+    fold_wide(hi, lo, c)
+}
+
+/// Fused gather accumulation: `dst += sum_t coeffs[t] * srcs[t] (mod p)`,
+/// AVX-512.
+///
+/// # Panics
+/// Panics unless `coeffs.len() == srcs.len()` and every slice has equal
+/// whole-element length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn mul_add_gather_avx512(
+    token: archmage::X64V4Token,
+    dst: &mut [u8],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    gather_impl_avx512::<false>(dst, coeffs, srcs, token);
+}
+
+/// Fused gather overwrite: `dst = sum_t coeffs[t] * srcs[t] (mod p)`,
+/// AVX-512.
+///
+/// # Panics
+/// Panics unless `coeffs.len() == srcs.len()` and every slice has equal
+/// whole-element length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn mul_into_gather_avx512(
+    token: archmage::X64V4Token,
+    dst: &mut [u8],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    gather_impl_avx512::<true>(dst, coeffs, srcs, token);
+}
+
+#[archmage::attune(wrap, import_intrinsics)]
+fn gather_impl_avx512<const OVERWRITE: bool>(
+    dst: &mut [u8],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+    token: archmage::X64V4Token,
+) {
+    check_elem_multiple("goldilocks::gather_avx512", dst.len(), 8);
+    assert_eq!(coeffs.len(), srcs.len());
+    for &src in srcs {
+        assert_eq!(src.len(), dst.len());
+    }
+    if dst.is_empty() {
+        return;
+    }
+    if srcs.is_empty() {
+        if OVERWRITE {
+            dst.fill(0);
+        }
+        return;
+    }
+    if coeffs.iter().all(|c| goldilocks::reduce(c.to_raw()) == 0) {
+        if OVERWRITE {
+            dst.fill(0);
+        }
+        return;
+    }
+    let full = dst.len() / 64 * 64;
+    if full > 0 {
+        gather_body_avx512::<OVERWRITE>(&mut dst[..full], coeffs, srcs);
+    }
+    if full < dst.len() {
+        let tail = &mut dst[full..];
+        if OVERWRITE {
+            tail.fill(0);
+        }
+        let v3 = token.v3();
+        for (&coeff, &src) in coeffs.iter().zip(srcs) {
+            let raw = goldilocks::reduce(coeff.to_raw());
+            if raw != 0 {
+                mul_add_avx2(v3, tail, raw, &src[full..]);
+            }
+        }
+    }
+}
+
+#[archmage::attune(v4, import_intrinsics)]
+#[allow(clippy::too_many_lines)]
+fn gather_body_avx512<const OVERWRITE: bool>(
+    dst: &mut [u8],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    let c = consts();
+    let full = dst.len();
+    let full4 = full / 256 * 256;
+    let mut first_block = true;
+    for block in (0..srcs.len()).step_by(TERM_BLOCK_GATHER) {
+        let end = (block + TERM_BLOCK_GATHER).min(srcs.len());
+        let mut term_raw = [0u64; TERM_BLOCK_GATHER];
+        let mut term_cvec = [_mm512_setzero_si512(); TERM_BLOCK_GATHER];
+        let mut term_chi = [_mm512_setzero_si512(); TERM_BLOCK_GATHER];
+        let mut term_src: [&[u8]; TERM_BLOCK_GATHER] = [&[]; TERM_BLOCK_GATHER];
+        let mut active = 0usize;
+        for (&coeff, &src) in coeffs[block..end].iter().zip(&srcs[block..end]) {
+            let raw = goldilocks::reduce(coeff.to_raw());
+            if raw != 0 {
+                term_raw[active] = raw;
+                term_cvec[active] = _mm512_set1_epi64(raw.cast_signed());
+                term_chi[active] = _mm512_set1_epi64((raw >> 32).cast_signed());
+                term_src[active] = src;
+                active += 1;
+            }
+        }
+        if active == 0 {
+            continue;
+        }
+        let overwrite_block = OVERWRITE && first_block;
+        let load_canon = !OVERWRITE && first_block;
+        first_block = false;
+        for offset in (0..full4).step_by(256) {
+            let (mut acc0, mut acc1, mut acc2, mut acc3) = if overwrite_block {
+                let z = _mm512_setzero_si512();
+                (z, z, z, z)
+            } else {
+                let (lanes, _) = dst[offset..offset + 256].as_chunks::<64>();
+                let a0 = _mm512_loadu_si512(&lanes[0]);
+                let a1 = _mm512_loadu_si512(&lanes[1]);
+                let a2 = _mm512_loadu_si512(&lanes[2]);
+                let a3 = _mm512_loadu_si512(&lanes[3]);
+                if load_canon {
+                    (canon(a0, c), canon(a1, c), canon(a2, c), canon(a3, c))
+                } else {
+                    (a0, a1, a2, a3)
+                }
+            };
+            for t in 0..active {
+                let raw = term_raw[t];
+                let cvec = term_cvec[t];
+                let chi = term_chi[t];
+                let (lanes, _) = term_src[t][offset..offset + 256].as_chunks::<64>();
+                let x0 = _mm512_loadu_si512(&lanes[0]);
+                let x1 = _mm512_loadu_si512(&lanes[1]);
+                let x2 = _mm512_loadu_si512(&lanes[2]);
+                let x3 = _mm512_loadu_si512(&lanes[3]);
+                let (p0, p1, p2, p3) = if raw == 1 {
+                    (canon(x0, c), canon(x1, c), canon(x2, c), canon(x3, c))
+                } else {
+                    (
+                        mulmod_prepared(x0, _mm512_srli_epi64::<32>(x0), cvec, chi, c),
+                        mulmod_prepared(x1, _mm512_srli_epi64::<32>(x1), cvec, chi, c),
+                        mulmod_prepared(x2, _mm512_srli_epi64::<32>(x2), cvec, chi, c),
+                        mulmod_prepared(x3, _mm512_srli_epi64::<32>(x3), cvec, chi, c),
+                    )
+                };
+                acc0 = addmod(acc0, p0, c);
+                acc1 = addmod(acc1, p1, c);
+                acc2 = addmod(acc2, p2, c);
+                acc3 = addmod(acc3, p3, c);
+            }
+            let (lanes, _) = dst[offset..offset + 256].as_chunks_mut::<64>();
+            _mm512_storeu_si512(&mut lanes[0], acc0);
+            _mm512_storeu_si512(&mut lanes[1], acc1);
+            _mm512_storeu_si512(&mut lanes[2], acc2);
+            _mm512_storeu_si512(&mut lanes[3], acc3);
+        }
+        for offset in (full4..full).step_by(64) {
+            let lane: &[u8; 64] = dst[offset..offset + 64].try_into().expect("64-byte lane");
+            let mut acc = if overwrite_block {
+                _mm512_setzero_si512()
+            } else if load_canon {
+                canon(_mm512_loadu_si512(lane), c)
+            } else {
+                _mm512_loadu_si512(lane)
+            };
+            for t in 0..active {
+                let raw = term_raw[t];
+                let s: &[u8; 64] = term_src[t][offset..offset + 64]
+                    .try_into()
+                    .expect("64-byte lane");
+                let x = _mm512_loadu_si512(s);
+                let prod = if raw == 1 {
+                    canon(x, c)
+                } else {
+                    mulmod_prepared(x, _mm512_srli_epi64::<32>(x), term_cvec[t], term_chi[t], c)
+                };
+                acc = addmod(acc, prod, c);
+            }
+            let lane: &mut [u8; 64] = (&mut dst[offset..offset + 64])
+                .try_into()
+                .expect("64-byte lane");
+            _mm512_storeu_si512(lane, acc);
+        }
+    }
+}
+
+/// Fused matrix accumulation into contiguous rows:
+/// `rows[j] += sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX-512.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn mul_add_matrix_avx512(
+    token: archmage::X64V4Token,
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    matrix_contiguous_impl_avx512::<false>(rows, row_len, nrows, coeffs, srcs, token);
+}
+
+/// Fused matrix overwrite into contiguous rows:
+/// `rows[j] = sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX-512.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn mul_into_matrix_avx512(
+    token: archmage::X64V4Token,
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    matrix_contiguous_impl_avx512::<true>(rows, row_len, nrows, coeffs, srcs, token);
+}
+
+#[archmage::attune(wrap, import_intrinsics)]
+fn matrix_contiguous_impl_avx512<const OVERWRITE: bool>(
+    rows: &mut [u8],
+    row_len: usize,
+    nrows: usize,
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+    token: archmage::X64V4Token,
+) {
+    check_elem_multiple("goldilocks::matrix_avx512", row_len, 8);
+    let used = nrows
+        .checked_mul(row_len)
+        .expect("goldilocks::matrix_avx512: row geometry overflows");
+    assert!(rows.len() >= used);
+    for &src in srcs {
+        assert_eq!(src.len(), row_len);
+    }
+    assert_eq!(coeffs.len(), srcs.len() * nrows);
+    if nrows == 0 || row_len == 0 {
+        return;
+    }
+    if srcs.is_empty() {
+        if OVERWRITE {
+            rows[..used].fill(0);
+        }
+        return;
+    }
+    let v3 = token.v3();
+    let mut iter = rows[..used].chunks_exact_mut(row_len);
+    let mut first = 0;
+    while first + 4 <= nrows {
+        let mut group: [&mut [u8]; 4] =
+            core::array::from_fn(|_| iter.next().expect("checked rows"));
+        matrix_group_avx512::<4, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs);
+        matrix_group_tail::<4, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs, v3);
+        first += 4;
+    }
+    if first + 2 <= nrows {
+        let mut group: [&mut [u8]; 2] =
+            core::array::from_fn(|_| iter.next().expect("checked rows"));
+        matrix_group_avx512::<2, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs);
+        matrix_group_tail::<2, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs, v3);
+        first += 2;
+    }
+    if first < nrows {
+        let mut group: [&mut [u8]; 1] = [iter.next().expect("checked rows")];
+        matrix_group_avx512::<1, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs);
+        matrix_group_tail::<1, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs, v3);
+    }
+}
+
+/// Fused matrix accumulation into independent row slices:
+/// `dsts[j] += sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX-512.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn mul_add_matrix_rows_avx512(
+    token: archmage::X64V4Token,
+    dsts: &mut [&mut [u8]],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    matrix_rows_impl_avx512::<false>(dsts, coeffs, srcs, token);
+}
+
+/// Fused matrix overwrite into independent row slices:
+/// `dsts[j] = sum_t coeffs[t * nrows + j] * srcs[t] (mod p)`, AVX-512.
+///
+/// # Panics
+/// Panics unless geometry matches and all slices share equal whole-element
+/// length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn mul_into_matrix_rows_avx512(
+    token: archmage::X64V4Token,
+    dsts: &mut [&mut [u8]],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    matrix_rows_impl_avx512::<true>(dsts, coeffs, srcs, token);
+}
+
+#[archmage::attune(wrap, import_intrinsics)]
+fn matrix_rows_impl_avx512<const OVERWRITE: bool>(
+    dsts: &mut [&mut [u8]],
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+    token: archmage::X64V4Token,
+) {
+    let nrows = dsts.len();
+    if nrows == 0 {
+        return;
+    }
+    let row_len = dsts[0].len();
+    check_elem_multiple("goldilocks::matrix_rows_avx512", row_len, 8);
+    for dst in dsts.iter() {
+        assert_eq!(dst.len(), row_len);
+    }
+    for &src in srcs {
+        assert_eq!(src.len(), row_len);
+    }
+    assert_eq!(coeffs.len(), srcs.len() * nrows);
+    if row_len == 0 {
+        return;
+    }
+    if srcs.is_empty() {
+        if OVERWRITE {
+            for dst in dsts.iter_mut() {
+                dst.fill(0);
+            }
+        }
+        return;
+    }
+    let v3 = token.v3();
+    let mut rest: &mut [&mut [u8]] = dsts;
+    let mut first = 0;
+    while first + 4 <= nrows {
+        let (head, tail) = rest.split_at_mut(4);
+        let [r0, r1, r2, r3] = head else {
+            unreachable!()
+        };
+        let mut group: [&mut [u8]; 4] = [r0, r1, r2, r3];
+        matrix_group_avx512::<4, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs);
+        matrix_group_tail::<4, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs, v3);
+        rest = tail;
+        first += 4;
+    }
+    if first + 2 <= nrows {
+        let (head, tail) = rest.split_at_mut(2);
+        let [r0, r1] = head else { unreachable!() };
+        let mut group: [&mut [u8]; 2] = [r0, r1];
+        matrix_group_avx512::<2, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs);
+        matrix_group_tail::<2, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs, v3);
+        rest = tail;
+        first += 2;
+    }
+    if first < nrows {
+        let [r0] = rest else { unreachable!() };
+        let mut group: [&mut [u8]; 1] = [r0];
+        matrix_group_avx512::<1, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs);
+        matrix_group_tail::<1, OVERWRITE>(&mut group, first, nrows, row_len, coeffs, srcs, v3);
+    }
+}
+
+fn matrix_group_tail<const N: usize, const OVERWRITE: bool>(
+    rows: &mut [&mut [u8]; N],
+    first: usize,
+    nrows: usize,
+    row_len: usize,
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+    v3: archmage::X64V3Token,
+) {
+    let full = row_len / 64 * 64;
+    if full >= row_len {
+        return;
+    }
+    for (k, row) in rows.iter_mut().enumerate() {
+        let tail = &mut row[full..];
+        if OVERWRITE {
+            tail.fill(0);
+        }
+        for (term, &src) in srcs.iter().enumerate() {
+            let raw = goldilocks::reduce(coeffs[term * nrows + first + k].to_raw());
+            if raw != 0 {
+                mul_add_avx2(v3, tail, raw, &src[full..]);
+            }
+        }
+    }
+}
+
+#[archmage::attune(v4, import_intrinsics)]
+#[allow(clippy::too_many_lines)]
+fn matrix_group_avx512<const N: usize, const OVERWRITE: bool>(
+    rows: &mut [&mut [u8]; N],
+    first: usize,
+    nrows: usize,
+    row_len: usize,
+    coeffs: &[Elem<Goldilocks>],
+    srcs: &[&[u8]],
+) {
+    let full = row_len / 64 * 64;
+    if full == 0 {
+        return;
+    }
+    let full2 = row_len / 128 * 128;
+    let active_rows: [bool; N] = if OVERWRITE {
+        [true; N]
+    } else {
+        core::array::from_fn(|k| {
+            (0..srcs.len()).any(|t| goldilocks::reduce(coeffs[t * nrows + first + k].to_raw()) != 0)
+        })
+    };
+    if !OVERWRITE && !active_rows.iter().any(|&a| a) {
+        return;
+    }
+    let c = consts();
+    let mut first_block = true;
+    for block in (0..srcs.len()).step_by(TERM_BLOCK_MATRIX) {
+        let count = (srcs.len() - block).min(TERM_BLOCK_MATRIX);
+        let mut term_raw = [[0u64; N]; TERM_BLOCK_MATRIX];
+        let mut term_cvec = [[_mm512_setzero_si512(); N]; TERM_BLOCK_MATRIX];
+        let mut term_chi = [[_mm512_setzero_si512(); N]; TERM_BLOCK_MATRIX];
+        let mut term_src: [&[u8]; TERM_BLOCK_MATRIX] = [&[]; TERM_BLOCK_MATRIX];
+        let mut active_terms = 0usize;
+        for (term, &src) in srcs[block..block + count].iter().enumerate() {
+            let base = (block + term) * nrows + first;
+            let mut any_nz = false;
+            let mut raws = [0u64; N];
+            let mut cvecs = [_mm512_setzero_si512(); N];
+            let mut chis = [_mm512_setzero_si512(); N];
+            for k in 0..N {
+                let raw = goldilocks::reduce(coeffs[base + k].to_raw());
+                if raw != 0 {
+                    any_nz = true;
+                    raws[k] = raw;
+                    cvecs[k] = _mm512_set1_epi64(raw.cast_signed());
+                    chis[k] = _mm512_set1_epi64((raw >> 32).cast_signed());
+                }
+            }
+            if any_nz {
+                term_raw[active_terms] = raws;
+                term_cvec[active_terms] = cvecs;
+                term_chi[active_terms] = chis;
+                term_src[active_terms] = src;
+                active_terms += 1;
+            }
+        }
+        if active_terms == 0 {
+            continue;
+        }
+        let overwrite_block = OVERWRITE && first_block;
+        let load_canon = !OVERWRITE && first_block;
+        first_block = false;
+        for offset in (0..full2).step_by(128) {
+            let mut acc0: [__m512i; N] = if overwrite_block {
+                [_mm512_setzero_si512(); N]
+            } else {
+                core::array::from_fn(|k| {
+                    if !active_rows[k] {
+                        return _mm512_setzero_si512();
+                    }
+                    let lane: &[u8; 64] = rows[k][offset..offset + 64]
+                        .try_into()
+                        .expect("64-byte lane");
+                    let v = _mm512_loadu_si512(lane);
+                    if load_canon { canon(v, c) } else { v }
+                })
+            };
+            let mut acc1: [__m512i; N] = if overwrite_block {
+                [_mm512_setzero_si512(); N]
+            } else {
+                core::array::from_fn(|k| {
+                    if !active_rows[k] {
+                        return _mm512_setzero_si512();
+                    }
+                    let lane: &[u8; 64] = rows[k][offset + 64..offset + 128]
+                        .try_into()
+                        .expect("64-byte lane");
+                    let v = _mm512_loadu_si512(lane);
+                    if load_canon { canon(v, c) } else { v }
+                })
+            };
+            for t in 0..active_terms {
+                let (lanes, _) = term_src[t][offset..offset + 128].as_chunks::<64>();
+                let x0 = _mm512_loadu_si512(&lanes[0]);
+                let x1 = _mm512_loadu_si512(&lanes[1]);
+                let x0_hi = _mm512_srli_epi64::<32>(x0);
+                let x1_hi = _mm512_srli_epi64::<32>(x1);
+                let raws = term_raw[t];
+                let cvecs = term_cvec[t];
+                let chis = term_chi[t];
+                for k in 0..N {
+                    let raw = raws[k];
+                    if raw == 0 {
+                        continue;
+                    }
+                    let (p0, p1) = if raw == 1 {
+                        (canon(x0, c), canon(x1, c))
+                    } else {
+                        (
+                            mulmod_prepared(x0, x0_hi, cvecs[k], chis[k], c),
+                            mulmod_prepared(x1, x1_hi, cvecs[k], chis[k], c),
+                        )
+                    };
+                    acc0[k] = addmod(acc0[k], p0, c);
+                    acc1[k] = addmod(acc1[k], p1, c);
+                }
+            }
+            for k in 0..N {
+                if !active_rows[k] {
+                    continue;
+                }
+                let (s0, s1) = rows[k][offset..offset + 128].split_at_mut(64);
+                let l0: &mut [u8; 64] = s0.try_into().expect("64-byte lane");
+                let l1: &mut [u8; 64] = s1.try_into().expect("64-byte lane");
+                _mm512_storeu_si512(l0, acc0[k]);
+                _mm512_storeu_si512(l1, acc1[k]);
+            }
+        }
+        for offset in (full2..full).step_by(64) {
+            let mut acc: [__m512i; N] = if overwrite_block {
+                [_mm512_setzero_si512(); N]
+            } else {
+                core::array::from_fn(|k| {
+                    if !active_rows[k] {
+                        return _mm512_setzero_si512();
+                    }
+                    let lane: &[u8; 64] = rows[k][offset..offset + 64]
+                        .try_into()
+                        .expect("64-byte lane");
+                    let v = _mm512_loadu_si512(lane);
+                    if load_canon { canon(v, c) } else { v }
+                })
+            };
+            for t in 0..active_terms {
+                let s: &[u8; 64] = term_src[t][offset..offset + 64]
+                    .try_into()
+                    .expect("64-byte lane");
+                let x = _mm512_loadu_si512(s);
+                let x_hi = _mm512_srli_epi64::<32>(x);
+                let raws = term_raw[t];
+                let cvecs = term_cvec[t];
+                let chis = term_chi[t];
+                for k in 0..N {
+                    let raw = raws[k];
+                    if raw == 0 {
+                        continue;
+                    }
+                    let prod = if raw == 1 {
+                        canon(x, c)
+                    } else {
+                        mulmod_prepared(x, x_hi, cvecs[k], chis[k], c)
+                    };
+                    acc[k] = addmod(acc[k], prod, c);
+                }
+            }
+            for k in 0..N {
+                if !active_rows[k] {
+                    continue;
+                }
+                let lane: &mut [u8; 64] = (&mut rows[k][offset..offset + 64])
+                    .try_into()
+                    .expect("64-byte lane");
+                _mm512_storeu_si512(lane, acc[k]);
+            }
+        }
+    }
+    if OVERWRITE && first_block {
+        for row in rows.iter_mut() {
+            row[..full].fill(0);
+        }
+    }
+}

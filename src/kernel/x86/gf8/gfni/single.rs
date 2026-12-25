@@ -16,7 +16,7 @@
 
 use super::super::{BodySite, EntryBody};
 use super::{bfactor_gfni, bmul_gfni, bmul_gfni_half};
-use crate::kernel::gf8::{Prepared, mul_add_nibble, mul_assign_nibble, mul_into_nibble};
+use crate::kernel::gf8::Prepared;
 use crate::kernel::routing::HALF_LANE_PEEL_MIN;
 
 /// `dst ^= coeff * src` over 32-byte lanes.
@@ -26,9 +26,30 @@ use crate::kernel::routing::HALF_LANE_PEEL_MIN;
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub fn mul_add_gfni<const NATIVE: bool>(
-    _token: archmage::X64V3GfniCryptoToken,
+    token: archmage::X64V3GfniCryptoToken,
     dst: &mut [u8],
     coeff: Prepared,
+    src: &[u8],
+) {
+    let factor_word = if NATIVE {
+        u64::from(coeff.byte())
+    } else {
+        coeff.affine
+    };
+    mul_add_gfni_raw::<NATIVE>(token, dst, factor_word, src);
+}
+
+/// `dst ^= coeff * src` over 32-byte lanes from a raw factor word (`raw` byte
+/// when `NATIVE`, affine map qword otherwise).
+///
+/// # Panics
+/// Panics if the slices differ in length.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn mul_add_gfni_raw<const NATIVE: bool>(
+    _token: archmage::X64V3GfniCryptoToken,
+    dst: &mut [u8],
+    factor_word: u64,
     src: &[u8],
 ) {
     assert_eq!(
@@ -40,7 +61,7 @@ pub fn mul_add_gfni<const NATIVE: bool>(
     // remaining AVX2 stores then avoid split cache lines. The aligned path
     // hands its slices to the body untouched.
     if dst.len() >= HALF_LANE_PEEL_MIN && dst.as_ptr().align_offset(32) == 16 {
-        let factor_half = _mm256_castsi256_si128(bfactor_gfni::<NATIVE>(coeff));
+        let factor_half = _mm256_castsi256_si128(bfactor_gfni_raw::<NATIVE>(factor_word));
         let (d, _) = dst[..16].as_chunks_mut::<16>();
         let (s, _) = src[..16].as_chunks::<16>();
         let x = _mm_loadu_si128(&s[0]);
@@ -49,9 +70,133 @@ pub fn mul_add_gfni<const NATIVE: bool>(
             &mut d[0],
             _mm_xor_si128(d0, bmul_gfni_half::<NATIVE>(x, factor_half)),
         );
-        mul_add_gfni_impl::<NATIVE, EntryBody>(&mut dst[16..], coeff, &src[16..]);
+        mul_add_gfni_impl::<NATIVE, EntryBody>(&mut dst[16..], factor_word, &src[16..]);
     } else {
-        mul_add_gfni_impl::<NATIVE, EntryBody>(dst, coeff, src);
+        mul_add_gfni_impl::<NATIVE, EntryBody>(dst, factor_word, src);
+    }
+}
+
+/// Broadcast a raw factor word (`raw` byte when `NATIVE`, affine map qword
+/// otherwise) into a 256-bit multiply factor.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn bfactor_gfni_raw<const NATIVE: bool>(factor_word: u64) -> core::arch::x86_64::__m256i {
+    if NATIVE {
+        _mm256_set1_epi8(factor_word.to_le_bytes()[0].cast_signed())
+    } else {
+        _mm256_set1_epi64x(factor_word.cast_signed())
+    }
+}
+
+/// Register-only `dst ^= coeff * src` for sub-16-byte slices.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn mul_add_sub16_gfni<const NATIVE: bool>(
+    dst: &mut [u8],
+    factor_half: core::arch::x86_64::__m128i,
+    src: &[u8],
+) {
+    debug_assert_eq!(dst.len(), src.len());
+    debug_assert!(dst.len() < 16);
+    let (d8, dst) = dst.as_chunks_mut::<8>();
+    let (s8, src) = src.as_chunks::<8>();
+    if let (Some(d), Some(s)) = (d8.first_mut(), s8.first()) {
+        let dv = _mm_cvtsi64_si128(i64::from_le_bytes(*d));
+        let sv = _mm_cvtsi64_si128(i64::from_le_bytes(*s));
+        let rv = _mm_xor_si128(dv, bmul_gfni_half::<NATIVE>(sv, factor_half));
+        *d = _mm_cvtsi128_si64(rv).to_le_bytes();
+    }
+    let (d4, dst) = dst.as_chunks_mut::<4>();
+    let (s4, src) = src.as_chunks::<4>();
+    if let (Some(d), Some(s)) = (d4.first_mut(), s4.first()) {
+        let dv = _mm_cvtsi32_si128(i32::from_le_bytes(*d));
+        let sv = _mm_cvtsi32_si128(i32::from_le_bytes(*s));
+        let rv = _mm_xor_si128(dv, bmul_gfni_half::<NATIVE>(sv, factor_half));
+        *d = _mm_cvtsi128_si32(rv).to_le_bytes();
+    }
+    let (d2, dst) = dst.as_chunks_mut::<2>();
+    let (s2, src) = src.as_chunks::<2>();
+    if let (Some(d), Some(s)) = (d2.first_mut(), s2.first()) {
+        let dv = _mm_cvtsi32_si128(i32::from(u16::from_le_bytes(*d)));
+        let sv = _mm_cvtsi32_si128(i32::from(u16::from_le_bytes(*s)));
+        let rv = _mm_xor_si128(dv, bmul_gfni_half::<NATIVE>(sv, factor_half));
+        let [b0, b1, ..] = _mm_cvtsi128_si32(rv).to_le_bytes();
+        *d = [b0, b1];
+    }
+    if let (Some(d), Some(s)) = (dst.first_mut(), src.first()) {
+        let sv = _mm_cvtsi32_si128(i32::from(*s));
+        let rv = bmul_gfni_half::<NATIVE>(sv, factor_half);
+        let [b0, ..] = _mm_cvtsi128_si32(rv).to_le_bytes();
+        *d ^= b0;
+    }
+}
+
+/// Register-only `dst = coeff * dst` for sub-16-byte slices.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn mul_assign_sub16_gfni<const NATIVE: bool>(
+    dst: &mut [u8],
+    factor_half: core::arch::x86_64::__m128i,
+) {
+    debug_assert!(dst.len() < 16);
+    let (d8, dst) = dst.as_chunks_mut::<8>();
+    if let Some(d) = d8.first_mut() {
+        let dv = _mm_cvtsi64_si128(i64::from_le_bytes(*d));
+        *d = _mm_cvtsi128_si64(bmul_gfni_half::<NATIVE>(dv, factor_half)).to_le_bytes();
+    }
+    let (d4, dst) = dst.as_chunks_mut::<4>();
+    if let Some(d) = d4.first_mut() {
+        let dv = _mm_cvtsi32_si128(i32::from_le_bytes(*d));
+        *d = _mm_cvtsi128_si32(bmul_gfni_half::<NATIVE>(dv, factor_half)).to_le_bytes();
+    }
+    let (d2, dst) = dst.as_chunks_mut::<2>();
+    if let Some(d) = d2.first_mut() {
+        let dv = _mm_cvtsi32_si128(i32::from(u16::from_le_bytes(*d)));
+        let [b0, b1, ..] =
+            _mm_cvtsi128_si32(bmul_gfni_half::<NATIVE>(dv, factor_half)).to_le_bytes();
+        *d = [b0, b1];
+    }
+    if let Some(d) = dst.first_mut() {
+        let dv = _mm_cvtsi32_si128(i32::from(*d));
+        let [b0, ..] = _mm_cvtsi128_si32(bmul_gfni_half::<NATIVE>(dv, factor_half)).to_le_bytes();
+        *d = b0;
+    }
+}
+
+/// Register-only `dst = coeff * src` for sub-16-byte slices.
+#[inline]
+#[archmage::attune(v3_gfni_crypto, import_intrinsics)]
+fn mul_into_sub16_gfni<const NATIVE: bool>(
+    dst: &mut [u8],
+    factor_half: core::arch::x86_64::__m128i,
+    src: &[u8],
+) {
+    debug_assert_eq!(dst.len(), src.len());
+    debug_assert!(dst.len() < 16);
+    let (d8, dst) = dst.as_chunks_mut::<8>();
+    let (s8, src) = src.as_chunks::<8>();
+    if let (Some(d), Some(s)) = (d8.first_mut(), s8.first()) {
+        let sv = _mm_cvtsi64_si128(i64::from_le_bytes(*s));
+        *d = _mm_cvtsi128_si64(bmul_gfni_half::<NATIVE>(sv, factor_half)).to_le_bytes();
+    }
+    let (d4, dst) = dst.as_chunks_mut::<4>();
+    let (s4, src) = src.as_chunks::<4>();
+    if let (Some(d), Some(s)) = (d4.first_mut(), s4.first()) {
+        let sv = _mm_cvtsi32_si128(i32::from_le_bytes(*s));
+        *d = _mm_cvtsi128_si32(bmul_gfni_half::<NATIVE>(sv, factor_half)).to_le_bytes();
+    }
+    let (d2, dst) = dst.as_chunks_mut::<2>();
+    let (s2, src) = src.as_chunks::<2>();
+    if let (Some(d), Some(s)) = (d2.first_mut(), s2.first()) {
+        let sv = _mm_cvtsi32_si128(i32::from(u16::from_le_bytes(*s)));
+        let [b0, b1, ..] =
+            _mm_cvtsi128_si32(bmul_gfni_half::<NATIVE>(sv, factor_half)).to_le_bytes();
+        *d = [b0, b1];
+    }
+    if let (Some(d), Some(s)) = (dst.first_mut(), src.first()) {
+        let sv = _mm_cvtsi32_si128(i32::from(*s));
+        let [b0, ..] = _mm_cvtsi128_si32(bmul_gfni_half::<NATIVE>(sv, factor_half)).to_le_bytes();
+        *d = b0;
     }
 }
 
@@ -61,10 +206,10 @@ pub fn mul_add_gfni<const NATIVE: bool>(
 #[archmage::attune(v3_gfni_crypto, import_intrinsics)]
 pub(in crate::kernel::x86::gf8) fn mul_add_gfni_impl<const NATIVE: bool, S: BodySite>(
     dst: &mut [u8],
-    coeff: Prepared,
+    factor_word: u64,
     src: &[u8],
 ) {
-    let factor = bfactor_gfni::<NATIVE>(coeff);
+    let factor = bfactor_gfni_raw::<NATIVE>(factor_word);
     let factor_half = _mm256_castsi256_si128(factor);
 
     // Four independent multiply chains per iteration. A single destination
@@ -110,7 +255,9 @@ pub(in crate::kernel::x86::gf8) fn mul_add_gfni_impl<const NATIVE: bool, S: Body
         _mm_storeu_si128(d16, r);
     }
 
-    mul_add_nibble(dst_tail, coeff.table, src_tail);
+    if !dst_tail.is_empty() {
+        mul_add_sub16_gfni::<NATIVE>(dst_tail, factor_half, src_tail);
+    }
 }
 
 /// `dst = coeff * dst` over 32-byte lanes.
@@ -160,7 +307,9 @@ pub(in crate::kernel::x86::gf8) fn mul_assign_gfni_impl<const NATIVE: bool, S: B
         _mm_storeu_si128(s16, bmul_gfni_half::<NATIVE>(d, factor_half));
     }
 
-    mul_assign_nibble(tail, coeff.table);
+    if !tail.is_empty() {
+        mul_assign_sub16_gfni::<NATIVE>(tail, factor_half);
+    }
 }
 
 /// `dst = coeff * src` over 32-byte lanes.
@@ -282,5 +431,7 @@ pub(in crate::kernel::x86::gf8) fn mul_into_gfni_impl<
         _mm_storeu_si128(d16, bmul_gfni_half::<NATIVE>(x, factor_half));
     }
 
-    mul_into_nibble(dst_tail, coeff.table, src_tail);
+    if !dst_tail.is_empty() {
+        mul_into_sub16_gfni::<NATIVE>(dst_tail, factor_half, src_tail);
+    }
 }
