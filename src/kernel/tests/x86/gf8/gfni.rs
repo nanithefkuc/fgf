@@ -522,3 +522,117 @@ fn rs_mul_add_scatter_gfni_rejects_short_rows_buffer() {
         "mul_add_scatter_gfni must reject a short rows buffer"
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn recip_gfni_match_reference() {
+    fn check<const POLY: u128, const NATIVE: bool>(name: &str) {
+        use crate::field::binary::binary_private::BinaryReprData;
+        let iso = isomorphism_to_aes::<POLY>();
+        let inv_table = <Polynomial<POLY> as BinaryReprData<8>>::LOG_EXP
+            .expect("degree-8 polynomial carries log/exp tables")
+            .inv_table();
+        let all_bytes: Vec<u8> = (0..=255u8).collect();
+        let lens = [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 256];
+        let want_inv = |xs: &[u8]| -> Vec<u8> {
+            xs.iter()
+                .map(|&x| {
+                    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(x)
+                        .inv()
+                        .to_raw()
+                })
+                .collect()
+        };
+        let want_div = |a: &[u8], b: &[u8]| -> Vec<u8> {
+            a.iter()
+                .zip(b)
+                .map(|(&x, &y)| {
+                    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(x)
+                        .div(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(y))
+                        .to_raw()
+                })
+                .collect()
+        };
+
+        tier_gate::run_entry(x86::gf8::inv_into_gfni::<NATIVE>, |token, entry| {
+            for &len in &lens {
+                let srcs = [
+                    vec![0u8; len],
+                    all_bytes[..len].to_vec(),
+                    noise(len, 0x710 + len as u64),
+                ];
+                for src in &srcs {
+                    let mut got = noise(len, 0x711);
+                    entry(token, &mut got, src, iso.forward, iso.inverse, inv_table);
+                    assert_eq!(got, want_inv(src), "{name} inv_into len {len}");
+                }
+            }
+        });
+        tier_gate::run_entry(x86::gf8::inv_assign_gfni::<NATIVE>, |token, entry| {
+            for &len in &lens {
+                let srcs = [
+                    vec![0u8; len],
+                    all_bytes[..len].to_vec(),
+                    noise(len, 0x712 + len as u64),
+                ];
+                for src in &srcs {
+                    let mut got = src.clone();
+                    entry(token, &mut got, iso.forward, iso.inverse, inv_table);
+                    assert_eq!(got, want_inv(src), "{name} inv_assign len {len}");
+                }
+            }
+        });
+        tier_gate::run_entry(
+            x86::gf8::div_elementwise_into_gfni::<NATIVE>,
+            |token, entry| {
+                for &len in &lens {
+                    let pairs = [
+                        (all_bytes[..len].to_vec(), vec![0u8; len]),
+                        (vec![0u8; len], all_bytes[..len].to_vec()),
+                        (noise(len, 0x713 + len as u64), all_bytes[..len].to_vec()),
+                    ];
+                    for (a, b) in &pairs {
+                        let mut got = noise(len, 0x714);
+                        entry(
+                            token,
+                            &mut got,
+                            a,
+                            b,
+                            iso,
+                            Polynomial::<POLY>::REDUCTION_LOW,
+                            inv_table,
+                        );
+                        assert_eq!(got, want_div(a, b), "{name} div_into len {len}");
+                    }
+                }
+            },
+        );
+        tier_gate::run_entry(
+            x86::gf8::div_elementwise_assign_gfni::<NATIVE>,
+            |token, entry| {
+                for &len in &lens {
+                    let pairs = [
+                        (all_bytes[..len].to_vec(), vec![0u8; len]),
+                        (vec![0u8; len], all_bytes[..len].to_vec()),
+                        (noise(len, 0x715 + len as u64), all_bytes[..len].to_vec()),
+                    ];
+                    for (a, b) in &pairs {
+                        let mut got = a.clone();
+                        entry(
+                            token,
+                            &mut got,
+                            b,
+                            iso,
+                            Polynomial::<POLY>::REDUCTION_LOW,
+                            inv_table,
+                        );
+                        assert_eq!(got, want_div(a, b), "{name} div_assign len {len}");
+                    }
+                }
+            },
+        );
+    }
+
+    check::<AES, true>("gf8 aes gfni");
+    check::<RS, false>("gf8 rs gfni");
+}

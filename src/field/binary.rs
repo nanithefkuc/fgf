@@ -11,6 +11,7 @@ pub mod cantor;
 pub mod description;
 pub mod normal;
 pub mod poly;
+pub(crate) mod small;
 pub mod tower;
 
 pub use cantor::Cantor;
@@ -159,12 +160,106 @@ macro_rules! prime_hooks {
     };
 }
 
+/// Override typed batch inversion for small binary presentations
+/// (`GF(4)`, `GF(8)`, `GF(16)`) and degree-eight binary presentations while
+/// leaving all other degrees on the default Montgomery implementation.
+macro_rules! batch_invert_hooks {
+    (gf8) => {
+        fn batch_invert_assign_raw(values: &mut [Elem<Self>], _scratch: &mut [Elem<Self>]) {
+            let () = Validate::<Self>::OK;
+            crate::kernel::gf8::batch_inv_assign::<R>(values);
+        }
+
+        fn batch_invert_into_raw(
+            dst: &mut [Elem<Self>],
+            src: &[Elem<Self>],
+            _scratch: &mut [Elem<Self>],
+        ) {
+            let () = Validate::<Self>::OK;
+            crate::kernel::gf8::batch_inv_into::<R>(dst, src);
+        }
+    };
+    (small2) => {
+        fn batch_invert_assign_raw(values: &mut [Elem<Self>], _scratch: &mut [Elem<Self>]) {
+            let () = Validate::<Self>::OK;
+            let tables = small::SmallTables2::<R>::TABLES;
+            for value in values {
+                let raw = tables.inv[(value.to_raw() & tables.mask) as usize];
+                *value = Elem::<Self>::from_raw(raw);
+            }
+        }
+
+        fn batch_invert_into_raw(
+            dst: &mut [Elem<Self>],
+            src: &[Elem<Self>],
+            _scratch: &mut [Elem<Self>],
+        ) {
+            let () = Validate::<Self>::OK;
+            let tables = small::SmallTables2::<R>::TABLES;
+            for (slot, &value) in dst.iter_mut().zip(src) {
+                let raw = tables.inv[(value.to_raw() & tables.mask) as usize];
+                *slot = Elem::<Self>::from_raw(raw);
+            }
+        }
+    };
+    (small3) => {
+        fn batch_invert_assign_raw(values: &mut [Elem<Self>], _scratch: &mut [Elem<Self>]) {
+            let () = Validate::<Self>::OK;
+            let tables = small::SmallTables3::<R>::TABLES;
+            for value in values {
+                let raw = tables.inv[(value.to_raw() & tables.mask) as usize];
+                *value = Elem::<Self>::from_raw(raw);
+            }
+        }
+
+        fn batch_invert_into_raw(
+            dst: &mut [Elem<Self>],
+            src: &[Elem<Self>],
+            _scratch: &mut [Elem<Self>],
+        ) {
+            let () = Validate::<Self>::OK;
+            let tables = small::SmallTables3::<R>::TABLES;
+            for (slot, &value) in dst.iter_mut().zip(src) {
+                let raw = tables.inv[(value.to_raw() & tables.mask) as usize];
+                *slot = Elem::<Self>::from_raw(raw);
+            }
+        }
+    };
+    (small4) => {
+        fn batch_invert_assign_raw(values: &mut [Elem<Self>], _scratch: &mut [Elem<Self>]) {
+            let () = Validate::<Self>::OK;
+            let tables = small::SmallTables4::<R>::TABLES;
+            for value in values {
+                let raw = tables.inv[(value.to_raw() & tables.mask) as usize];
+                *value = Elem::<Self>::from_raw(raw);
+            }
+        }
+
+        fn batch_invert_into_raw(
+            dst: &mut [Elem<Self>],
+            src: &[Elem<Self>],
+            _scratch: &mut [Elem<Self>],
+        ) {
+            let () = Validate::<Self>::OK;
+            let tables = small::SmallTables4::<R>::TABLES;
+            for (slot, &value) in dst.iter_mut().zip(src) {
+                let raw = tables.inv[(value.to_raw() & tables.mask) as usize];
+                *slot = Elem::<Self>::from_raw(raw);
+            }
+        }
+    };
+    (default) => {};
+}
+
 /// Emit the shared surface of one binary degree row.
 ///
 /// `Field`, `BinaryField`, and `BinaryDegree` over every representation,
 /// with the concrete raw word and coordinate mask of the row.
 macro_rules! degree_row {
     ($n:literal, $raw:ty, $mask:expr) => {
+        degree_row!($n, $raw, $mask, default);
+    };
+    ($n:literal, $raw:ty, $mask:expr, $batch_inv:ident) => {
         impl<R: BinaryRepr<$n>> $crate::field::binary::binary_private::Sealed
             for FiniteField<2, $n, R>
         {
@@ -233,6 +328,8 @@ macro_rules! degree_row {
             fn inv_raw(value: $raw) -> $raw {
                 Elem::<Self>::from_raw(value).inv().to_raw()
             }
+
+            batch_invert_hooks!($batch_inv);
         }
 
         impl<R: BinaryRepr<$n>> $crate::field::private::RowAccess for FiniteField<2, $n, R> {
@@ -332,9 +429,11 @@ macro_rules! degree_row {
 /// Emit the inherent `const` scalar arithmetic of one small degree row.
 ///
 /// Degree eight multiplies through the representation's log/exp tables;
-/// degrees 1, 2, and 4 interpret the descriptor directly.
+/// degrees two and four multiply through their promoted
+/// [`SmallBinaryTables`](small::SmallBinaryTables); degree one interprets the
+/// descriptor directly.
 macro_rules! small_row {
-    ($n:literal, $mask:expr) => {
+    ($n:literal, $mask:expr $(, small: $tables:ident)?) => {
         impl<R: BinaryRepr<$n>> Elem<FiniteField<2, $n, R>> {
             /// Wraps a raw storage word, keeping the low `N` coordinate bits.
             ///
@@ -389,87 +488,7 @@ macro_rules! small_row {
                 self
             }
 
-            /// Field multiplication.
-            #[inline]
-            #[must_use]
-            pub const fn mul(self, rhs: Self) -> Self {
-                match R::LOG_EXP {
-                    Some(tables) => Elem {
-                        raw: tables.mul(self.raw, rhs.raw),
-                    },
-                    None => {
-                        // Descriptor coordinates hold at most eight bits.
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-                        let product = R::DESCRIPTION.mul(self.raw as u64, rhs.raw as u64) as u8;
-                        Elem { raw: product }
-                    }
-                }
-            }
-
-            /// Squares the element.
-            #[inline]
-            #[must_use]
-            pub const fn square(self) -> Self {
-                self.mul(self)
-            }
-
-            /// Returns the unique square root of the element.
-            ///
-            /// In characteristic two squaring is a field automorphism, so
-            /// every element has exactly one square root and `sqrt(0) == 0`.
-            /// Degree eight reads the representation's log/exp tables when
-            /// it carries them; every other small row inverts the Frobenius
-            /// map by repeated squaring.
-            #[inline]
-            #[must_use]
-            pub const fn sqrt(self) -> Self {
-                let () = Validate::<FiniteField<2, $n, R>>::OK;
-                match R::LOG_EXP {
-                    Some(tables) => Elem {
-                        raw: tables.sqrt(self.raw),
-                    },
-                    None => {
-                        let mut root = self;
-                        let mut step = 1u32;
-                        while step < $n {
-                            root = root.square();
-                            step += 1;
-                        }
-                        root
-                    }
-                }
-            }
-
-            /// Multiplicative inverse. Maps zero to zero by crate convention.
-            #[inline]
-            #[must_use]
-            pub const fn inv(self) -> Self {
-                match R::LOG_EXP {
-                    Some(tables) => Elem {
-                        raw: tables.inv(self.raw),
-                    },
-                    None => {
-                        // Descriptor coordinates hold at most eight bits.
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-                        let inverse = R::DESCRIPTION.inv(self.raw as u64) as u8;
-                        Elem { raw: inverse }
-                    }
-                }
-            }
-
-            /// Field division. Returns zero when either operand is zero.
-            ///
-            /// `x / 0 == 0` is a definition, not an oversight: keeping
-            /// division total leaves hot loops branch-free and keeps this
-            /// callable from `const` context.
-            #[inline]
-            #[must_use]
-            pub const fn div(self, rhs: Self) -> Self {
-                if self.raw == 0 || rhs.raw == 0 {
-                    return Self::ZERO;
-                }
-                self.mul(rhs.inv())
-            }
+            small_row_arith!($n $(, small: $tables)?);
 
             /// Raises to an unsigned integer power.
             #[must_use]
@@ -514,6 +533,156 @@ macro_rules! small_row {
     };
 }
 
+/// Emit `mul`, `square`, `sqrt`, `inv`, and `div` for a small binary row:
+/// table-backed for degrees two, three, and four; descriptor/log-exp-backed
+/// for degrees one and eight.
+macro_rules! small_row_arith {
+    ($n:literal, small: $tables:ident) => {
+        /// Field multiplication.
+        #[inline]
+        #[must_use]
+        pub const fn mul(self, rhs: Self) -> Self {
+            Elem {
+                raw: small::$tables::<R>::TABLES.mul[self.raw as usize][rhs.raw as usize],
+            }
+        }
+
+        /// Squares the element.
+        #[inline]
+        #[must_use]
+        pub const fn square(self) -> Self {
+            Elem {
+                raw: small::$tables::<R>::TABLES.square[self.raw as usize],
+            }
+        }
+
+        /// Returns the unique square root of the element.
+        ///
+        /// In characteristic two squaring is a field automorphism, so every
+        /// element has exactly one square root and `sqrt(0) == 0`.
+        #[inline]
+        #[must_use]
+        pub const fn sqrt(self) -> Self {
+            let () = Validate::<FiniteField<2, $n, R>>::OK;
+            Elem {
+                raw: small::$tables::<R>::TABLES.sqrt[self.raw as usize],
+            }
+        }
+
+        /// Multiplicative inverse. Maps zero to zero by crate convention.
+        #[inline]
+        #[must_use]
+        pub const fn inv(self) -> Self {
+            Elem {
+                raw: small::$tables::<R>::TABLES.inv[self.raw as usize],
+            }
+        }
+
+        /// Field division. Returns zero when either operand is zero.
+        ///
+        /// `x / 0 == 0` is a definition, not an oversight: keeping division
+        /// total leaves hot loops branch-free and keeps this callable from
+        /// `const` context.
+        #[inline]
+        #[must_use]
+        pub const fn div(self, rhs: Self) -> Self {
+            let tables = small::$tables::<R>::TABLES;
+            if $n == 2 {
+                Elem {
+                    raw: tables.div_flat_16[(self.raw | (rhs.raw << 2)) as usize],
+                }
+            } else {
+                Elem {
+                    raw: tables.mul[self.raw as usize][tables.inv[rhs.raw as usize] as usize],
+                }
+            }
+        }
+    };
+    ($n:literal) => {
+        /// Field multiplication.
+        #[inline]
+        #[must_use]
+        pub const fn mul(self, rhs: Self) -> Self {
+            match R::LOG_EXP {
+                Some(tables) => Elem {
+                    raw: tables.mul(self.raw, rhs.raw),
+                },
+                None => {
+                    // Descriptor coordinates hold at most eight bits.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+                    let product = R::DESCRIPTION.mul(self.raw as u64, rhs.raw as u64) as u8;
+                    Elem { raw: product }
+                }
+            }
+        }
+
+        /// Squares the element.
+        #[inline]
+        #[must_use]
+        pub const fn square(self) -> Self {
+            self.mul(self)
+        }
+
+        /// Returns the unique square root of the element.
+        ///
+        /// In characteristic two squaring is a field automorphism, so
+        /// every element has exactly one square root and `sqrt(0) == 0`.
+        /// Degree eight reads the representation's log/exp tables when
+        /// it carries them; every other small row inverts the Frobenius
+        /// map by repeated squaring.
+        #[inline]
+        #[must_use]
+        pub const fn sqrt(self) -> Self {
+            let () = Validate::<FiniteField<2, $n, R>>::OK;
+            match R::LOG_EXP {
+                Some(tables) => Elem {
+                    raw: tables.sqrt(self.raw),
+                },
+                None => {
+                    let mut root = self;
+                    let mut step = 1u32;
+                    while step < $n {
+                        root = root.square();
+                        step += 1;
+                    }
+                    root
+                }
+            }
+        }
+
+        /// Multiplicative inverse. Maps zero to zero by crate convention.
+        #[inline]
+        #[must_use]
+        pub const fn inv(self) -> Self {
+            match R::LOG_EXP {
+                Some(tables) => Elem {
+                    raw: tables.inv(self.raw),
+                },
+                None => {
+                    // Descriptor coordinates hold at most eight bits.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+                    let inverse = R::DESCRIPTION.inv(self.raw as u64) as u8;
+                    Elem { raw: inverse }
+                }
+            }
+        }
+
+        /// Field division. Returns zero when either operand is zero.
+        ///
+        /// `x / 0 == 0` is a definition, not an oversight: keeping
+        /// division total leaves hot loops branch-free and keeps this
+        /// callable from `const` context.
+        #[inline]
+        #[must_use]
+        pub const fn div(self, rhs: Self) -> Self {
+            if self.raw == 0 || rhs.raw == 0 {
+                return Self::ZERO;
+            }
+            self.mul(rhs.inv())
+        }
+    };
+}
+
 /// Emit the inherent `const` scalar arithmetic of one flat row outside the
 /// small-degree set.
 ///
@@ -521,7 +690,7 @@ macro_rules! small_row {
 /// polynomial root multiplies and inverts through the bit-serial reduction
 /// directly and an ordered-basis root through its descriptor.
 macro_rules! flat_elem {
-    ($n:literal, $raw:ty, $bits:literal) => {
+    ($n:literal, $raw:ty, $bits:literal $(, small: $tables:ident)?) => {
         impl<R: BinaryRepr<$n>> Elem<FiniteField<2, $n, R>> {
             /// The low `N` coordinate bits of the raw word.
             const FLAT_MASK: $raw = <$raw>::MAX >> ($bits - $n);
@@ -581,85 +750,7 @@ macro_rules! flat_elem {
                 self
             }
 
-            /// Field multiplication.
-            #[inline]
-            #[must_use]
-            pub const fn mul(self, rhs: Self) -> Self {
-                match R::DESCRIPTION.root_data() {
-                    NodeData::Polynomial { full, .. } => {
-                        // The reduced product holds fewer than `N` bits.
-                        #[allow(clippy::cast_possible_truncation)]
-                        let product =
-                            poly_mul_serial(full, $n, self.raw as u64, rhs.raw as u64) as $raw;
-                        Elem { raw: product }
-                    }
-                    _ => {
-                        // Descriptor coordinates hold at most `N` bits.
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-                        let product = R::DESCRIPTION.mul(self.raw as u64, rhs.raw as u64) as $raw;
-                        Elem { raw: product }
-                    }
-                }
-            }
-
-            /// Squares the element.
-            #[inline]
-            #[must_use]
-            pub const fn square(self) -> Self {
-                self.mul(self)
-            }
-
-            /// Returns the unique square root of the element.
-            ///
-            /// In characteristic two squaring is a field automorphism, so
-            /// every element has exactly one square root and `sqrt(0) == 0`.
-            /// The Frobenius inverse squares `N - 1` times.
-            #[inline]
-            #[must_use]
-            pub const fn sqrt(self) -> Self {
-                let () = Validate::<FiniteField<2, $n, R>>::OK;
-                let mut root = self;
-                let mut step = 1u32;
-                while step < $n {
-                    root = root.square();
-                    step += 1;
-                }
-                root
-            }
-
-            /// Multiplicative inverse. Maps zero to zero by crate convention.
-            #[inline]
-            #[must_use]
-            pub const fn inv(self) -> Self {
-                match R::DESCRIPTION.root_data() {
-                    NodeData::Polynomial { full, .. } => {
-                        // The Bezout coefficient holds fewer than `N` bits.
-                        #[allow(clippy::cast_possible_truncation)]
-                        let inverse = polynomial_leaf_inv(full, self.raw as u64) as $raw;
-                        Elem { raw: inverse }
-                    }
-                    _ => {
-                        // Descriptor coordinates hold at most `N` bits.
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
-                        let inverse = R::DESCRIPTION.inv(self.raw as u64) as $raw;
-                        Elem { raw: inverse }
-                    }
-                }
-            }
-
-            /// Field division. Returns zero when either operand is zero.
-            ///
-            /// `x / 0 == 0` is a definition, not an oversight: keeping
-            /// division total leaves hot loops branch-free and keeps this
-            /// callable from `const` context.
-            #[inline]
-            #[must_use]
-            pub const fn div(self, rhs: Self) -> Self {
-                if self.raw == 0 || rhs.raw == 0 {
-                    return Self::ZERO;
-                }
-                self.mul(rhs.inv())
-            }
+            flat_elem_arith!($n, $raw $(, small: $tables)?);
 
             /// Raises to an unsigned integer power.
             #[must_use]
@@ -700,6 +791,95 @@ macro_rules! flat_elem {
             pub const fn is_one(self) -> bool {
                 self.raw == Self::ONE.raw
             }
+        }
+    };
+}
+
+/// Emit `mul`, `square`, `sqrt`, `inv`, and `div` for a flat binary row:
+/// table-backed for degree three, descriptor/serial-backed otherwise.
+macro_rules! flat_elem_arith {
+    ($n:literal, $raw:ty, small: $tables:ident) => {
+        small_row_arith!($n, small: $tables);
+    };
+    ($n:literal, $raw:ty) => {
+        /// Field multiplication.
+        #[inline]
+        #[must_use]
+        pub const fn mul(self, rhs: Self) -> Self {
+            match R::DESCRIPTION.root_data() {
+                NodeData::Polynomial { full, .. } => {
+                    // The reduced product holds fewer than `N` bits.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let product =
+                        poly_mul_serial(full, $n, self.raw as u64, rhs.raw as u64) as $raw;
+                    Elem { raw: product }
+                }
+                _ => {
+                    // Descriptor coordinates hold at most `N` bits.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+                    let product = R::DESCRIPTION.mul(self.raw as u64, rhs.raw as u64) as $raw;
+                    Elem { raw: product }
+                }
+            }
+        }
+
+        /// Squares the element.
+        #[inline]
+        #[must_use]
+        pub const fn square(self) -> Self {
+            self.mul(self)
+        }
+
+        /// Returns the unique square root of the element.
+        ///
+        /// In characteristic two squaring is a field automorphism, so
+        /// every element has exactly one square root and `sqrt(0) == 0`.
+        /// The Frobenius inverse squares `N - 1` times.
+        #[inline]
+        #[must_use]
+        pub const fn sqrt(self) -> Self {
+            let () = Validate::<FiniteField<2, $n, R>>::OK;
+            let mut root = self;
+            let mut step = 1u32;
+            while step < $n {
+                root = root.square();
+                step += 1;
+            }
+            root
+        }
+
+        /// Multiplicative inverse. Maps zero to zero by crate convention.
+        #[inline]
+        #[must_use]
+        pub const fn inv(self) -> Self {
+            match R::DESCRIPTION.root_data() {
+                NodeData::Polynomial { full, .. } => {
+                    // The Bezout coefficient holds fewer than `N` bits.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let inverse = polynomial_leaf_inv(full, self.raw as u64) as $raw;
+                    Elem { raw: inverse }
+                }
+                _ => {
+                    // Descriptor coordinates hold at most `N` bits.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
+                    let inverse = R::DESCRIPTION.inv(self.raw as u64) as $raw;
+                    Elem { raw: inverse }
+                }
+            }
+        }
+
+        /// Field division. Returns zero when either operand is zero.
+        ///
+        /// `x / 0 == 0` is a definition, not an oversight: keeping
+        /// division total leaves hot loops branch-free and keeps this
+        /// callable from `const` context.
+        #[inline]
+        #[must_use]
+        pub const fn div(self, rhs: Self) -> Self {
+            if self.raw == 0 || rhs.raw == 0 {
+                return Self::ZERO;
+            }
+            self.mul(rhs.inv())
         }
     };
 }
@@ -765,16 +945,21 @@ macro_rules! flat_rows {
 }
 
 degree_row!(1, u8, 0x1);
-degree_row!(2, u8, 0x3);
-degree_row!(4, u8, 0xF);
-degree_row!(8, u8, 0xFF);
+degree_row!(2, u8, 0x3, small2);
+degree_row!(4, u8, 0xF, small4);
+degree_row!(8, u8, 0xFF, gf8);
 
 small_row!(1, 0x1);
-small_row!(2, 0x3);
-small_row!(4, 0xF);
+small_row!(2, 0x3, small: SmallTables2);
+small_row!(4, 0xF, small: SmallTables4);
 small_row!(8, 0xFF);
 
-flat_rows!(u8, 8, [3, 5, 6, 7]);
+degree_row!(3, u8, 0x7, small3);
+flat_elem!(3, u8, 8, small: SmallTables3);
+flat_buffer!(3, u8, 8);
+flat_display!(3);
+
+flat_rows!(u8, 8, [5, 6, 7]);
 flat_rows!(u16, 16, [9, 10, 11, 12, 13, 14, 15, 16]);
 flat_rows!(
     u32,

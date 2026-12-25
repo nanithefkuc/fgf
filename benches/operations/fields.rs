@@ -16,6 +16,9 @@ use fgf::{FieldBuffer, backend_for};
 
 // --- shipped rows -----------------------------------------------------------
 
+pub type Gf4Poly = FiniteField<2, 2, Polynomial<0x7>>;
+pub type Gf8Poly = FiniteField<2, 3, Polynomial<0xB>>;
+pub type Gf16Poly = FiniteField<2, 4, Polynomial<0x13>>;
 pub type Gf8Aes = FiniteField<2, 8, Polynomial<AES>>;
 pub type Gf8Rs = FiniteField<2, 8, Polynomial<RS>>;
 pub type Gf16Rijndael = FiniteField<2, 16, Extension<Rijndael16, 2>>;
@@ -76,6 +79,9 @@ pub type ComponentsGf49 = FiniteField<7, 2, Extension<ComponentsGf49Spec, 2>>;
 
 // --- labels -----------------------------------------------------------------
 
+pub const GF4_POLY: &str = "gf4-poly";
+pub const GF8_POLY: &str = "gf8-poly";
+pub const GF16_POLY: &str = "gf16-poly";
 pub const GF8_AES: &str = "gf8-aes";
 pub const GF8_RS: &str = "gf8-rs";
 pub const GF16_RIJNDAEL: &str = "gf16-rijndael";
@@ -111,6 +117,9 @@ pub fn print_backends() {
         println!("FIELD_BACKEND\t{label}\t{}", backend_for::<F>().name());
         println!("FIELD_ELEMENT_BYTES\t{label}\t{}", F::BYTES);
     }
+    row::<Gf4Poly>(GF4_POLY);
+    row::<Gf8Poly>(GF8_POLY);
+    row::<Gf16Poly>(GF16_POLY);
     row::<Gf8Aes>(GF8_AES);
     row::<Gf8Rs>(GF8_RS);
     row::<Gf16Rijndael>(GF16_RIJNDAEL);

@@ -344,12 +344,28 @@ pub fn print_field_backends() {
         "FIELD_BACKEND\tgfff00001-128\t{}",
         backend_name::<GfFff00001>()
     );
-    macro_rules! scalar_line {
-        ($label:literal, $F:ty) => {
-            println!("FIELD_BACKEND\t{}\tscalar", $label);
-        };
-    }
-    for_each_field_small!(scalar_line);
+    println!("FIELD_BACKEND\tgf2p1-poly\tscalar");
+    println!("FIELD_BACKEND\tgf2p2-poly\t{}", backend_name::<Gf2p2Poly>());
+    println!("FIELD_BACKEND\tgf2p4-poly\t{}", backend_name::<Gf2p4Poly>());
+    println!(
+        "FIELD_BACKEND\tgf2p2-normal\t{}",
+        backend_name::<Gf2p2Normal>()
+    );
+    println!(
+        "FIELD_BACKEND\tgf2p4-normal\t{}",
+        backend_name::<Gf2p4Normal>()
+    );
+    println!(
+        "FIELD_BACKEND\tgf2p2-cantor\t{}",
+        backend_name::<Gf2p2Cantor>()
+    );
+    println!(
+        "FIELD_BACKEND\tgf2p4-cantor\t{}",
+        backend_name::<Gf2p4Cantor>()
+    );
+    println!("FIELD_BACKEND\tgf2p2-fanpaar\tscalar");
+    println!("FIELD_BACKEND\tgf2p4-fanpaar\tscalar");
+    println!("FIELD_BACKEND\tgf2p5-padded\tscalar");
     // The inherent square-root panel measures one wide flat row outside the
     // shared presentation lists.
     println!(

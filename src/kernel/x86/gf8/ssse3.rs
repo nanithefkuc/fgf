@@ -553,7 +553,7 @@ pub fn mul_elementwise_assign_ssse3(
 /// Collapse sixteen `GF(2^8)` lanes by XOR into one scalar byte.
 #[inline]
 #[archmage::attune(v2)]
-pub(super) fn hxor_128_to_u8(v: __m128i) -> u8 {
+pub(in crate::kernel::x86) fn hxor_128_to_u8(v: __m128i) -> u8 {
     let v = _mm_xor_si128(v, _mm_srli_si128::<8>(v));
     let v = _mm_xor_si128(v, _mm_srli_si128::<4>(v));
     let v = _mm_xor_si128(v, _mm_srli_si128::<2>(v));

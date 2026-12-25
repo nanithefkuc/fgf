@@ -1129,6 +1129,41 @@ impl PrimeStrategy {
     }
 }
 
+/// The kernel class serving small flat binary rows (`N ∈ {2, 3, 4}`).
+///
+/// Resolved once per process; GF(4), GF(8), and GF(16) share this single
+/// `PSHUFB` tier ladder across all representations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SmallBinaryStrategy {
+    /// 64-byte AVX-512 `VPSHUFB` lanes.
+    #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+    Avx512,
+    /// 32-byte AVX2 `VPSHUFB` lanes.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    Avx2,
+    /// 16-byte SSSE3 `PSHUFB` lanes.
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+    Ssse3,
+    /// The portable LUT bodies.
+    Scalar,
+}
+
+impl SmallBinaryStrategy {
+    /// The process tier label this strategy reports.
+    #[must_use]
+    pub(crate) fn report(self) -> Backend {
+        match self {
+            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+            Self::Avx512 => Backend::V4x,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Self::Avx2 => Backend::V3,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Self::Ssse3 => Backend::V2,
+            Self::Scalar => Backend::Scalar,
+        }
+    }
+}
+
 /// The kernel class serving GF(2^8) rows, before each representation's own
 /// const descriptor facts narrow it.
 ///
@@ -1329,6 +1364,19 @@ pub(crate) fn prime_strategy() -> PrimeStrategy {
     }
 }
 
+/// The cached small binary (`GF(4)`, `GF(8)`, `GF(16)`) strategy for this process.
+#[inline]
+pub(crate) fn small_binary_strategy() -> SmallBinaryStrategy {
+    #[cfg(feature = "simd")]
+    {
+        BACKEND.small_binary
+    }
+    #[cfg(not(feature = "simd"))]
+    {
+        SmallBinaryStrategy::Scalar
+    }
+}
+
 /// The cached GF(2^8) strategy for this process.
 #[inline]
 pub(crate) fn gf8_strategy() -> Gf8Strategy {
@@ -1420,6 +1468,7 @@ struct ResolvedBackend {
     #[cfg(target_arch = "x86_64")]
     x86: X86Proof,
     prime: PrimeStrategy,
+    small_binary: SmallBinaryStrategy,
     gf8: Gf8Strategy,
     tower16: Tower16Strategy,
     wide_tower: WideTowerStrategy,
@@ -1463,6 +1512,7 @@ impl ResolvedBackend {
             Backend::V2 => PrimeStrategy::Sse42,
             _ => PrimeStrategy::Scalar,
         };
+        let small_binary = Self::small_binary_strategy(backend);
         let gf8 = match backend {
             #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
             Backend::V4x => Gf8Strategy::Avx512,
@@ -1515,6 +1565,7 @@ impl ResolvedBackend {
             #[cfg(target_arch = "x86_64")]
             x86,
             prime,
+            small_binary,
             gf8,
             tower16,
             wide_tower,
@@ -1522,6 +1573,18 @@ impl ResolvedBackend {
             #[cfg(target_arch = "x86_64")]
             quad_mersenne_add,
             residue,
+        }
+    }
+
+    fn small_binary_strategy(backend: Backend) -> SmallBinaryStrategy {
+        match backend {
+            #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
+            Backend::V4x => SmallBinaryStrategy::Avx512,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Backend::V3GfniCrypto | Backend::V3 => SmallBinaryStrategy::Avx2,
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            Backend::V2 => SmallBinaryStrategy::Ssse3,
+            _ => SmallBinaryStrategy::Scalar,
         }
     }
 

@@ -23,6 +23,7 @@
 mod elementwise;
 mod gather;
 mod matrix;
+mod recip;
 mod scatter;
 mod single;
 
@@ -35,6 +36,9 @@ pub use gather::mul_add_gather_gfni;
 pub use matrix::{
     mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
     mul_into_matrix_at_gfni_with, mul_into_matrix_gfni_with, mul_into_matrix_rows_gfni_with,
+};
+pub use recip::{
+    div_elementwise_assign_gfni, div_elementwise_into_gfni, inv_assign_gfni, inv_into_gfni,
 };
 pub use scatter::mul_add_scatter_gfni;
 pub use single::{mul_add_gfni, mul_assign_gfni, mul_into_gfni};

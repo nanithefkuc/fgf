@@ -1786,11 +1786,33 @@ fn backend_reports_match_family_routes() {
         Custom32Row,
         Custom64Row,
         NormalBase16Row,
-        Flat4,
         Flat12,
         Flat13,
         Flat24,
         Flat64,
+    );
+
+    // Small binary flat rows (`N ∈ {2, 3, 4}`) use `PSHUFB` across AVX-512,
+    // AVX2 (serving both `V3` and `V3GfniCrypto`), and SSSE3.
+    let small_binary = match process {
+        Backend::V4x => Backend::V4x,
+        Backend::V3GfniCrypto | Backend::V3 => Backend::V3,
+        Backend::V2 => Backend::V2,
+        _ => Backend::Scalar,
+    };
+    assert_eq!(backend_for::<Flat2>(), small_binary);
+    assert_eq!(
+        backend_for::<FiniteField<2, 3, Polynomial<0xB>>>(),
+        small_binary
+    );
+    assert_eq!(backend_for::<Flat4>(), small_binary);
+    assert_eq!(
+        backend_for::<FiniteField<2, 2, Normal<0x7, 2>>>(),
+        small_binary
+    );
+    assert_eq!(
+        backend_for::<FiniteField<2, 4, Cantor<0x13, 8>>>(),
+        small_binary
     );
 
     // Fan–Paar towers and polynomial byte fields follow the process backend
@@ -4156,7 +4178,7 @@ fn check_batch_invert_geometry<F: Field>(tag: &str) {
     check_batch_invert::<F>(&format!("{tag} one"), &batch_values::<F>(1, 0x51));
     let zeros = vec![Elem::<F>::ZERO; 7];
     check_batch_invert::<F>(tag, &zeros);
-    for &count in &[2usize, 3, 8, 17, 33] {
+    for &count in &[2usize, 3, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128] {
         let tag = format!("{tag} {count}");
         check_batch_invert::<F>(&tag, &batch_values::<F>(count, 0x52 + count as u64));
     }
@@ -4165,12 +4187,30 @@ fn check_batch_invert_geometry<F: Field>(tag: &str) {
 #[test]
 fn batch_invert_scratch_matches_the_scalar_oracle() {
     type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    type Rs8 = FiniteField<2, 8, Polynomial<RS>>;
+    type Normal8 = FiniteField<2, 8, Normal<AES, 0x20>>;
+    type Cantor8 = FiniteField<2, 8, Cantor<AES, 0x20>>;
+    type FanPaar8Tower = FiniteField<2, 8, Extension<fgf::binary::FanPaar8, 2>>;
+    type Residue101 = FiniteField<101, 1>;
     type Rijndael16Tower = FiniteField<2, 16, Extension<Rijndael16, 2>>;
     type Rijndael64Tower = FiniteField<2, 64, Extension<Rijndael64, 2>>;
     type FanPaar2Tower = FiniteField<2, 2, Extension<FanPaar2, 2>>;
     type FanPaar4Tower = FiniteField<2, 4, Extension<FanPaar4, 2>>;
+    type Flat3 = FiniteField<2, 3, Polynomial<0xB>>;
+    type Normal4 = FiniteField<2, 2, Normal<0x7, 2>>;
+    type Cantor16 = FiniteField<2, 4, Cantor<0x13, 8>>;
 
+    check_batch_invert_geometry::<Flat2>("flat2");
+    check_batch_invert_geometry::<Normal4>("normal4");
+    check_batch_invert_geometry::<Flat3>("flat3");
+    check_batch_invert_geometry::<Flat4>("flat4");
+    check_batch_invert_geometry::<Cantor16>("cantor16");
     check_batch_invert_geometry::<Aes8>("aes8");
+    check_batch_invert_geometry::<Rs8>("rs8");
+    check_batch_invert_geometry::<Normal8>("normal8");
+    check_batch_invert_geometry::<Cantor8>("cantor8");
+    check_batch_invert_geometry::<FanPaar8Tower>("fanpaar8");
+    check_batch_invert_geometry::<Residue101>("residue101");
     check_batch_invert_geometry::<Rijndael16Tower>("rijndael16");
     check_batch_invert_geometry::<Rijndael64Tower>("rijndael64");
     check_batch_invert_geometry::<FanPaar2Tower>("fanpaar2");
@@ -4178,6 +4218,147 @@ fn batch_invert_scratch_matches_the_scalar_oracle() {
     check_batch_invert_geometry::<Mersenne31>("m31");
     check_batch_invert_geometry::<Goldilocks>("goldilocks");
     check_batch_invert_geometry::<QuadMersenne31>("qm31");
+}
+
+#[test]
+fn small_binary_recip_and_div_match_scalar_oracle() {
+    type Poly4 = FiniteField<2, 2, Polynomial<0x7>>;
+    type Normal4 = FiniteField<2, 2, Normal<0x7, 2>>;
+    type Cantor4 = FiniteField<2, 2, Cantor<0x7, 2>>;
+    type Poly8 = FiniteField<2, 3, Polynomial<0xB>>;
+    type Poly16 = FiniteField<2, 4, Polynomial<0x13>>;
+    type Normal16 = FiniteField<2, 4, Normal<0x13, 8>>;
+    type Cantor16 = FiniteField<2, 4, Cantor<0x13, 8>>;
+
+    fn check<F: FieldBuffer>(tag: &str) {
+        let lens = [
+            0usize, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 256,
+        ];
+        for &len in &lens {
+            let src: Vec<u8> = (0..len)
+                .map(|i| {
+                    if len == 256 {
+                        i as u8
+                    } else {
+                        ((i.wrapping_mul(37) ^ (i >> 2)).wrapping_add(0xC0)) as u8
+                    }
+                })
+                .collect();
+            let rhs: Vec<u8> = (0..len)
+                .map(|i| {
+                    if i % 7 == 0 {
+                        0xF0
+                    } else {
+                        (i.wrapping_mul(53).wrapping_add(0x81)) as u8
+                    }
+                })
+                .collect();
+
+            let mut want_inv = vec![0u8; len];
+            oracle_inv_into::<F>(&mut want_inv, &src);
+            let mut got = vec![0xA5u8; len];
+            ops::inv_into::<F>(&mut got, &src);
+            assert_eq!(got, want_inv, "{tag} inv_into len {len}");
+
+            let mut got_assign = src.clone();
+            ops::inv_assign::<F>(&mut got_assign);
+            assert_eq!(got_assign, want_inv, "{tag} inv_assign len {len}");
+
+            let mut want_div = vec![0u8; len];
+            oracle_div_elementwise::<F>(&mut want_div, &src, &rhs);
+            let mut got_div = vec![0x5Au8; len];
+            ops::div_elementwise_into::<F>(&mut got_div, &src, &rhs);
+            assert_eq!(got_div, want_div, "{tag} div_elementwise_into len {len}");
+
+            let mut got_div_assign = src.clone();
+            ops::div_elementwise_assign::<F>(&mut got_div_assign, &rhs);
+            assert_eq!(
+                got_div_assign, want_div,
+                "{tag} div_elementwise_assign len {len}"
+            );
+        }
+    }
+
+    check::<Poly4>("poly4");
+    check::<Normal4>("normal4");
+    check::<Cantor4>("cantor4");
+    check::<Poly8>("poly8");
+    check::<Poly16>("poly16");
+    check::<Normal16>("normal16");
+    check::<Cantor16>("cantor16");
+}
+
+#[test]
+fn gf8_recip_and_div_match_scalar_oracle() {
+    type Aes8 = FiniteField<2, 8, Polynomial<AES>>;
+    type Rs8 = FiniteField<2, 8, Polynomial<RS>>;
+    type Normal8 = FiniteField<2, 8, Normal<AES, 0x20>>;
+    type Cantor8 = FiniteField<2, 8, Cantor<AES, 0x20>>;
+    type FanPaar8Tower = FiniteField<2, 8, Extension<fgf::binary::FanPaar8, 2>>;
+    type Residue101 = FiniteField<101, 1>;
+
+    fn check<F: FieldBuffer>(tag: &str) {
+        let lens = [
+            0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 256, 4096, 4097, 8193,
+        ];
+        for &len in &lens {
+            let src: Vec<u8> = (0..len)
+                .map(|i| ((i.wrapping_mul(17) ^ i >> 3) % (F::ORDER.min(256) as usize)) as u8)
+                .collect();
+            let rhs: Vec<u8> = (0..len)
+                .map(|i| {
+                    if i % 11 == 0 {
+                        0
+                    } else {
+                        ((i.wrapping_mul(29).wrapping_add(3)) % (F::ORDER.min(256) as usize)) as u8
+                    }
+                })
+                .collect();
+
+            let mut want_inv = vec![0u8; len];
+            oracle_inv_into::<F>(&mut want_inv, &src);
+            let mut got = vec![0xA5u8; len];
+            ops::inv_into::<F>(&mut got, &src);
+            assert_eq!(got, want_inv, "{tag} inv_into len {len}");
+
+            let mut got_assign = src.clone();
+            ops::inv_assign::<F>(&mut got_assign);
+            assert_eq!(got_assign, want_inv, "{tag} inv_assign len {len}");
+
+            let mut want_div = vec![0u8; len];
+            oracle_div_elementwise::<F>(&mut want_div, &src, &rhs);
+            let mut got_div = vec![0x5Au8; len];
+            ops::div_elementwise_into::<F>(&mut got_div, &src, &rhs);
+            assert_eq!(got_div, want_div, "{tag} div_elementwise_into len {len}");
+
+            let mut got_div_assign = src.clone();
+            ops::div_elementwise_assign::<F>(&mut got_div_assign, &rhs);
+            assert_eq!(
+                got_div_assign, want_div,
+                "{tag} div_elementwise_assign len {len}"
+            );
+        }
+        // Exhaustive 0..=255 sweep for byte-wide fields.
+        if F::ORDER == 256 {
+            let all: Vec<u8> = (0..=255u8).collect();
+            let mut want = vec![0u8; 256];
+            oracle_inv_into::<F>(&mut want, &all);
+            let mut got = vec![0u8; 256];
+            ops::inv_into::<F>(&mut got, &all);
+            assert_eq!(got, want, "{tag} inv_into exhaustive");
+            let mut got_div = vec![0u8; 256];
+            let zeros = vec![0u8; 256];
+            ops::div_elementwise_into::<F>(&mut got_div, &all, &zeros);
+            assert_eq!(got_div, zeros, "{tag} div by zero");
+        }
+    }
+
+    check::<Aes8>("aes8");
+    check::<Rs8>("rs8");
+    check::<Normal8>("normal8");
+    check::<Cantor8>("cantor8");
+    check::<FanPaar8Tower>("fanpaar8");
+    check::<Residue101>("residue101");
 }
 
 #[test]

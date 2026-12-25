@@ -618,7 +618,17 @@ pub(super) mod tests {
             let lane = &mut lane[..F::BYTES];
             F::encode(lane, a);
             assert_eq!(F::decode(lane), a);
-            assert_eq!(crate::backend_for::<F>(), crate::Backend::Scalar);
+            let expected_backend = if matches!(F::DEGREE, 2..=4) {
+                match crate::backend() {
+                    crate::Backend::V4x => crate::Backend::V4x,
+                    crate::Backend::V3GfniCrypto | crate::Backend::V3 => crate::Backend::V3,
+                    crate::Backend::V2 => crate::Backend::V2,
+                    _ => crate::Backend::Scalar,
+                }
+            } else {
+                crate::Backend::Scalar
+            };
+            assert_eq!(crate::backend_for::<F>(), expected_backend);
         };
 
         // Exhaustive triples where the whole cube is small, sampled above.

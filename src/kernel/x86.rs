@@ -32,6 +32,7 @@ pub mod goldilocks;
 pub mod mersenne31;
 pub mod quad_mersenne31;
 pub mod residue;
+pub mod small_binary;
 
 #[cfg(test)]
 pub(crate) use bytes::xor_gather_avx2;

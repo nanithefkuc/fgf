@@ -498,6 +498,37 @@ impl<const P: u64, const N: u32, const D: usize, S: ExtensionSpec<D>>
         }
         generic_inv::<S, D>(value)
     }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn batch_invert_assign_raw(values: &mut [Elem<Self>], scratch: &mut [Elem<Self>]) {
+        let () = Validate::<Self>::OK;
+        if let Some(Instance::FanPaar8) = const { instance_of::<Self>() } {
+            for value in values {
+                value.raw = from_word::<S, D>(u64::from(tower::fanpaar8_inv(
+                    word::<S, D>(value.raw) as u8,
+                )));
+            }
+            return;
+        }
+        crate::field::montgomery_batch_invert_assign(values, scratch);
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn batch_invert_into_raw(
+        dst: &mut [Elem<Self>],
+        src: &[Elem<Self>],
+        scratch: &mut [Elem<Self>],
+    ) {
+        let () = Validate::<Self>::OK;
+        if let Some(Instance::FanPaar8) = const { instance_of::<Self>() } {
+            for (d, s) in dst.iter_mut().zip(src) {
+                d.raw =
+                    from_word::<S, D>(u64::from(tower::fanpaar8_inv(word::<S, D>(s.raw) as u8)));
+            }
+            return;
+        }
+        crate::field::montgomery_batch_invert_into(dst, src, scratch);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@
 mod elementwise;
 mod gather;
 mod matrix;
+mod recip;
 mod scatter;
 mod single;
 
@@ -23,6 +24,9 @@ pub use gather::mul_add_gather_avx512;
 pub use matrix::{
     mul_add_matrix_at_avx512_with, mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with,
     mul_into_matrix_at_avx512_with, mul_into_matrix_avx512_with, mul_into_matrix_rows_avx512_with,
+};
+pub use recip::{
+    div_elementwise_assign_avx512, div_elementwise_into_avx512, inv_assign_avx512, inv_into_avx512,
 };
 pub use scatter::mul_add_scatter_avx512;
 pub use single::{mul_add_avx512, mul_assign_avx512, mul_into_avx512};
