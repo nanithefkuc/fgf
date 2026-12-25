@@ -99,11 +99,8 @@ pub(super) const XOR_AVX512_MIN: usize = 256;
 
 /// Shortest XOR destination that peels its head to a 64-byte boundary.
 ///
-/// The peel is one out-of-line AVX2 call, which short buffers do not
-/// repay; from this floor head bytes up to the destination's first 64-byte
-/// boundary run there so every 64-byte access on the destination stays
-/// within one cache line. The crossover is the 3.0.2 record at
-/// <https://github.com/nanithefkuc/fgf/blob/v3.0.2/benchmarks/v3/gf8.md>.
+/// Below this length the non-overlapping register cascade handles the full
+/// buffer without paying for an alignment peel.
 #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
 pub(super) const XOR_PEEL_MIN: usize = 512;
 
@@ -113,13 +110,10 @@ pub(super) const XOR_PEEL_MIN: usize = 512;
 
 /// Shortest single-row GF(2^8) AXPY destination served by AVX-512.
 ///
-/// Shorter rows keep the GFNI entry, including its native AES multiply:
-/// the wide body's alignment peel and separate head/tail setup do not
-/// amortize on short rows. The conservative floor also covers destinations
-/// not aligned to a vector lane, rather than just cache-line-aligned rows.
-/// See <https://github.com/nanithefkuc/fgf/issues/220>.
+/// With inline non-overlapping sub-64-byte head/tail handling, the 64-byte
+/// body pays off at shorter rows than the previous descent-based peel.
 #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-pub(super) const GF8_MUL_ADD_AVX512_MIN: usize = 2048;
+pub(super) const GF8_MUL_ADD_AVX512_MIN: usize = 256;
 
 /// Shortest destination the nibble-shuffle in-place scale serves on a
 /// non-AES representation.

@@ -227,7 +227,7 @@ pub(crate) static DUMMY_SCALE: [ScaleTable; 256] = {
 /// The identity map's `VGF2P8AFFINEQB` matrix, both directions: the AES
 /// isomorphism placeholder of the basis presentations.
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-const IDENTITY_MAP: u64 = 0x0102_0408_1020_4080;
+pub(crate) const IDENTITY_MAP: u64 = 0x0102_0408_1020_4080;
 
 /// The byte-representation data of the polynomial presentations: the real
 /// banks, AES nativity, the computed AES isomorphism, and the reduction

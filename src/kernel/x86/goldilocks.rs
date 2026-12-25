@@ -26,8 +26,10 @@ pub use avx2::{
 #[cfg(feature = "simd512")]
 pub use avx512::{
     add_assign_avx512, add_assign_scalar_avx512, butterfly_dit_stage_avx512, dot_product_avx512,
-    mul_add_avx512, mul_assign_avx512, mul_elementwise_assign_avx512, mul_elementwise_avx512,
-    mul_into_avx512, sub_assign_avx512, sub_assign_scalar_avx512,
+    mul_add_avx512, mul_add_gather_avx512, mul_add_matrix_avx512, mul_add_matrix_rows_avx512,
+    mul_assign_avx512, mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
+    mul_into_gather_avx512, mul_into_matrix_avx512, mul_into_matrix_rows_avx512, sub_assign_avx512,
+    sub_assign_scalar_avx512,
 };
 pub use sse42::{
     add_assign_scalar_sse42, add_assign_sse42, canonicalize_assign_sse42, dot_product_sse42,

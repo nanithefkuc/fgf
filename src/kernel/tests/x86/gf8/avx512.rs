@@ -1296,3 +1296,175 @@ fn matrix_kernels_avx512_column_blocks_match_reference() {
         );
     }
 }
+
+#[cfg(feature = "simd512")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn recip_avx512_match_reference() {
+    fn check<const POLY: u128, const NATIVE: bool>(name: &str) {
+        use crate::field::binary::binary_private::BinaryReprData;
+        let iso = isomorphism_to_aes::<POLY>();
+        let inv_table = <Polynomial<POLY> as BinaryReprData<8>>::LOG_EXP
+            .expect("degree-8 polynomial carries log/exp tables")
+            .inv_table();
+        let all_bytes: Vec<u8> = (0..=255u8).collect();
+        let lens = [0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 256];
+        let want_inv = |xs: &[u8]| -> Vec<u8> {
+            xs.iter()
+                .map(|&x| {
+                    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(x)
+                        .inv()
+                        .to_raw()
+                })
+                .collect()
+        };
+        let want_div = |a: &[u8], b: &[u8]| -> Vec<u8> {
+            a.iter()
+                .zip(b)
+                .map(|(&x, &y)| {
+                    Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(x)
+                        .div(Elem::<FiniteField<2, 8, Polynomial<POLY>>>::from_raw(y))
+                        .to_raw()
+                })
+                .collect()
+        };
+
+        tier_gate::run_entry(x86::gf8::inv_into_avx512::<NATIVE>, |token, entry| {
+            for &len in &lens {
+                let srcs = [
+                    vec![0u8; len],
+                    all_bytes[..len].to_vec(),
+                    noise(len, 0x810 + len as u64),
+                ];
+                for src in &srcs {
+                    let mut got = noise(len, 0x811);
+                    entry(token, &mut got, src, iso.forward, iso.inverse, inv_table);
+                    assert_eq!(got, want_inv(src), "{name} inv_into len {len}");
+                }
+            }
+        });
+        tier_gate::run_entry(x86::gf8::inv_assign_avx512::<NATIVE>, |token, entry| {
+            for &len in &lens {
+                let srcs = [
+                    vec![0u8; len],
+                    all_bytes[..len].to_vec(),
+                    noise(len, 0x812 + len as u64),
+                ];
+                for src in &srcs {
+                    let mut got = src.clone();
+                    entry(token, &mut got, iso.forward, iso.inverse, inv_table);
+                    assert_eq!(got, want_inv(src), "{name} inv_assign len {len}");
+                }
+            }
+        });
+        tier_gate::run_entry(
+            x86::gf8::div_elementwise_into_avx512::<NATIVE>,
+            |token, entry| {
+                for &len in &lens {
+                    let pairs = [
+                        (all_bytes[..len].to_vec(), vec![0u8; len]),
+                        (vec![0u8; len], all_bytes[..len].to_vec()),
+                        (noise(len, 0x813 + len as u64), all_bytes[..len].to_vec()),
+                    ];
+                    for (a, b) in &pairs {
+                        let mut got = noise(len, 0x814);
+                        entry(
+                            token,
+                            &mut got,
+                            a,
+                            b,
+                            iso,
+                            Polynomial::<POLY>::REDUCTION_LOW,
+                            inv_table,
+                        );
+                        assert_eq!(got, want_div(a, b), "{name} div_into len {len}");
+                    }
+                }
+            },
+        );
+        tier_gate::run_entry(
+            x86::gf8::div_elementwise_assign_avx512::<NATIVE>,
+            |token, entry| {
+                for &len in &lens {
+                    let pairs = [
+                        (all_bytes[..len].to_vec(), vec![0u8; len]),
+                        (vec![0u8; len], all_bytes[..len].to_vec()),
+                        (noise(len, 0x815 + len as u64), all_bytes[..len].to_vec()),
+                    ];
+                    for (a, b) in &pairs {
+                        let mut got = a.clone();
+                        entry(
+                            token,
+                            &mut got,
+                            b,
+                            iso,
+                            Polynomial::<POLY>::REDUCTION_LOW,
+                            inv_table,
+                        );
+                        assert_eq!(got, want_div(a, b), "{name} div_assign len {len}");
+                    }
+                }
+            },
+        );
+    }
+
+    check::<AES, true>("gf8 aes avx512");
+    check::<RS, false>("gf8 rs avx512");
+}
+
+#[cfg(feature = "simd512")]
+#[test]
+fn single_avx512_all_alignments_and_lengths_match_scalar() {
+    let lens = [
+        0usize, 1, 15, 16, 31, 32, 63, 64, 65, 127, 128, 255, 256, 512, 2047, 2048, 2049,
+    ];
+    let elem = Elem::<FiniteField<2, 8, Polynomial<AES>>>::from_raw(0x53);
+    let coeff = Prepared::new(elem);
+    tier_gate::run_entry(x86::gf8::mul_add_avx512, |token, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x901 + len as u64);
+                let src_buf = noise(len + offset + 64, 0x902 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let src = &src_buf[start..start + len];
+                let mut want = dst.to_vec();
+                gf8_reference::<AES>(&mut want, elem, src);
+                entry(token, dst, coeff, src);
+                assert_eq!(dst, &want[..], "mul_add_avx512 len {len} offset {offset}");
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf8::mul_assign_avx512, |token, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x903 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let mut want = dst.to_vec();
+                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, elem);
+                entry(token, dst, coeff);
+                assert_eq!(
+                    dst,
+                    &want[..],
+                    "mul_assign_avx512 len {len} offset {offset}"
+                );
+            }
+        }
+    });
+    tier_gate::run_entry(x86::gf8::mul_into_avx512, |token, entry| {
+        for &len in &lens {
+            for offset in 0..64 {
+                let mut dst_buf = noise(len + offset + 64, 0x904 + len as u64);
+                let src_buf = noise(len + offset + 64, 0x905 + len as u64);
+                let start = dst_buf.as_ptr().align_offset(64) + offset;
+                let dst = &mut dst_buf[start..start + len];
+                let src = &src_buf[start..start + len];
+                let mut want = src.to_vec();
+                scalar::mul_assign::<FiniteField<2, 8, Polynomial<AES>>>(&mut want, elem);
+                entry(token, dst, coeff, src);
+                assert_eq!(dst, &want[..], "mul_into_avx512 len {len} offset {offset}");
+            }
+        }
+    });
+}

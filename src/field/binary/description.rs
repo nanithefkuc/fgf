@@ -370,10 +370,12 @@ impl BinaryDescription {
 pub struct ByteLogExp {
     exp: [u8; 255],
     log: [u8; 256],
+    inv: [u8; 256],
 }
 
 impl ByteLogExp {
-    /// Build the log/exp pair for `description` under `generator`.
+    /// Build the log/exp pair and direct inverse table for `description`
+    /// under `generator`.
     #[must_use]
     // The description's coordinates are one byte by construction; the loop
     // counters never exceed their table sizes.
@@ -393,7 +395,13 @@ impl ByteLogExp {
             log[exp[j] as usize] = j as u8;
             j += 1;
         }
-        Self { exp, log }
+        let mut inv = [0u8; 256];
+        let mut k = 1;
+        while k < 256 {
+            inv[k] = exp[(255 - log[k] as usize) % 255];
+            k += 1;
+        }
+        Self { exp, log, inv }
     }
 
     /// Multiply through the tables, with zero short-circuiting.
@@ -408,15 +416,19 @@ impl ByteLogExp {
         self.exp[(la + lb) % 255]
     }
 
-    /// Multiplicative inverse through the tables, mapping zero to zero.
+    /// Multiplicative inverse through the direct inverse table, mapping zero
+    /// to zero.
     #[inline]
     #[must_use]
     pub(crate) const fn inv(&self, value: u8) -> u8 {
-        if value == 0 {
-            return 0;
-        }
-        let l = self.log[value as usize] as usize;
-        self.exp[(255 - l) % 255]
+        self.inv[value as usize]
+    }
+
+    /// Borrow the direct 256-byte multiplicative inverse table (`inv[0] == 0`).
+    #[inline]
+    #[must_use]
+    pub(crate) const fn inv_table(&self) -> &[u8; 256] {
+        &self.inv
     }
 
     /// The unique square root through the tables, mapping zero to zero.
@@ -593,7 +605,13 @@ const fn serial_log_exp(full: u128, generator: u64) -> ByteLogExp {
             log[exp[j] as usize] = j as u8;
             j += 1;
         }
-        ByteLogExp { exp, log }
+        let mut inv = [0u8; 256];
+        let mut k = 1;
+        while k < 256 {
+            inv[k] = exp[(255 - log[k] as usize) % 255];
+            k += 1;
+        }
+        ByteLogExp { exp, log, inv }
     }
     build(full, generator)
 }

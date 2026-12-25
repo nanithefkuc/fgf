@@ -440,6 +440,38 @@ pub(crate) trait KernelDispatch: Field {
     /// `dst[i] *= src[i]`, elementwise, in place.
     fn mul_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 
+    /// `dst[i] = 1 / src[i]`, with `1 / 0 == 0`.
+    fn inv_into(_proof: RawDispatch, dst: &mut [u8], src: &[u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::inv_into::<Self>(dst, src);
+    }
+
+    /// `dst[i] = 1 / dst[i]`, with `1 / 0 == 0`.
+    fn inv_assign(_proof: RawDispatch, dst: &mut [u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::inv_assign::<Self>(dst);
+    }
+
+    /// `dst[i] = a[i] / b[i]`, with `x / 0 == 0`.
+    fn div_elementwise_into(_proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::div_elementwise_into::<Self>(dst, a, b);
+    }
+
+    /// `dst[i] /= src[i]`, with `x / 0 == 0`.
+    fn div_elementwise_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8])
+    where
+        Self: FieldBuffer,
+    {
+        crate::kernel::fallback::div_elementwise_assign::<Self>(dst, src);
+    }
+
     /// Field inner product `sum(a[i] * b[i])`, returning the canonical element.
     fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self>
     where

@@ -23,6 +23,7 @@
 mod elementwise;
 mod gather;
 mod matrix;
+mod recip;
 mod scatter;
 mod single;
 
@@ -36,10 +37,11 @@ pub use matrix::{
     mul_add_matrix_at_gfni_with, mul_add_matrix_gfni_with, mul_add_matrix_rows_gfni_with,
     mul_into_matrix_at_gfni_with, mul_into_matrix_gfni_with, mul_into_matrix_rows_gfni_with,
 };
+pub use recip::{
+    div_elementwise_assign_gfni, div_elementwise_into_gfni, inv_assign_gfni, inv_into_gfni,
+};
 pub use scatter::mul_add_scatter_gfni;
 pub use single::{mul_add_gfni, mul_assign_gfni, mul_into_gfni};
-#[cfg(feature = "simd512")]
-pub(super) use single::{mul_add_gfni_impl, mul_assign_gfni_impl, mul_into_gfni_impl};
 
 use super::PeelBody;
 use crate::kernel::gf8::Prepared;

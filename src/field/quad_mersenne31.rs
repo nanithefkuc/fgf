@@ -74,12 +74,8 @@ const fn limb_neg(a: u32) -> u32 {
 /// As for [`limb_add`]: the inputs are canonical by construction.
 #[inline]
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_lossless)]
 const fn limb_mul(a: u32, b: u32) -> u32 {
-    let prod = a as u64 * b as u64;
-    let lo = (prod as u32) & MODULUS;
-    let hi = (prod >> 31) as u32;
-    mersenne31::reduce(lo + hi)
+    mersenne31::mul_canonical(a, b)
 }
 
 // The shared scalar bodies: the row's `Field` arithmetic and its const

@@ -409,6 +409,30 @@ where
     }
 
     #[inline]
+    fn inv_into(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::inv_into::<Self>(proof, dst, src);
+    }
+
+    #[inline]
+    fn inv_assign(proof: RawDispatch, dst: &mut [u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::inv_assign::<Self>(proof, dst);
+    }
+
+    #[inline]
+    fn div_elementwise_into(proof: RawDispatch, dst: &mut [u8], a: &[u8], b: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::div_elementwise_into::<Self>(
+            proof, dst, a, b,
+        );
+    }
+
+    #[inline]
+    fn div_elementwise_assign(proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        <StorageOf<S, D> as StorageDispatch<S::Base, D>>::div_elementwise_assign::<Self>(
+            proof, dst, src,
+        );
+    }
+
+    #[inline]
     fn dot_product(proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
         <StorageOf<S, D> as StorageDispatch<S::Base, D>>::dot_product::<Self>(proof, a, b)
     }
@@ -850,6 +874,72 @@ impl<B: crate::field::BinaryField, const D: usize> StorageDispatch<B, D> for Pac
         b: &[u8],
     ) {
         scalar::mul_elementwise::<F>(dst, a, b);
+    }
+
+    fn inv_into<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
+        if is_fan_paar_byte::<F>() {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = crate::field::binary::tower::fanpaar8_inv(s);
+            }
+            return;
+        }
+        crate::kernel::fallback::inv_into::<F>(dst, src);
+    }
+
+    fn inv_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8]) {
+        if is_fan_paar_byte::<F>() {
+            for d in dst.iter_mut() {
+                *d = crate::field::binary::tower::fanpaar8_inv(*d);
+            }
+            return;
+        }
+        crate::kernel::fallback::inv_assign::<F>(dst);
+    }
+
+    fn div_elementwise_into<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        a: &[u8],
+        b: &[u8],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            const DIV_CHUNK_BYTES: usize = 4096;
+            for ((d_chunk, a_chunk), b_chunk) in dst
+                .chunks_mut(DIV_CHUNK_BYTES)
+                .zip(a.chunks(DIV_CHUNK_BYTES))
+                .zip(b.chunks(DIV_CHUNK_BYTES))
+            {
+                for (d, &b_byte) in d_chunk.iter_mut().zip(b_chunk) {
+                    *d = crate::field::binary::tower::fanpaar8_inv(b_byte);
+                }
+                Self::mul_elementwise_assign::<F>(RawDispatch, d_chunk, a_chunk);
+            }
+            return;
+        }
+        crate::kernel::fallback::div_elementwise_into::<F>(dst, a, b);
+    }
+
+    fn div_elementwise_assign<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        src: &[u8],
+    ) {
+        if is_fan_paar_byte::<F>() {
+            const DIV_CHUNK_BYTES: usize = 4096;
+            let mut tmp = [0u8; DIV_CHUNK_BYTES];
+            for (d_chunk, s_chunk) in dst
+                .chunks_mut(DIV_CHUNK_BYTES)
+                .zip(src.chunks(DIV_CHUNK_BYTES))
+            {
+                let n = s_chunk.len();
+                for (t, &s_byte) in tmp[..n].iter_mut().zip(s_chunk) {
+                    *t = crate::field::binary::tower::fanpaar8_inv(s_byte);
+                }
+                Self::mul_elementwise_assign::<F>(RawDispatch, d_chunk, &tmp[..n]);
+            }
+            return;
+        }
+        crate::kernel::fallback::div_elementwise_assign::<F>(dst, src);
     }
 
     #[cfg(feature = "alloc")]

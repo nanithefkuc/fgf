@@ -2703,3 +2703,415 @@ fn prime_avx2_gather_and_matrix_entries_match_scalar() {
         },
     );
 }
+
+#[cfg(feature = "simd512")]
+#[test]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+fn prime_gather_and_matrix_avx512_match_scalar() {
+    use crate::field::goldilocks::Goldilocks;
+    use crate::field::mersenne31::Mersenne31;
+
+    let m31_p = crate::field::mersenne31::MODULUS;
+    let m31_lens = [0usize, 4, 32, 60, 64, 68, 128, 132, 256, 260, 512, 516];
+    let m31_nrows_list = [0usize, 1, 2, 3, 4, 5, 7, 8, 9];
+    let m31_nterms_list = [0usize, 1, 2, 16, 17, 33];
+
+    let make_m31_src = |len: usize, seed: u32| -> Vec<u8> {
+        (0..len / 4)
+            .flat_map(|i| {
+                let v = match i % 11 {
+                    0 => 0,
+                    1 => 1,
+                    2 => m31_p - 1,
+                    3 => m31_p,
+                    4 => m31_p + 1,
+                    5 => u32::MAX,
+                    _ => (i as u32)
+                        .wrapping_mul(2_654_435_761)
+                        .wrapping_add(seed.wrapping_mul(97)),
+                };
+                v.to_le_bytes()
+            })
+            .collect()
+    };
+    let m31_coeff = |idx: usize, mode: usize| -> Elem<Mersenne31> {
+        let raw = match mode {
+            0 => 0,
+            1 if idx < 16 => 0,
+            _ => match idx % 7 {
+                0 => 0,
+                1 => 1,
+                2 => m31_p - 1,
+                _ => ((idx as u32).wrapping_mul(1_103_515_245).wrapping_add(12345)) % m31_p,
+            },
+        };
+        Elem::<Mersenne31>::from_raw(raw)
+    };
+
+    // Gather (all lengths, term counts including block boundaries & all-zero block 0)
+    tier_gate::run_entry(
+        x86::mersenne31::mul_add_gather_avx512,
+        |token: X64V4xToken, entry| {
+            for &len in &m31_lens {
+                for &nterms in &m31_nterms_list {
+                    for mode in [0usize, 1, 2] {
+                        let srcs: Vec<Vec<u8>> = (0..nterms)
+                            .map(|t| make_m31_src(len, t as u32 + 1))
+                            .collect();
+                        let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                        let coeffs: Vec<Elem<Mersenne31>> =
+                            (0..nterms).map(|t| m31_coeff(t, mode)).collect();
+                        let mut got = make_m31_src(len, 99);
+                        let mut want = got.clone();
+                        for (&c, src) in coeffs.iter().zip(&srcs) {
+                            prime::mul_add::<Mersenne31>(&mut want, c, src);
+                        }
+                        entry(token.v4(), &mut got, &coeffs, &src_refs);
+                        assert_eq!(got, want, "m31 add_gather len {len} t {nterms} mode {mode}");
+                    }
+                }
+            }
+        },
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_into_gather_avx512,
+        |token: X64V4xToken, entry| {
+            for &len in &m31_lens {
+                for &nterms in &m31_nterms_list {
+                    for mode in [0usize, 1, 2] {
+                        let srcs: Vec<Vec<u8>> = (0..nterms)
+                            .map(|t| make_m31_src(len, t as u32 + 3))
+                            .collect();
+                        let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                        let coeffs: Vec<Elem<Mersenne31>> =
+                            (0..nterms).map(|t| m31_coeff(t, mode)).collect();
+                        let mut got = make_m31_src(len, 77);
+                        let mut want = vec![0u8; len];
+                        for (&c, src) in coeffs.iter().zip(&srcs) {
+                            prime::mul_add::<Mersenne31>(&mut want, c, src);
+                        }
+                        entry(token.v4(), &mut got, &coeffs, &src_refs);
+                        assert_eq!(
+                            got, want,
+                            "m31 into_gather len {len} t {nterms} mode {mode}"
+                        );
+                    }
+                }
+            }
+        },
+    );
+
+    let m31_mat_lens = [0usize, 4, 60, 64, 68, 128, 260, 516];
+    let check_m31_matrix = |overwrite: bool, contiguous: bool, token: X64V4xToken| {
+        for &len in &m31_mat_lens {
+            for &nrows in &m31_nrows_list {
+                for &nterms in &[0usize, 1, 2, 16, 17] {
+                    for mode in [0usize, 1, 2] {
+                        let srcs: Vec<Vec<u8>> = (0..nterms)
+                            .map(|t| make_m31_src(len, t as u32 + 5))
+                            .collect();
+                        let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                        let coeffs: Vec<Elem<Mersenne31>> =
+                            (0..nterms * nrows).map(|i| m31_coeff(i, mode)).collect();
+                        let init: Vec<Vec<u8>> = (0..nrows)
+                            .map(|r| make_m31_src(len, r as u32 + 50))
+                            .collect();
+                        let mut want = if overwrite {
+                            vec![vec![0u8; len]; nrows]
+                        } else {
+                            init.clone()
+                        };
+                        for (t, src) in srcs.iter().enumerate() {
+                            for (r, row) in want.iter_mut().enumerate() {
+                                prime::mul_add::<Mersenne31>(row, coeffs[t * nrows + r], src);
+                            }
+                        }
+                        if contiguous {
+                            let mut got: Vec<u8> = init.iter().flatten().copied().collect();
+                            if overwrite {
+                                x86::mersenne31::mul_into_matrix_avx512(
+                                    token.v4(),
+                                    &mut got,
+                                    len,
+                                    nrows,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            } else {
+                                x86::mersenne31::mul_add_matrix_avx512(
+                                    token.v4(),
+                                    &mut got,
+                                    len,
+                                    nrows,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            }
+                            let want_flat: Vec<u8> = want.iter().flatten().copied().collect();
+                            assert_eq!(got, want_flat);
+                        } else {
+                            let mut got = init;
+                            let mut refs: Vec<&mut [u8]> =
+                                got.iter_mut().map(Vec::as_mut_slice).collect();
+                            if overwrite {
+                                x86::mersenne31::mul_into_matrix_rows_avx512(
+                                    token.v4(),
+                                    &mut refs,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            } else {
+                                x86::mersenne31::mul_add_matrix_rows_avx512(
+                                    token.v4(),
+                                    &mut refs,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            }
+                            assert_eq!(got, want);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    tier_gate::run_entry(
+        x86::mersenne31::mul_add_matrix_avx512,
+        |token: X64V4xToken, _| check_m31_matrix(false, true, token),
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_into_matrix_avx512,
+        |token: X64V4xToken, _| check_m31_matrix(true, true, token),
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_add_matrix_rows_avx512,
+        |token: X64V4xToken, _| check_m31_matrix(false, false, token),
+    );
+    tier_gate::run_entry(
+        x86::mersenne31::mul_into_matrix_rows_avx512,
+        |token: X64V4xToken, _| check_m31_matrix(true, false, token),
+    );
+
+    // Goldilocks
+    let gld_p = crate::field::goldilocks::MODULUS;
+    let gld_lens = [0usize, 8, 32, 56, 64, 72, 128, 136, 256, 264, 512, 520];
+    let make_gld_src = |len: usize, seed: u64| -> Vec<u8> {
+        (0..len / 8)
+            .flat_map(|i| {
+                let v = match i % 11 {
+                    0 => 0,
+                    1 => 1,
+                    2 => gld_p - 1,
+                    3 => gld_p,
+                    4 => gld_p + 1,
+                    5 => u64::MAX,
+                    _ => (i as u64)
+                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        .wrapping_add(seed.wrapping_mul(0x1_0000_0001)),
+                };
+                v.to_le_bytes()
+            })
+            .collect()
+    };
+    let gld_coeff = |idx: usize, mode: usize| -> Elem<Goldilocks> {
+        let raw = match mode {
+            0 => 0,
+            1 if idx < 16 => 0,
+            _ => match idx % 7 {
+                0 => 0,
+                1 => 1,
+                2 => gld_p - 1,
+                _ => {
+                    ((idx as u64)
+                        .wrapping_mul(0xfeed_face_cafe_babe)
+                        .wrapping_add(17))
+                        % gld_p
+                }
+            },
+        };
+        Elem::<Goldilocks>::from_raw(raw)
+    };
+    tier_gate::run_entry(
+        x86::goldilocks::mul_add_gather_avx512,
+        |token: X64V4xToken, entry| {
+            for &len in &gld_lens {
+                for &nterms in &m31_nterms_list {
+                    for mode in [0usize, 1, 2] {
+                        let srcs: Vec<Vec<u8>> = (0..nterms)
+                            .map(|t| make_gld_src(len, t as u64 + 1))
+                            .collect();
+                        let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                        let coeffs: Vec<Elem<Goldilocks>> =
+                            (0..nterms).map(|t| gld_coeff(t, mode)).collect();
+                        let mut got = make_gld_src(len, 99);
+                        let mut want = got.clone();
+                        for (&c, src) in coeffs.iter().zip(&srcs) {
+                            prime::mul_add::<Goldilocks>(&mut want, c, src);
+                        }
+                        entry(token.v4(), &mut got, &coeffs, &src_refs);
+                        assert_eq!(got, want, "gld add_gather len {len} t {nterms} mode {mode}");
+                    }
+                }
+            }
+        },
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_into_gather_avx512,
+        |token: X64V4xToken, entry| {
+            for &len in &gld_lens {
+                for &nterms in &m31_nterms_list {
+                    for mode in [0usize, 1, 2] {
+                        let srcs: Vec<Vec<u8>> = (0..nterms)
+                            .map(|t| make_gld_src(len, t as u64 + 3))
+                            .collect();
+                        let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                        let coeffs: Vec<Elem<Goldilocks>> =
+                            (0..nterms).map(|t| gld_coeff(t, mode)).collect();
+                        let mut got = make_gld_src(len, 77);
+                        let mut want = vec![0u8; len];
+                        for (&c, src) in coeffs.iter().zip(&srcs) {
+                            prime::mul_add::<Goldilocks>(&mut want, c, src);
+                        }
+                        entry(token.v4(), &mut got, &coeffs, &src_refs);
+                        assert_eq!(
+                            got, want,
+                            "gld into_gather len {len} t {nterms} mode {mode}"
+                        );
+                    }
+                }
+            }
+        },
+    );
+    let gld_mat_lens = [0usize, 8, 56, 64, 72, 128, 264, 520];
+    let check_gld_matrix = |overwrite: bool, contiguous: bool, token: X64V4xToken| {
+        for &len in &gld_mat_lens {
+            for &nrows in &m31_nrows_list {
+                for &nterms in &[0usize, 1, 2, 16, 17] {
+                    for mode in [0usize, 1, 2] {
+                        let srcs: Vec<Vec<u8>> = (0..nterms)
+                            .map(|t| make_gld_src(len, t as u64 + 5))
+                            .collect();
+                        let src_refs: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                        let coeffs: Vec<Elem<Goldilocks>> =
+                            (0..nterms * nrows).map(|i| gld_coeff(i, mode)).collect();
+                        let init: Vec<Vec<u8>> = (0..nrows)
+                            .map(|r| make_gld_src(len, r as u64 + 50))
+                            .collect();
+                        let mut want = if overwrite {
+                            vec![vec![0u8; len]; nrows]
+                        } else {
+                            init.clone()
+                        };
+                        for (t, src) in srcs.iter().enumerate() {
+                            for (r, row) in want.iter_mut().enumerate() {
+                                prime::mul_add::<Goldilocks>(row, coeffs[t * nrows + r], src);
+                            }
+                        }
+                        if contiguous {
+                            let mut got: Vec<u8> = init.iter().flatten().copied().collect();
+                            if overwrite {
+                                x86::goldilocks::mul_into_matrix_avx512(
+                                    token.v4(),
+                                    &mut got,
+                                    len,
+                                    nrows,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            } else {
+                                x86::goldilocks::mul_add_matrix_avx512(
+                                    token.v4(),
+                                    &mut got,
+                                    len,
+                                    nrows,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            }
+                            let want_flat: Vec<u8> = want.iter().flatten().copied().collect();
+                            assert_eq!(got, want_flat);
+                        } else {
+                            let mut got = init;
+                            let mut refs: Vec<&mut [u8]> =
+                                got.iter_mut().map(Vec::as_mut_slice).collect();
+                            if overwrite {
+                                x86::goldilocks::mul_into_matrix_rows_avx512(
+                                    token.v4(),
+                                    &mut refs,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            } else {
+                                x86::goldilocks::mul_add_matrix_rows_avx512(
+                                    token.v4(),
+                                    &mut refs,
+                                    &coeffs,
+                                    &src_refs,
+                                );
+                            }
+                            assert_eq!(got, want);
+                        }
+                    }
+                }
+            }
+        }
+    };
+    tier_gate::run_entry(
+        x86::goldilocks::mul_add_matrix_avx512,
+        |token: X64V4xToken, _| check_gld_matrix(false, true, token),
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_into_matrix_avx512,
+        |token: X64V4xToken, _| check_gld_matrix(true, true, token),
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_add_matrix_rows_avx512,
+        |token: X64V4xToken, _| check_gld_matrix(false, false, token),
+    );
+    tier_gate::run_entry(
+        x86::goldilocks::mul_into_matrix_rows_avx512,
+        |token: X64V4xToken, _| check_gld_matrix(true, false, token),
+    );
+
+    // Unprepared prime ops dispatch through SIMD and match scalar reference.
+    let m31_len = 264usize;
+    let m31_srcs: Vec<Vec<u8>> = (0..5).map(|t| make_m31_src(m31_len, t + 10)).collect();
+    let m31_refs: Vec<&[u8]> = m31_srcs.iter().map(Vec::as_slice).collect();
+    let m31_coeffs: Vec<Elem<Mersenne31>> = (0..5).map(|t| m31_coeff(t, 2)).collect();
+    let m31_mat_coeffs: Vec<Vec<Elem<Mersenne31>>> = (0..5)
+        .map(|t| (0..6).map(|r| m31_coeff(t * 6 + r, 2)).collect())
+        .collect();
+    let m31_terms: Vec<(&[Elem<Mersenne31>], &[u8])> = m31_mat_coeffs
+        .iter()
+        .zip(&m31_srcs)
+        .map(|(c, s)| (c.as_slice(), s.as_slice()))
+        .collect();
+    let mut got_g = make_m31_src(m31_len, 1);
+    let mut want_g = got_g.clone();
+    crate::ops::mul_add_gather::<Mersenne31>(&mut got_g, &m31_coeffs, &m31_refs);
+    prime::mul_add_gather::<Mersenne31>(&mut want_g, &m31_coeffs, &m31_refs);
+    assert_eq!(got_g, want_g);
+    let mut got_gi = make_m31_src(m31_len, 2);
+    let mut want_gi = vec![0u8; m31_len];
+    crate::ops::mul_into_gather::<Mersenne31>(&mut got_gi, &m31_coeffs, &m31_refs);
+    prime::mul_add_gather::<Mersenne31>(&mut want_gi, &m31_coeffs, &m31_refs);
+    assert_eq!(got_gi, want_gi);
+    let mut got_s = vec![0u8; 6 * m31_len];
+    let mut want_s = vec![0u8; 6 * m31_len];
+    crate::ops::mul_add_scatter::<Mersenne31>(
+        &mut got_s,
+        m31_len,
+        &m31_mat_coeffs[0],
+        &m31_srcs[0],
+    );
+    prime::mul_add_scatter::<Mersenne31>(&mut want_s, m31_len, &m31_mat_coeffs[0], &m31_srcs[0]);
+    assert_eq!(got_s, want_s);
+    let mut got_m = vec![0u8; 6 * m31_len];
+    let mut want_m = vec![0u8; 6 * m31_len];
+    crate::ops::mul_add_matrix::<Mersenne31>(&mut got_m, m31_len, 6, &m31_terms);
+    prime::mul_add_matrix::<Mersenne31>(&mut want_m, m31_len, 6, &m31_terms);
+    assert_eq!(got_m, want_m);
+    let mut got_mat_into = vec![0x55u8; 6 * m31_len];
+    crate::ops::mul_into_matrix::<Mersenne31>(&mut got_mat_into, m31_len, 6, &m31_terms);
+    assert_eq!(got_mat_into, want_m);
+}
