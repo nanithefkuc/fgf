@@ -65,11 +65,33 @@ pub(in crate::kernel::x86) fn mulmod_avx2(a: __m256i, b: __m256i, p: __m256i) ->
     _mm256_min_epu32(t, _mm256_sub_epi32(t, p))
 }
 
+/// `true` when every `u32` lane across all eight vectors is strictly below `p`
+/// (`0..=0x7FFF_FFFE`). Redundant zero (`0x7FFF_FFFF == p`) and all higher
+/// aliases fail this check and fall back to `min_chain_avx2`, so outputs are
+/// always strictly canonical (`0..p`).
+#[archmage::attune(v3)]
+fn tile_strictly_below_p(vd: [__m256i; 4], vs: [__m256i; 4], p: __m256i) -> bool {
+    let max_d = _mm256_max_epu32(
+        _mm256_max_epu32(vd[0], vd[1]),
+        _mm256_max_epu32(vd[2], vd[3]),
+    );
+    let max_s = _mm256_max_epu32(
+        _mm256_max_epu32(vs[0], vs[1]),
+        _mm256_max_epu32(vs[2], vs[3]),
+    );
+    let max_all = _mm256_max_epu32(max_d, max_s);
+    let any_ge = _mm256_cmpeq_epi32(_mm256_min_epu32(max_all, p), p);
+    _mm256_movemask_ps(_mm256_castsi256_ps(any_ge)) == 0
+}
+
 /// `dst += src (mod p)`, Mersenne31, AVX2.
 ///
-/// Every input lane bit pattern is legal: lanes canonicalize on load, and
-/// every stored lane is canonical. Canonical operands sum to at most
-/// `2p - 2`, so one final subtract-and-min completes the reduction.
+/// Every input lane bit pattern is legal and every stored lane is strictly
+/// canonical (`0..p`). Each 128-byte tile screens all eight vectors for
+/// `lane < p` (rejecting redundant zero `0x7FFF_FFFF` as well as high-bit
+/// aliases): clean tiles skip per-vector `min_chain_avx2`, and dirty tiles
+/// canonicalize the loaded vectors before summing. Canonical operands sum to
+/// at most `2p - 2`, so one final subtract-and-min completes the reduction.
 ///
 /// # Panics
 /// Panics if the slices differ in length or hold a partial lane.
@@ -90,11 +112,30 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
     for (dst_tile, src_tile) in dst_tiles.iter_mut().zip(src_tiles) {
         let (dst_lanes, _) = dst_tile.as_chunks_mut::<32>();
         let (src_lanes, _) = src_tile.as_chunks::<32>();
-        for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-            let d = min_chain_avx2(_mm256_loadu_si256(&*dst_lane), p);
-            let s = min_chain_avx2(_mm256_loadu_si256(src_lane), p);
-            let sum = _mm256_add_epi32(d, s); // <= 2p - 2
-            _mm256_storeu_si256(dst_lane, _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p)));
+        let vd = [
+            _mm256_loadu_si256(&dst_lanes[0]),
+            _mm256_loadu_si256(&dst_lanes[1]),
+            _mm256_loadu_si256(&dst_lanes[2]),
+            _mm256_loadu_si256(&dst_lanes[3]),
+        ];
+        let vs = [
+            _mm256_loadu_si256(&src_lanes[0]),
+            _mm256_loadu_si256(&src_lanes[1]),
+            _mm256_loadu_si256(&src_lanes[2]),
+            _mm256_loadu_si256(&src_lanes[3]),
+        ];
+        if tile_strictly_below_p(vd, vs, p) {
+            for ((dst_lane, &d), &s) in dst_lanes.iter_mut().zip(vd.iter()).zip(vs.iter()) {
+                let sum = _mm256_add_epi32(d, s); // <= 2p - 2
+                _mm256_storeu_si256(dst_lane, _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p)));
+            }
+        } else {
+            for ((dst_lane, &d), &s) in dst_lanes.iter_mut().zip(vd.iter()).zip(vs.iter()) {
+                let d = min_chain_avx2(d, p);
+                let s = min_chain_avx2(s, p);
+                let sum = _mm256_add_epi32(d, s); // <= 2p - 2
+                _mm256_storeu_si256(dst_lane, _mm256_min_epu32(sum, _mm256_sub_epi32(sum, p)));
+            }
         }
     }
     let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<32>();
@@ -110,10 +151,13 @@ pub fn add_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
 
 /// `dst -= src (mod p)`, Mersenne31, AVX2.
 ///
-/// Every input lane bit pattern is legal: lanes canonicalize on load, and
-/// every stored lane is canonical. The wrapping difference of canonical
-/// operands is already canonical after one unsigned min with its `+p`
-/// fixup: a nonnegative difference stays below `p`, a negative one wraps
+/// Every input lane bit pattern is legal and every stored lane is strictly
+/// canonical (`0..p`). Each 128-byte tile screens all eight vectors for
+/// `lane < p` (rejecting redundant zero `0x7FFF_FFFF` as well as high-bit
+/// aliases): clean tiles skip per-vector `min_chain_avx2`, and dirty tiles
+/// canonicalize the loaded vectors before subtracting. The wrapping difference
+/// of canonical operands is already canonical after one unsigned min with its
+/// `+p` fixup: a nonnegative difference stays below `p`, a negative one wraps
 /// and the fixup restores the residue.
 ///
 /// # Panics
@@ -135,11 +179,30 @@ pub fn sub_assign_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8])
     for (dst_tile, src_tile) in dst_tiles.iter_mut().zip(src_tiles) {
         let (dst_lanes, _) = dst_tile.as_chunks_mut::<32>();
         let (src_lanes, _) = src_tile.as_chunks::<32>();
-        for (dst_lane, src_lane) in dst_lanes.iter_mut().zip(src_lanes) {
-            let d = min_chain_avx2(_mm256_loadu_si256(&*dst_lane), p);
-            let s = min_chain_avx2(_mm256_loadu_si256(src_lane), p);
-            let diff = _mm256_sub_epi32(d, s); // wraps iff negative
-            _mm256_storeu_si256(dst_lane, _mm256_min_epu32(diff, _mm256_add_epi32(diff, p)));
+        let vd = [
+            _mm256_loadu_si256(&dst_lanes[0]),
+            _mm256_loadu_si256(&dst_lanes[1]),
+            _mm256_loadu_si256(&dst_lanes[2]),
+            _mm256_loadu_si256(&dst_lanes[3]),
+        ];
+        let vs = [
+            _mm256_loadu_si256(&src_lanes[0]),
+            _mm256_loadu_si256(&src_lanes[1]),
+            _mm256_loadu_si256(&src_lanes[2]),
+            _mm256_loadu_si256(&src_lanes[3]),
+        ];
+        if tile_strictly_below_p(vd, vs, p) {
+            for ((dst_lane, &d), &s) in dst_lanes.iter_mut().zip(vd.iter()).zip(vs.iter()) {
+                let diff = _mm256_sub_epi32(d, s); // wraps iff negative
+                _mm256_storeu_si256(dst_lane, _mm256_min_epu32(diff, _mm256_add_epi32(diff, p)));
+            }
+        } else {
+            for ((dst_lane, &d), &s) in dst_lanes.iter_mut().zip(vd.iter()).zip(vs.iter()) {
+                let d = min_chain_avx2(d, p);
+                let s = min_chain_avx2(s, p);
+                let diff = _mm256_sub_epi32(d, s); // wraps iff negative
+                _mm256_storeu_si256(dst_lane, _mm256_min_epu32(diff, _mm256_add_epi32(diff, p)));
+            }
         }
     }
     let (dst_lanes, dst_tail) = dst_rest.as_chunks_mut::<32>();

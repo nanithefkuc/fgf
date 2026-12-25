@@ -1304,6 +1304,10 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         if is_quad_mersenne::<F>() {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             match crate::kernel::quad_mersenne_add_token() {
+                #[cfg(feature = "simd512")]
+                crate::kernel::QuadMersenneAddToken::V4(token) => {
+                    return crate::kernel::x86::mersenne31::is_zero_avx2(token.v3(), row);
+                }
                 crate::kernel::QuadMersenneAddToken::V3(token) => {
                     return crate::kernel::x86::mersenne31::is_zero_avx2(token, row);
                 }
@@ -1320,6 +1324,10 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         if is_quad_mersenne::<F>() {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             match crate::kernel::quad_mersenne_add_token() {
+                #[cfg(feature = "simd512")]
+                crate::kernel::QuadMersenneAddToken::V4(token) => {
+                    return crate::kernel::x86::mersenne31::is_equal_avx2(token.v3(), left, right);
+                }
                 crate::kernel::QuadMersenneAddToken::V3(token) => {
                     return crate::kernel::x86::mersenne31::is_equal_avx2(token, left, right);
                 }
@@ -1336,6 +1344,13 @@ impl<B: FieldBuffer, const D: usize> StorageDispatch<B, D> for Components {
         if is_quad_mersenne::<F>() {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             match crate::kernel::quad_mersenne_add_token() {
+                #[cfg(feature = "simd512")]
+                crate::kernel::QuadMersenneAddToken::V4(token) => {
+                    return crate::kernel::x86::mersenne31::canonicalize_assign_avx2(
+                        token.v3(),
+                        dst,
+                    );
+                }
                 crate::kernel::QuadMersenneAddToken::V3(token) => {
                     return crate::kernel::x86::mersenne31::canonicalize_assign_avx2(token, dst);
                 }

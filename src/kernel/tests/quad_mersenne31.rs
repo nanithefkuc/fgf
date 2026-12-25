@@ -401,11 +401,25 @@ fn qm31_entries_canonicalize_noncanonical_lanes() {
         x86::quad_mersenne31::mul_add_avx512,
         |v4x: X64V4xToken, entry| {
             let token = v4x.v4();
-            // The AVX-512 QM31 family covers the multiply shapes; the
-            // remaining operations run the AVX2 entries above.
+            // The AVX-512 QM31 family covers vector add/sub and the multiply
+            // shapes; scalar broadcast stays on AVX2.
             for &len in LENS {
                 let src = fill(len);
                 let base = fill(len);
+                let mut got_add = base.clone();
+                let mut want_add = base.clone();
+                x86::quad_mersenne31::add_assign_avx512(token, &mut got_add, &src);
+                prime::add_assign::<QuadMersenne31>(&mut want_add, &src);
+                assert_eq!(got_add, want_add, "qm31 avx512 add_assign len {len}");
+                assert_canonical("qm31 avx512 add_assign", &got_add);
+
+                let mut got_sub = base.clone();
+                let mut want_sub = base.clone();
+                x86::quad_mersenne31::sub_assign_avx512(token, &mut got_sub, &src);
+                prime::sub_assign::<QuadMersenne31>(&mut want_sub, &src);
+                assert_eq!(got_sub, want_sub, "qm31 avx512 sub_assign len {len}");
+                assert_canonical("qm31 avx512 sub_assign", &got_sub);
+
                 for &(re, im) in COEFFS {
                     let coeff = Qm::from_raw([re, im]);
                     let mut got = base.clone();

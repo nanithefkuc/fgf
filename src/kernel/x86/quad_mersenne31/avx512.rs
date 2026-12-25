@@ -131,6 +131,50 @@ fn coeff_vectors(cr: u32, ci: u32) -> (__m512i, __m512i, __m512i) {
     )
 }
 
+/// `dst += src` in `GF((2^31 - 1)^2)`, AVX-512.
+///
+/// Componentwise addition over packed `(re, im)` `u32` limbs delegates directly
+/// to [`crate::kernel::x86::mersenne31::add_assign_avx512`] after verifying
+/// whole eight-byte element geometry. Every raw limb bit pattern is legal and
+/// every stored limb is canonical.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial element.
+#[inline]
+pub fn add_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
+    check_equal(
+        "quad_mersenne31::add_assign_avx512",
+        "dst",
+        dst.len(),
+        "src",
+        src.len(),
+    );
+    check_elem_multiple("quad_mersenne31::add_assign_avx512", dst.len(), 8);
+    crate::kernel::x86::mersenne31::add_assign_avx512(token, dst, src);
+}
+
+/// `dst -= src` in `GF((2^31 - 1)^2)`, AVX-512.
+///
+/// Componentwise subtraction over packed `(re, im)` `u32` limbs delegates
+/// directly to [`crate::kernel::x86::mersenne31::sub_assign_avx512`] after
+/// verifying whole eight-byte element geometry. Every raw limb bit pattern is
+/// legal and every stored limb is canonical.
+///
+/// # Panics
+/// Panics if the slices differ in length or hold a partial element.
+#[inline]
+pub fn sub_assign_avx512(token: archmage::X64V4Token, dst: &mut [u8], src: &[u8]) {
+    check_equal(
+        "quad_mersenne31::sub_assign_avx512",
+        "dst",
+        dst.len(),
+        "src",
+        src.len(),
+    );
+    check_elem_multiple("quad_mersenne31::sub_assign_avx512", dst.len(), 8);
+    crate::kernel::x86::mersenne31::sub_assign_avx512(token, dst, src);
+}
+
 /// `dst = coeff * src` in GF((2^31 - 1)^2), AVX-512. The destination is
 /// write-only: its prior contents are ignored, never read.
 ///

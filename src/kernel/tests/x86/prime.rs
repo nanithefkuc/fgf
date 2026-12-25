@@ -3115,3 +3115,289 @@ fn prime_gather_and_matrix_avx512_match_scalar() {
     crate::ops::mul_into_matrix::<Mersenne31>(&mut got_mat_into, m31_len, 6, &m31_terms);
     assert_eq!(got_mat_into, want_m);
 }
+
+/// Exhaustive tile-screen differentials for the AVX2 `add_assign` and
+/// `sub_assign` 128-byte tile fast/fallback paths on both `Mersenne31` and
+/// `Goldilocks`: verifies purely canonical tiles, single-lane poison at
+/// every position in a 128-byte tile (both `dst` and `src`), `0x7FFF_FFFF`
+/// redundant-zero edge cases, `0xFFFF_FFFE_FFFF_FFFF` / `p - 1` / `p` /
+/// `p + 1` / `u64::MAX` boundaries, and every tail length in `0..=260`.
+#[test]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+fn prime_avx2_tile_screen_fast_and_fallback_match_model() {
+    const P31: u32 = crate::field::mersenne31::MODULUS;
+    const P64: u64 = crate::field::goldilocks::MODULUS;
+    const GLD_FAST_MAX: u64 = 0xFFFF_FFFE_FFFF_FFFF;
+
+    let m31_model_add = |a: u32, b: u32| -> u32 {
+        let p = u128::from(P31);
+        ((u128::from(a) % p + u128::from(b) % p) % p) as u32
+    };
+    let m31_model_sub = |a: u32, b: u32| -> u32 {
+        let p = u128::from(P31);
+        ((u128::from(a) % p + p - u128::from(b) % p) % p) as u32
+    };
+    let gld_model_add = |a: u64, b: u64| -> u64 {
+        let p = u128::from(P64);
+        ((u128::from(a) % p + u128::from(b) % p) % p) as u64
+    };
+    let gld_model_sub = |a: u64, b: u64| -> u64 {
+        let p = u128::from(P64);
+        ((u128::from(a) % p + p - u128::from(b) % p) % p) as u64
+    };
+    let pack_u32 =
+        |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let pack_u64 =
+        |words: &[u64]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let assert_m31 = |label: &str, got: &[u8], want: &[u32]| {
+        let want_bytes = pack_u32(want);
+        assert_eq!(got, want_bytes.as_slice(), "{label}");
+        for (i, chunk) in got.chunks_exact(4).enumerate() {
+            let v = u32::from_le_bytes(chunk.try_into().unwrap());
+            assert!(v < P31, "{label}: lane {i} = {v:#x} >= p");
+        }
+    };
+    let assert_gld = |label: &str, got: &[u8], want: &[u64]| {
+        let want_bytes = pack_u64(want);
+        assert_eq!(got, want_bytes.as_slice(), "{label}");
+        for (i, chunk) in got.chunks_exact(8).enumerate() {
+            let v = u64::from_le_bytes(chunk.try_into().unwrap());
+            assert!(v < P64, "{label}: lane {i} = {v:#x} >= p");
+        }
+    };
+
+    tier_gate::run_entry(x86::mersenne31::add_assign_avx2, |token, add_entry| {
+        let sub_entry = x86::mersenne31::sub_assign_avx2;
+
+        // 1. Canonical fast-path + tail sweep across 0..=260 bytes.
+        for len in (0..=260usize).step_by(4) {
+            let elems = len / 4;
+            let dst_words: Vec<u32> = (0..elems)
+                .map(|i| ((i as u32).wrapping_mul(265_443_576).wrapping_add(13)) % P31)
+                .collect();
+            let src_words: Vec<u32> = (0..elems)
+                .map(|i| (P31 - 1).wrapping_sub(((i as u32).wrapping_mul(40_503)) % P31))
+                .collect();
+            let src_bytes = pack_u32(&src_words);
+            let want_add: Vec<u32> = dst_words
+                .iter()
+                .zip(&src_words)
+                .map(|(&a, &b)| m31_model_add(a, b))
+                .collect();
+            let want_sub: Vec<u32> = dst_words
+                .iter()
+                .zip(&src_words)
+                .map(|(&a, &b)| m31_model_sub(a, b))
+                .collect();
+
+            let mut got = pack_u32(&dst_words);
+            add_entry(token, &mut got, &src_bytes);
+            assert_m31(&format!("m31 canon add len {len}"), &got, &want_add);
+
+            let mut got = pack_u32(&dst_words);
+            sub_entry(token, &mut got, &src_bytes);
+            assert_m31(&format!("m31 canon sub len {len}"), &got, &want_sub);
+        }
+
+        // 2. Explicit edge pairs including redundant zero 0x7FFF_FFFF.
+        let m31_edges: [(u32, u32); 11] = [
+            (P31, 0),
+            (0, P31),
+            (P31, P31),
+            (P31 - 1, 1),
+            (0, 1),
+            (0, P31 - 1),
+            (P31 - 1, P31 - 1),
+            (u32::MAX, 0),
+            (0, u32::MAX),
+            (P31 + 1, P31),
+            (0x8000_0000, 0x8000_0000),
+        ];
+        for (a, b) in m31_edges {
+            let dst_words = vec![a; 32];
+            let src_words = vec![b; 32];
+            let src_bytes = pack_u32(&src_words);
+            let mut got = pack_u32(&dst_words);
+            add_entry(token, &mut got, &src_bytes);
+            assert_m31(
+                &format!("m31 edge add {a:#x} {b:#x}"),
+                &got,
+                &[m31_model_add(a, b); 32],
+            );
+            let mut got = pack_u32(&dst_words);
+            sub_entry(token, &mut got, &src_bytes);
+            assert_m31(
+                &format!("m31 edge sub {a:#x} {b:#x}"),
+                &got,
+                &[m31_model_sub(a, b); 32],
+            );
+        }
+
+        // 3. Single uncanonical lane at every position 0..32 of a 128B tile.
+        let base_d: Vec<u32> = (0..32u32).map(|i| (i * 17 + 5) % P31).collect();
+        let base_s: Vec<u32> = (0..32u32).map(|i| (P31 - 1) - (i * 13)).collect();
+        for pos in 0..32usize {
+            for poison in [P31, P31 + 1, 0x8000_0000, u32::MAX] {
+                for in_dst in [true, false] {
+                    let mut d = base_d.clone();
+                    let mut s = base_s.clone();
+                    if in_dst {
+                        d[pos] = poison;
+                    } else {
+                        s[pos] = poison;
+                    }
+                    let want_add: Vec<u32> = d
+                        .iter()
+                        .zip(&s)
+                        .map(|(&a, &b)| m31_model_add(a, b))
+                        .collect();
+                    let want_sub: Vec<u32> = d
+                        .iter()
+                        .zip(&s)
+                        .map(|(&a, &b)| m31_model_sub(a, b))
+                        .collect();
+                    let sb = pack_u32(&s);
+                    let mut got = pack_u32(&d);
+                    add_entry(token, &mut got, &sb);
+                    assert_m31(
+                        &format!("m31 poison add pos {pos} {poison:#x} dst={in_dst}"),
+                        &got,
+                        &want_add,
+                    );
+                    let mut got = pack_u32(&d);
+                    sub_entry(token, &mut got, &sb);
+                    assert_m31(
+                        &format!("m31 poison sub pos {pos} {poison:#x} dst={in_dst}"),
+                        &got,
+                        &want_sub,
+                    );
+                }
+            }
+        }
+    });
+
+    tier_gate::run_entry(x86::goldilocks::add_assign_avx2, |token, add_entry| {
+        let sub_entry = x86::goldilocks::sub_assign_avx2;
+
+        // 1. Canonical fast-path + tail sweep across 0..=264 bytes.
+        for len in (0..=264usize).step_by(8) {
+            let elems = len / 8;
+            let dst_words: Vec<u64> = (0..elems)
+                .map(|i| {
+                    ((i as u64)
+                        .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        .wrapping_add(19))
+                        % 0xFFFF_FFFE_FFFF_FFFF
+                })
+                .collect();
+            let src_words: Vec<u64> = (0..elems)
+                .map(|i| {
+                    0xFFFF_FFFE_FFFF_FFFE_u64.wrapping_sub(
+                        ((i as u64).wrapping_mul(0x517c_c1b7_2722_0a95)) % 0x1_0000_0001,
+                    )
+                })
+                .collect();
+            let src_bytes = pack_u64(&src_words);
+            let want_add: Vec<u64> = dst_words
+                .iter()
+                .zip(&src_words)
+                .map(|(&a, &b)| gld_model_add(a, b))
+                .collect();
+            let want_sub: Vec<u64> = dst_words
+                .iter()
+                .zip(&src_words)
+                .map(|(&a, &b)| gld_model_sub(a, b))
+                .collect();
+
+            let mut got = pack_u64(&dst_words);
+            add_entry(token, &mut got, &src_bytes);
+            assert_gld(&format!("gld canon add len {len}"), &got, &want_add);
+
+            let mut got = pack_u64(&dst_words);
+            sub_entry(token, &mut got, &src_bytes);
+            assert_gld(&format!("gld canon sub len {len}"), &got, &want_sub);
+        }
+
+        // 2. Explicit edge pairs across both fast-path ceiling and fallback.
+        let gld_edges: [(u64, u64); 13] = [
+            (GLD_FAST_MAX, 0),
+            (GLD_FAST_MAX, 1),
+            (GLD_FAST_MAX, 2),
+            (GLD_FAST_MAX, GLD_FAST_MAX),
+            (0, GLD_FAST_MAX),
+            (P64 - 1, 1),
+            (P64 - 1, P64 - 1),
+            (P64, 0),
+            (0, P64),
+            (P64 + 1, P64),
+            (u64::MAX, 0),
+            (0, u64::MAX),
+            (u64::MAX, u64::MAX),
+        ];
+        for (a, b) in gld_edges {
+            let dst_words = vec![a; 16];
+            let src_words = vec![b; 16];
+            let src_bytes = pack_u64(&src_words);
+            let mut got = pack_u64(&dst_words);
+            add_entry(token, &mut got, &src_bytes);
+            assert_gld(
+                &format!("gld edge add {a:#x} {b:#x}"),
+                &got,
+                &[gld_model_add(a, b); 16],
+            );
+            let mut got = pack_u64(&dst_words);
+            sub_entry(token, &mut got, &src_bytes);
+            assert_gld(
+                &format!("gld edge sub {a:#x} {b:#x}"),
+                &got,
+                &[gld_model_sub(a, b); 16],
+            );
+        }
+
+        // 3. Single fallback-triggering lane at every position 0..16 of a 128B tile.
+        let base_d: Vec<u64> = (0..16u64)
+            .map(|i| (i.wrapping_mul(0x1234_5678_9abc) + 7) % 0xFFFF_FFFE_FFFF_FFFF)
+            .collect();
+        let base_s: Vec<u64> = (0..16u64)
+            .map(|i| 0xFFFF_FFFE_FFFF_FFFF - i.wrapping_mul(0x1_0000_0003))
+            .collect();
+        for pos in 0..16usize {
+            for poison in [P64 - 1, P64, P64 + 1, u64::MAX] {
+                for in_dst in [true, false] {
+                    let mut d = base_d.clone();
+                    let mut s = base_s.clone();
+                    if in_dst {
+                        d[pos] = poison;
+                    } else {
+                        s[pos] = poison;
+                    }
+                    let want_add: Vec<u64> = d
+                        .iter()
+                        .zip(&s)
+                        .map(|(&a, &b)| gld_model_add(a, b))
+                        .collect();
+                    let want_sub: Vec<u64> = d
+                        .iter()
+                        .zip(&s)
+                        .map(|(&a, &b)| gld_model_sub(a, b))
+                        .collect();
+                    let sb = pack_u64(&s);
+                    let mut got = pack_u64(&d);
+                    add_entry(token, &mut got, &sb);
+                    assert_gld(
+                        &format!("gld poison add pos {pos} {poison:#x} dst={in_dst}"),
+                        &got,
+                        &want_add,
+                    );
+                    let mut got = pack_u64(&d);
+                    sub_entry(token, &mut got, &sb);
+                    assert_gld(
+                        &format!("gld poison sub pos {pos} {poison:#x} dst={in_dst}"),
+                        &got,
+                        &want_sub,
+                    );
+                }
+            }
+        }
+    });
+}

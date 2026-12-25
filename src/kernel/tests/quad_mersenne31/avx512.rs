@@ -403,3 +403,143 @@ fn dot_product_avx512_matches_independent_model() {
         }
     });
 }
+
+fn model_elem_sub(a: Elem<QuadMersenne31>, b: Elem<QuadMersenne31>) -> Elem<QuadMersenne31> {
+    let [ar, ai] = a.to_raw();
+    let [br, bi] = b.to_raw();
+    Elem::<QuadMersenne31>::from_raw([o_sub(ar, br), o_sub(ai, bi)])
+}
+
+/// `add_assign_avx512` and `sub_assign_avx512` match the independent
+/// `u128 % p` model and portable `prime` oracle across `0..=264` byte tails,
+/// unaligned slices, and geometry panics before write.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn add_sub_assign_avx512_match_model_and_validate() {
+    tier_gate::run_entry(x86::quad_mersenne31::add_assign_avx512, |token, entry| {
+        for len in (0..=264usize).step_by(8) {
+            for (base, src) in [
+                (
+                    canonical(len, 0x11 + len as u64),
+                    canonical(len, 0x22 + len as u64),
+                ),
+                (edges(len), edges(len)),
+            ] {
+                let mut got = base.clone();
+                let mut want_ref = base.clone();
+                entry(token, &mut got, &src);
+                prime::add_assign::<QuadMersenne31>(&mut want_ref, &src);
+                assert_eq!(
+                    got,
+                    model_zip(&base, &src, model_elem_add),
+                    "add_assign_avx512 model len {len}"
+                );
+                assert_eq!(got, want_ref, "add_assign_avx512 ref len {len}");
+            }
+        }
+        let len = 136;
+        let src_elems = edges(len);
+        let dst_elems = canonical(len, 0x91);
+        for offset in [0usize, 1, 3, 5] {
+            let mut src_buf = vec![0u8; len + 8];
+            src_buf[offset..offset + len].copy_from_slice(&src_elems);
+            let mut dst_buf = vec![0u8; len + 8];
+            dst_buf[offset..offset + len].copy_from_slice(&dst_elems);
+            entry(
+                token,
+                &mut dst_buf[offset..offset + len],
+                &src_buf[offset..offset + len],
+            );
+            assert_eq!(
+                &dst_buf[offset..offset + len],
+                model_zip(&dst_elems, &src_elems, model_elem_add).as_slice(),
+                "add_assign_avx512 unaligned offset {offset}"
+            );
+        }
+        let mut partial = [1u8; 12];
+        let partial_src = [1u8; 12];
+        expect_geometry_panic("add_assign_avx512 partial", &mut partial, |d| {
+            entry(token, d, &partial_src);
+        });
+        let mut mismatched = [1u8; 16];
+        let short_src = [1u8; 8];
+        expect_geometry_panic("add_assign_avx512 mismatch", &mut mismatched, |d| {
+            entry(token, d, &short_src);
+        });
+    });
+
+    tier_gate::run_entry(x86::quad_mersenne31::sub_assign_avx512, |token, entry| {
+        for len in (0..=264usize).step_by(8) {
+            for (base, src) in [
+                (
+                    canonical(len, 0x33 + len as u64),
+                    canonical(len, 0x44 + len as u64),
+                ),
+                (edges(len), edges(len)),
+            ] {
+                let mut got = base.clone();
+                let mut want_ref = base.clone();
+                entry(token, &mut got, &src);
+                prime::sub_assign::<QuadMersenne31>(&mut want_ref, &src);
+                assert_eq!(
+                    got,
+                    model_zip(&base, &src, model_elem_sub),
+                    "sub_assign_avx512 model len {len}"
+                );
+                assert_eq!(got, want_ref, "sub_assign_avx512 ref len {len}");
+            }
+        }
+        let len = 136;
+        let src_elems = edges(len);
+        let dst_elems = canonical(len, 0x92);
+        for offset in [0usize, 1, 3, 5] {
+            let mut src_buf = vec![0u8; len + 8];
+            src_buf[offset..offset + len].copy_from_slice(&src_elems);
+            let mut dst_buf = vec![0u8; len + 8];
+            dst_buf[offset..offset + len].copy_from_slice(&dst_elems);
+            entry(
+                token,
+                &mut dst_buf[offset..offset + len],
+                &src_buf[offset..offset + len],
+            );
+            assert_eq!(
+                &dst_buf[offset..offset + len],
+                model_zip(&dst_elems, &src_elems, model_elem_sub).as_slice(),
+                "sub_assign_avx512 unaligned offset {offset}"
+            );
+        }
+        let mut partial = [1u8; 12];
+        let partial_src = [1u8; 12];
+        expect_geometry_panic("sub_assign_avx512 partial", &mut partial, |d| {
+            entry(token, d, &partial_src);
+        });
+        let mut mismatched = [1u8; 16];
+        let short_src = [1u8; 8];
+        expect_geometry_panic("sub_assign_avx512 mismatch", &mut mismatched, |d| {
+            entry(token, d, &short_src);
+        });
+    });
+
+    // Verify ops-level dispatch (including asymmetric (re, im) scalar broadcast).
+    let scalar_val = Elem::<QuadMersenne31>::from_raw([7, mersenne31::MODULUS - 3]);
+    for len in (0..=264usize).step_by(8) {
+        let base = canonical(len, 0x55 + len as u64);
+        let src = canonical(len, 0x66 + len as u64);
+
+        let mut got = base.clone();
+        crate::ops::add_assign::<QuadMersenne31>(&mut got, &src);
+        assert_eq!(got, model_zip(&base, &src, model_elem_add));
+
+        let mut got = base.clone();
+        crate::ops::sub_assign::<QuadMersenne31>(&mut got, &src);
+        assert_eq!(got, model_zip(&base, &src, model_elem_sub));
+
+        let mut got = base.clone();
+        crate::ops::add_assign_scalar::<QuadMersenne31>(&mut got, scalar_val);
+        assert_eq!(got, model_map(&base, |d| model_elem_add(d, scalar_val)));
+
+        let mut got = base.clone();
+        crate::ops::sub_assign_scalar::<QuadMersenne31>(&mut got, scalar_val);
+        assert_eq!(got, model_map(&base, |d| model_elem_sub(d, scalar_val)));
+    }
+}
