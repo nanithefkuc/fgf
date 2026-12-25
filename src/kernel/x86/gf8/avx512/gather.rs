@@ -4,7 +4,7 @@
 //! destination tile stays in registers across every source.
 
 use super::super::check_gather;
-use super::{bfactor_avx512, bmul_avx512, brem_avx512};
+use super::{bfactor_avx512, bmul_avx512, brem_avx512, brem_avx512_half};
 use crate::kernel::gf8::Coeffs;
 use crate::kernel::routing::GATHER_PEEL_MIN;
 
@@ -88,13 +88,89 @@ fn gather_tiles(dst: &mut [u8], coeffs: &(impl Coeffs + ?Sized), srcs: &[&[u8]],
     }
 }
 
-/// The single-source AXPY remainder over what no tile covered.
+/// Register-blocked gather remainder over what the 256-byte tile loop did not
+/// cover: `128 B` (two ZMM), `64 B` (one ZMM), `32 B` (one YMM), `16 B` (one
+/// XMM), and a `< 16 B` tail.
 #[archmage::attune(v4x, import_intrinsics)]
 fn gather_remainder(dst: &mut [u8], coeffs: &(impl Coeffs + ?Sized), srcs: &[&[u8]], tail: usize) {
     if dst.is_empty() {
         return;
     }
-    for (k, &src) in (0..coeffs.count()).zip(srcs) {
-        brem_avx512(dst, coeffs.resolved(k), &src[tail..]);
+    let mut offset = tail;
+    let rest = if dst.len() >= 128 {
+        let (block, after) = dst.split_at_mut(128);
+        let (dl, _) = block.as_chunks_mut::<64>();
+        let mut a0 = _mm512_loadu_si512(&dl[0]);
+        let mut a1 = _mm512_loadu_si512(&dl[1]);
+        for (k, &src) in (0..coeffs.count()).zip(srcs) {
+            let factor = bfactor_avx512(coeffs.affine(k));
+            let (sl, _) = src[offset..offset + 128].as_chunks::<64>();
+            let x0 = _mm512_loadu_si512(&sl[0]);
+            let x1 = _mm512_loadu_si512(&sl[1]);
+            a0 = _mm512_xor_si512(a0, bmul_avx512(x0, factor));
+            a1 = _mm512_xor_si512(a1, bmul_avx512(x1, factor));
+        }
+        _mm512_storeu_si512(&mut dl[0], a0);
+        _mm512_storeu_si512(&mut dl[1], a1);
+        offset += 128;
+        after
+    } else {
+        dst
+    };
+    let rest = if rest.len() >= 64 {
+        let (lane, after) = rest.split_at_mut(64);
+        let d: &mut [u8; 64] = lane.try_into().expect("64-byte lane");
+        let mut acc = _mm512_loadu_si512(&*d);
+        for (k, &src) in (0..coeffs.count()).zip(srcs) {
+            let factor = bfactor_avx512(coeffs.affine(k));
+            let s: &[u8; 64] = src[offset..offset + 64].try_into().expect("64-byte lane");
+            acc = _mm512_xor_si512(acc, bmul_avx512(_mm512_loadu_si512(s), factor));
+        }
+        _mm512_storeu_si512(d, acc);
+        offset += 64;
+        after
+    } else {
+        rest
+    };
+    let rest = if rest.len() >= 32 {
+        let (lane, after) = rest.split_at_mut(32);
+        let d: &mut [u8; 32] = lane.try_into().expect("32-byte lane");
+        let mut acc = _mm256_loadu_si256(&*d);
+        for (k, &src) in (0..coeffs.count()).zip(srcs) {
+            let factor = _mm256_set1_epi64x(coeffs.affine(k).cast_signed());
+            let s: &[u8; 32] = src[offset..offset + 32].try_into().expect("32-byte lane");
+            acc = _mm256_xor_si256(
+                acc,
+                _mm256_gf2p8affine_epi64_epi8::<0>(_mm256_loadu_si256(s), factor),
+            );
+        }
+        _mm256_storeu_si256(d, acc);
+        offset += 32;
+        after
+    } else {
+        rest
+    };
+    let rest = if rest.len() >= 16 {
+        let (lane, after) = rest.split_at_mut(16);
+        let d: &mut [u8; 16] = lane.try_into().expect("16-byte lane");
+        let mut acc = _mm_loadu_si128(&*d);
+        for (k, &src) in (0..coeffs.count()).zip(srcs) {
+            let factor = _mm_set1_epi64x(coeffs.affine(k).cast_signed());
+            let s: &[u8; 16] = src[offset..offset + 16].try_into().expect("16-byte lane");
+            acc = _mm_xor_si128(
+                acc,
+                _mm_gf2p8affine_epi64_epi8::<0>(_mm_loadu_si128(s), factor),
+            );
+        }
+        _mm_storeu_si128(d, acc);
+        offset += 16;
+        after
+    } else {
+        rest
+    };
+    if !rest.is_empty() {
+        for (k, &src) in (0..coeffs.count()).zip(srcs) {
+            brem_avx512_half(rest, coeffs.resolved(k), &src[offset..]);
+        }
     }
 }

@@ -1682,8 +1682,12 @@ impl<R: BinaryRepr<8>> KernelDispatch for FiniteField<2, 8, R> {
         }
     }
 
+    #[inline]
     fn dot_product(_proof: RawDispatch, a: &[u8], b: &[u8]) -> Elem<Self> {
         if const { !R::DESCRIPTION.is_polynomial_root() } {
+            return scalar::dot_product::<Self>(a, b);
+        }
+        if a.len() < 16 {
             return scalar::dot_product::<Self>(a, b);
         }
         match row_strategy::<R>() {

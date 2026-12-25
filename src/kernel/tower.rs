@@ -1771,21 +1771,29 @@ pub mod gf16 {
         ) {
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             if rijndael16::<F>() {
-                let use_gfni = match tower16_strategy() {
-                    Tower16Strategy::Gfni => true,
+                match tower16_strategy() {
                     #[cfg(feature = "simd512")]
-                    Tower16Strategy::Avx512 => true,
-                    _ => false,
-                };
-                if use_gfni {
-                    x86::gf16::horner_lanes_gfni(
-                        crate::kernel::x86_v3_gfni_token(),
-                        dst,
-                        points,
-                        coeffs,
-                        RIJNDAEL16_B,
-                    );
-                    return;
+                    Tower16Strategy::Avx512 => {
+                        x86::gf16::horner_lanes_avx512(
+                            crate::kernel::x86_v4x_token(),
+                            dst,
+                            points,
+                            coeffs,
+                            RIJNDAEL16_B,
+                        );
+                        return;
+                    }
+                    Tower16Strategy::Gfni => {
+                        x86::gf16::horner_lanes_gfni(
+                            crate::kernel::x86_v3_gfni_token(),
+                            dst,
+                            points,
+                            coeffs,
+                            RIJNDAEL16_B,
+                        );
+                        return;
+                    }
+                    _ => {}
                 }
             }
             let count = coeffs.len() / F::BYTES;

@@ -261,18 +261,7 @@ pub fn mul_add_gather_offsets<F: FieldBuffer>(
         coeffs.len(),
         offsets.len(),
     );
-    let live = dst.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("mul_add_gather_offsets: offset + length overflows");
-        assert!(
-            end <= region.len(),
-            "mul_add_gather_offsets: offset {index} ({start}) + {live} exceeds region of {} bytes",
-            region.len(),
-        );
-    }
+    check_gather_offsets("mul_add_gather_offsets", offsets, dst.len(), region.len());
     if dst.is_empty() || coeffs.is_empty() || coeffs.iter().all(|c| c.is_zero()) {
         return;
     }
@@ -329,17 +318,7 @@ pub fn mul_into_gather_offsets<F: FieldBuffer>(
         offsets.len(),
     );
     let live = dst.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("mul_into_gather_offsets: offset + length overflows");
-        assert!(
-            end <= region.len(),
-            "mul_into_gather_offsets: offset {index} ({start}) + {live} exceeds region of {} bytes",
-            region.len(),
-        );
-    }
+    check_gather_offsets("mul_into_gather_offsets", offsets, live, region.len());
     if dst.is_empty() || coeffs.is_empty() || coeffs.iter().all(|coeff| coeff.is_zero()) {
         dst.fill(0);
         return;
@@ -401,18 +380,12 @@ pub fn mul_add_gather_offsets_with<F: FieldBuffer>(
         coeffs.len(),
         offsets.len(),
     );
-    let live = dst.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("mul_add_gather_offsets_with: offset + length overflows");
-        assert!(
-            end <= region.len(),
-            "mul_add_gather_offsets_with: offset {index} ({start}) + {live} exceeds region of {} bytes",
-            region.len(),
-        );
-    }
+    check_gather_offsets(
+        "mul_add_gather_offsets_with",
+        offsets,
+        dst.len(),
+        region.len(),
+    );
     if dst.is_empty() || coeffs.is_empty() || coeffs.values().all(FieldElem::is_zero) {
         return;
     }
@@ -420,9 +393,9 @@ pub fn mul_add_gather_offsets_with<F: FieldBuffer>(
 }
 
 /// Drives the prepared-plan gather over the offset-addressed sources in
-/// fixed-size chunks, mirroring [`gather_offsets_chunks`]: each round stages
-/// at most sixteen source windows from `region` into a stack array and
-/// consumes one sliced window of the prepared view — no heap traffic.
+/// tiered stack windows (16, 64, or 256 slices) to avoid unnecessary stack
+/// initialization on small gathers and avoid repeated chunk re-entry on
+/// medium/large gathers such as 255-source syndromes.
 #[cfg(feature = "alloc")]
 fn gather_offsets_plan_chunks<F: FieldBuffer>(
     dst: &mut [u8],
@@ -430,7 +403,22 @@ fn gather_offsets_plan_chunks<F: FieldBuffer>(
     offsets: &[u32],
     region: &[u8],
 ) {
-    const CHUNK: usize = 16;
+    if coeffs.len() <= 16 {
+        gather_offsets_plan_window::<F, 16>(dst, coeffs, offsets, region);
+    } else if coeffs.len() <= 64 {
+        gather_offsets_plan_window::<F, 64>(dst, coeffs, offsets, region);
+    } else {
+        gather_offsets_plan_window::<F, 256>(dst, coeffs, offsets, region);
+    }
+}
+
+#[cfg(feature = "alloc")]
+fn gather_offsets_plan_window<F: FieldBuffer, const CHUNK: usize>(
+    dst: &mut [u8],
+    coeffs: CoeffVecRef<'_, F>,
+    offsets: &[u32],
+    region: &[u8],
+) {
     const EMPTY: &[u8] = &[];
     let live = dst.len();
     let mut srcs: [&[u8]; CHUNK] = [EMPTY; CHUNK];
@@ -455,20 +443,34 @@ fn gather_offsets_plan_chunks<F: FieldBuffer>(
 }
 
 /// Drives the slice gather kernels over the offset-addressed sources in
-/// fixed-size chunks.
+/// tiered stack windows (16, 64, or 256 slices).
 ///
-/// Each round stages at most sixteen source windows from `region` into a
-/// stack array — no heap traffic — and dispatches them through the field's
-/// blocked or per-source gather kernels: the first round through the
-/// overwrite gather when `OVERWRITE`, every later round through the
-/// accumulate gather over the destination written so far.
+/// Small gathers keep a 256-byte stack frame; larger gathers (such as
+/// 255-source syndromes) stage up to 256 source windows per call so the
+/// kernel validates and holds destination accumulators across the full batch
+/// in one pass. The first round uses overwrite when `OVERWRITE`, and any
+/// later round accumulates into the destination written so far.
 fn gather_offsets_chunks<F: FieldBuffer, const OVERWRITE: bool>(
     dst: &mut [u8],
     coeffs: &[Elem<F>],
     offsets: &[u32],
     region: &[u8],
 ) {
-    const CHUNK: usize = 16;
+    if coeffs.len() <= 16 {
+        gather_offsets_window::<F, OVERWRITE, 16>(dst, coeffs, offsets, region);
+    } else if coeffs.len() <= 64 {
+        gather_offsets_window::<F, OVERWRITE, 64>(dst, coeffs, offsets, region);
+    } else {
+        gather_offsets_window::<F, OVERWRITE, 256>(dst, coeffs, offsets, region);
+    }
+}
+
+fn gather_offsets_window<F: FieldBuffer, const OVERWRITE: bool, const CHUNK: usize>(
+    dst: &mut [u8],
+    coeffs: &[Elem<F>],
+    offsets: &[u32],
+    region: &[u8],
+) {
     const EMPTY: &[u8] = &[];
     let live = dst.len();
     let mut srcs: [&[u8]; CHUNK] = [EMPTY; CHUNK];

@@ -55,10 +55,10 @@ pub use avx2::{
 };
 #[cfg(feature = "simd512")]
 pub use avx512::{
-    dot_product_avx512, mul_add_avx512, mul_add_matrix_avx512, mul_add_matrix_avx512_with,
-    mul_add_matrix_rows_avx512_with, mul_assign_avx512, mul_elementwise_assign_avx512,
-    mul_elementwise_avx512, mul_into_avx512, mul_into_matrix_avx512_with,
-    mul_into_matrix_rows_avx512_with,
+    dot_product_avx512, horner_lanes_avx512, mul_add_avx512, mul_add_matrix_avx512,
+    mul_add_matrix_avx512_with, mul_add_matrix_rows_avx512_with, mul_assign_avx512,
+    mul_elementwise_assign_avx512, mul_elementwise_avx512, mul_into_avx512,
+    mul_into_matrix_avx512_with, mul_into_matrix_rows_avx512_with,
 };
 pub use gfni::{
     dot_product_gfni, horner_lanes_gfni, mul_add_gather_gfni, mul_add_gfni, mul_add_matrix_gfni,

@@ -350,6 +350,145 @@ pub fn dot_product_avx512(
     sum
 }
 
+/// Precompute `(y_same, y_cross)` per 64-byte lane for `y = c + d*u` with
+/// `u^2 = u + DELTA`: `y_same = [c, c ^ d]`, `y_cross = [DELTA * d, d]`.
+#[inline]
+#[archmage::attune(v4x, import_intrinsics)]
+fn prep_point_avx512(
+    y: __m512i,
+    swap: __m512i,
+    even: __m512i,
+    delta_even: __m512i,
+) -> (__m512i, __m512i) {
+    let ysw = _mm512_shuffle_epi8(y, swap);
+    let ys = _mm512_xor_si512(y, _mm512_andnot_si512(even, ysw));
+    let yc = _mm512_xor_si512(
+        _mm512_gf2p8mul_epi8(ysw, delta_even),
+        _mm512_andnot_si512(even, y),
+    );
+    (ys, yc)
+}
+
+/// One Horner step `acc * y + c` over 64-byte lanes using precomputed
+/// `(y_same, y_cross)` and a single `vpternlogd` three-input XOR (`0x96`).
+#[inline]
+#[archmage::attune(v4x, import_intrinsics)]
+fn horner_step_avx512(
+    acc: __m512i,
+    ys: __m512i,
+    yc: __m512i,
+    swap: __m512i,
+    c: __m512i,
+) -> __m512i {
+    let p0 = _mm512_gf2p8mul_epi8(acc, ys);
+    let sw = _mm512_shuffle_epi8(acc, swap);
+    let p1 = _mm512_gf2p8mul_epi8(sw, yc);
+    _mm512_ternarylogic_epi32::<0x96>(p0, p1, c)
+}
+
+/// Fused register-resident lane-Horner evaluation over interleaved `GF(2^16)`
+/// tower elements using AVX-512 GFNI.
+///
+/// Unrolls four independent 64-byte accumulators (256 B = 128 elements), then
+/// handles `128 B` (two ZMM), `64 B` (one ZMM), and delegates `< 64 B`
+/// remainders to [`gfni::horner_lanes_gfni`].
+///
+/// # Panics
+/// Panics unless `dst` and `points` have equal even byte lengths and `coeffs`
+/// has an even byte length.
+#[archmage::attune(wrap, import_intrinsics)]
+pub fn horner_lanes_avx512(
+    token: archmage::X64V4xToken,
+    dst: &mut [u8],
+    points: &[u8],
+    coeffs: &[u8],
+    b_raw: u8,
+) {
+    check_elements("gf16::horner_lanes_avx512", dst.len());
+    check_elements("gf16::horner_lanes_avx512", coeffs.len());
+    assert_eq!(
+        dst.len(),
+        points.len(),
+        "gf16::horner_lanes_avx512: dst is {} bytes but points is {} bytes",
+        dst.len(),
+        points.len(),
+    );
+    if dst.is_empty() {
+        return;
+    }
+    if coeffs.is_empty() {
+        dst.fill(0);
+        return;
+    }
+    if dst.len() < 64 {
+        gfni::horner_lanes_gfni(token.v3_gfni_crypto(), dst, points, coeffs, b_raw);
+        return;
+    }
+    let swap = swap_mask();
+    let even = _mm512_set1_epi16(0x00ff);
+    let delta_even = _mm512_set1_epi16(i16::from_ne_bytes([b_raw, 0]));
+    let (lower, lead_bytes) = coeffs.split_at(coeffs.len() - 2);
+    let (lower_elems, _) = lower.as_chunks::<2>();
+    let lead_word = i16::from_le_bytes([lead_bytes[0], lead_bytes[1]]);
+    let lead_vec = _mm512_set1_epi16(lead_word);
+
+    let (dst256, dst_rem) = dst.as_chunks_mut::<256>();
+    let (pts256, pts_rem) = points.as_chunks::<256>();
+    for (d256, p256) in dst256.iter_mut().zip(pts256) {
+        let (p, _) = p256.as_chunks::<64>();
+        let (ys0, yc0) = prep_point_avx512(_mm512_loadu_si512(&p[0]), swap, even, delta_even);
+        let (ys1, yc1) = prep_point_avx512(_mm512_loadu_si512(&p[1]), swap, even, delta_even);
+        let (ys2, yc2) = prep_point_avx512(_mm512_loadu_si512(&p[2]), swap, even, delta_even);
+        let (ys3, yc3) = prep_point_avx512(_mm512_loadu_si512(&p[3]), swap, even, delta_even);
+        let (mut acc0, mut acc1, mut acc2, mut acc3) = (lead_vec, lead_vec, lead_vec, lead_vec);
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm512_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc0 = horner_step_avx512(acc0, ys0, yc0, swap, c_vec);
+            acc1 = horner_step_avx512(acc1, ys1, yc1, swap, c_vec);
+            acc2 = horner_step_avx512(acc2, ys2, yc2, swap, c_vec);
+            acc3 = horner_step_avx512(acc3, ys3, yc3, swap, c_vec);
+        }
+        let (d, _) = d256.as_chunks_mut::<64>();
+        _mm512_storeu_si512(&mut d[0], acc0);
+        _mm512_storeu_si512(&mut d[1], acc1);
+        _mm512_storeu_si512(&mut d[2], acc2);
+        _mm512_storeu_si512(&mut d[3], acc3);
+    }
+
+    let (dst128, dst_rem) = dst_rem.as_chunks_mut::<128>();
+    let (pts128, pts_rem) = pts_rem.as_chunks::<128>();
+    for (d128, p128) in dst128.iter_mut().zip(pts128) {
+        let (p, _) = p128.as_chunks::<64>();
+        let (ys0, yc0) = prep_point_avx512(_mm512_loadu_si512(&p[0]), swap, even, delta_even);
+        let (ys1, yc1) = prep_point_avx512(_mm512_loadu_si512(&p[1]), swap, even, delta_even);
+        let (mut acc0, mut acc1) = (lead_vec, lead_vec);
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm512_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc0 = horner_step_avx512(acc0, ys0, yc0, swap, c_vec);
+            acc1 = horner_step_avx512(acc1, ys1, yc1, swap, c_vec);
+        }
+        let (d, _) = d128.as_chunks_mut::<64>();
+        _mm512_storeu_si512(&mut d[0], acc0);
+        _mm512_storeu_si512(&mut d[1], acc1);
+    }
+
+    let (dst64, dst_tail) = dst_rem.as_chunks_mut::<64>();
+    let (pts64, pts_tail) = pts_rem.as_chunks::<64>();
+    for (d64, p64) in dst64.iter_mut().zip(pts64) {
+        let (ys, yc) = prep_point_avx512(_mm512_loadu_si512(p64), swap, even, delta_even);
+        let mut acc = lead_vec;
+        for &c_bytes in lower_elems.iter().rev() {
+            let c_vec = _mm512_set1_epi16(i16::from_le_bytes(c_bytes));
+            acc = horner_step_avx512(acc, ys, yc, swap, c_vec);
+        }
+        _mm512_storeu_si512(d64, acc);
+    }
+
+    if !dst_tail.is_empty() {
+        gfni::horner_lanes_gfni(token.v3_gfni_crypto(), dst_tail, pts_tail, coeffs, b_raw);
+    }
+}
+
 /// Accumulates every `(coefficients, source)` term into destination rows.
 ///
 /// # Panics
