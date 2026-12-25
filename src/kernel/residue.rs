@@ -201,7 +201,7 @@ impl<const P: u64> KernelDispatch for FiniteField<P, 1, Residue> {
 
     fn add_assign(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
         // Enter a vector kernel only when it can process a full vector;
-        // see BENCHMARKS.md, Record.
+        // see benchmarks/prime.md and the v4.5.1 tag for historical paired records.
         #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         if Self::BYTES == 4 && dst.len() >= 32 {
             match crate::kernel::residue_strategy() {

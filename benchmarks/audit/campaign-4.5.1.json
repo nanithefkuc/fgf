@@ -1,0 +1,256 @@
+{
+  "hosts": {
+    "golden-cove": {
+      "binaries": {
+        "gf16": {
+          "path": "fgf-gf16-bench",
+          "sha256": "a21defcce070e162a9e28e6e89b5c0c09af93e5523205037f318dc7b4925b932"
+        },
+        "gf8": {
+          "path": "fgf-bench-trio",
+          "sha256": "44a9d9563ba2276711fd3578c779fe6d0d92c30cf5749163e78497fce4ad5109"
+        },
+        "operations": {
+          "path": "operations-8d9149851a3ee620",
+          "sha256": "ffd48fb79e4385133773314cbfccbdd6655d7224c768af81195403ee41508140"
+        },
+        "prime": {
+          "path": "fgf-bench-prime",
+          "sha256": "33e08045a05384b5ea7a19e063bd92a917b76f63eea18c57fb03dd9673fbb021"
+        },
+        "surfaces": {
+          "path": "surfaces-72e5f9219f277c69",
+          "sha256": "302fa37f9c1cfc75b345f2366a0767acdec60255b8fe7505db745416501516be"
+        }
+      },
+      "check_digests": {
+        "gf16-check": "d5f2d81d9e7400191200932de09eb5cbd713f7dcaf0eb84a87c7d57bae7561cd",
+        "gf16-pres-check": "c7bb264a1c460ef5bc647e1c0a30e42a5c745f8b6d5db3c26ad490657d84536a",
+        "ops:scalar": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v2": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v3": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v3_gfni_crypto": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "surfaces": "da774b519a891aed990bcb4573a174261770dfdcd32b6eafa0d050da052cfd35"
+      },
+      "gcc_version": "gcc (GCC) 16.2.1 20260810",
+      "gf16_presentations_runs": 5,
+      "go_version": "go version go1.27.1-X:nodwarf5 linux/amd64",
+      "governor": "performance",
+      "kernel": "Linux 7.2.6-1-cachyos",
+      "libisal_version": "2.32.0",
+      "manifest_sha256": "619b28dfbec811327c6fa54f00cc639b555edb44edd28f7186ef5e86a2a4c0ab",
+      "native_tier": "v3_gfni_crypto",
+      "pinned_core": "8",
+      "raw_log_digests": {
+        "gf16-check": "d5f2d81d9e7400191200932de09eb5cbd713f7dcaf0eb84a87c7d57bae7561cd",
+        "gf16-pres-check": "c7bb264a1c460ef5bc647e1c0a30e42a5c745f8b6d5db3c26ad490657d84536a",
+        "gf16-pres-r0": "14ea22520498b15b43880f0e7f011c3778e59488f51e3139c6977737f5febaab",
+        "gf16-pres-r1": "670f3579c9b243510df6bfb6fc512ef93f5610cc0ba19b9f244ca55cab85cf29",
+        "gf16-pres-r2": "2809e2d07fb40a6e92c4117c6521078ef241a22d22dbfd648b0ee41da91390a1",
+        "gf16-pres-r3": "278ba7afea8530ab9e1ca8bd24173cacfd6cf3821e8586a5dfae43e9a009e6eb",
+        "gf16-pres-r4": "a21b2ace6aa07a9fc5ea4f7a7b233b324c9e5d99ceb3b06d9f5e837595bb5c29",
+        "gf16-r0": "77859f9649385473dc1f9db2becd9b26b1e8b1ed4e8fb572e1e7987b36cc6efd",
+        "gf16-r1": "086db1d4e9f687d1650f9513ecd209c13bec5b0b6b9c04f62ccfc6f0f9222f3b",
+        "gf16-r2": "ef41f6cacf6745eeff68cd98dfa80cab1f03a401580f5cf39b1c816660c1daf4",
+        "gf16-r3": "f320c13d826eb2dd6a1dfdb7209f6ed638c5e6401e4acbe8810ead07d2f32972",
+        "gf16-r4": "3327facbedb1266fb76bc5cac0da682a710ab1395d0ca50b37d57403cc11f5a4",
+        "gf8-r0": "8fb68032982bbffaed01a8bae23ba2f4474d9f32be1b46c08eec024043015de4",
+        "gf8-r1": "befdb4d266c34a0c8a36e1c58c31d95facf152e54b5d0cc9cad3d0c5cd7a4470",
+        "gf8-r2": "03bbafab32e185c08b411408bcb22979db03c51972abd2fbfc56213000ba125f",
+        "gf8-r3": "e12273e40075062b719f4dcf7f92b4e3630de8c10d53d829d59fcc987201e1f0",
+        "gf8-r4": "bdbe37fd77ee5fe56349dd229063da0b584e8f75f4f9bb9e355770ddf4a1a36a",
+        "ops-check-scalar": "83d851872d9590257c14ab7b9d246019467f0fdc516678ad6eace863cadffe03",
+        "ops-check-v2": "1a545733032a183752d32cbe763f97570110b63a2a88ee1dd7fdde671312f531",
+        "ops-check-v3": "b25d6668c9f4693ca0dba048f45bf9d4dc93a146306dc4d80d79bae833a47aa3",
+        "ops-check-v3_gfni_crypto": "2e1f7f1a76e880c49199df909ad6b3249efd113dfebdcba295d91348dce56d8e",
+        "ops-inventory-auto": "dd6942812d2c04374c6098bd371df1919463b3c12a430644c69eb384bdca58be",
+        "ops-inventory-scalar": "c133f8a2fe806e15563b01df5be69a7da5d5a387d5b40d2678d422e3569e63f3",
+        "ops-inventory-v2": "159595c2f81bb1ce89996f2f788bf8ab05c908c303f038cb621dec4b6fe6f4fb",
+        "ops-inventory-v3": "117582a255b5b28c684b78f31fa786e434f8b3633c3a4d028dcd1a9655725f56",
+        "ops-inventory-v3_gfni_crypto": "dd6942812d2c04374c6098bd371df1919463b3c12a430644c69eb384bdca58be",
+        "ops-native-r0": "ecb7be758b5c909239d61af7e08903b3ac863252cbdb241b42c022c5d8a7d6a1",
+        "ops-native-r1": "331848d44ac6cdeb58085a7fed4334d3eeccda520a175e99d8080ba9ce050113",
+        "ops-native-r2": "0ce9bee19ef6067369a8007c675151550a836bef4b1fd10362207d00d283a26c",
+        "ops-native-r3": "efcfbb49ff51af8d74e58ba8c4305a832efb94c4520b5b9ee9fd10d2f947c2ba",
+        "ops-native-r4": "c6f107e8803cffdc5da53be4563d74a6d4dd6c9cc6c51a0165c2bd1d3e6c58b4",
+        "prime-r0": "15a7f0c69ecc369d378655adfbf8be5474868ae47f73864ed372a8170c915620",
+        "prime-r1": "7916e0b5be52c8993fba9e7ee84d364c1f0ab0c351b7f177d9404fc9c8c604a9",
+        "prime-r2": "952ee22ce9825b6c23e05fbe2860bc6e2ef36f112accb55e93ea232d539070bf",
+        "prime-r3": "fb120e95003a5675fd1c06a4746354d8dae47464f56756844a4592f8d5f164f0",
+        "prime-r4": "18ed319d8331fd0a858f0dfe9f8761042340bcff404f6a9b2fb7f97aa5eff332",
+        "surfaces-check": "2d616a1aaa94d9542cf4bc144a78985636d83ea6e7ce72056a731ae995d551d5",
+        "surfaces-inventory": "297d1cb3dbc6baf4a4516c450f0a191dfb8a2df3ece9ff3c64baea02e10e7f0d",
+        "surfaces-native-r0": "da2c189832d96229297b8e7f7ff169d87a0c00222448acc5cc26425b9628b4b1",
+        "surfaces-native-r1": "24697c35fd0c18a87780139f3af842703755c312e6a90cacbd1c82a07fc5ea0f",
+        "surfaces-native-r2": "c872aaca9d4268b1916b700e501951b2c70af5f8faedba7052b7029a589931f2",
+        "surfaces-native-r3": "62f8cc9959559bd766e77868cd6d63c12797b952a4742a751b45d9e0ced0260d",
+        "surfaces-native-r4": "68322dd78db87d3272fb4ceec2e265edfae4e6712913418638c0983a6be026f0",
+        "tiers-c0-scalar": "196ef50271f3b543d5c87b3a70cce6566fe3a6f6f0a512a6778df2200e1999ff",
+        "tiers-c0-v2": "c5c2f17d032648574a851642b3aaa96b38f063ce1e32db94220615e7bf8ac561",
+        "tiers-c0-v3": "33cc2961807911c608093c2d46506c5515b52aed657b728b3bcb47cd610e53a4",
+        "tiers-c0-v3_gfni_crypto": "7d7346763e2a3591206a1aedc7d44d73e415fc885b0e7e90fe8aea1e56fb6a7b",
+        "tiers-c1-scalar": "7c712370fa76ff67484a0e81ead5ac629b64d4ef262be58dacc29169ee96f0f2",
+        "tiers-c1-v2": "66dc3d18d966655cadfac869dfc86f695114804d7386a22fca845d5cdc58fed2",
+        "tiers-c1-v3": "d1a7f1b14b43c99ec4a4e9679b215a742c1fe6f16a83c94910b437dffed8b38e",
+        "tiers-c1-v3_gfni_crypto": "d23ee2bdcc69c06d7b2aa5d9fa8d9042b1424702603717a1221e58ed9d27c8c6",
+        "tiers-c2-scalar": "8cc4afdc05ddec6782321c7a9b91c72f0360ea3e56d206031d1bc736f0d3776d",
+        "tiers-c2-v2": "84493f50fe7789a2f60f9834f3829487f29cf7559bd172fb6ea825003a0d8c51",
+        "tiers-c2-v3": "f8ae6f8232f0535419ef10ffb9b7a47c628aa1f98047033b18f45745fc6b12b2",
+        "tiers-c2-v3_gfni_crypto": "b9bdec86003a755c1a0c21ed3ea0e850888470356ff317c9d24f508ec331f696",
+        "tiers-c3-scalar": "439e0451a16001a5c255a475dd1b3ffa50fccc89366c9c1a8ecc990f0b6f8c2b",
+        "tiers-c3-v2": "8596be64e47ff9799b499ef89454a2f279cdde20eab264a1771226b6fa3a645d",
+        "tiers-c3-v3": "c1f3c36d82f37a68a91c9a82cb4dd776b14a802bb78f6d6d462662c9a189958c",
+        "tiers-c3-v3_gfni_crypto": "232551b8b3a7ee5cbc8a968fbebc70a8f4c59e06d1ecc3383226b0650799ee95",
+        "tiers-c4-scalar": "1ffaea165901ac5b1c81c4c811252665c3cbcbcb751182d45eae3e853f1e7006",
+        "tiers-c4-v2": "4ad51dc630adeeb203b584bcfeeb7834267aa31384e8f99cb2d63253e140d447",
+        "tiers-c4-v3": "813d83f757e91fb7d070043a5f2b8c1852395eafe5696b770fb43a4014936347",
+        "tiers-c4-v3_gfni_crypto": "43e840acc8485239d774e0b1d9287f21a418616096285f15261f5a9a90d85c7e"
+      },
+      "runs": 5,
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "tiers": [
+        "v3_gfni_crypto",
+        "v3",
+        "v2",
+        "scalar"
+      ]
+    },
+    "willow-cove": {
+      "binaries": {
+        "gf16": {
+          "path": "fgf-gf16-bench",
+          "sha256": "946b85ec88c7db8a20efa30d005fb734ad370952cf39a7f411f1022c048bca9e"
+        },
+        "gf8": {
+          "path": "fgf-bench-trio",
+          "sha256": "934c11da9df25b7c94c69e7adcf3824bd03cca9b45082f3d49ba468e93726b19"
+        },
+        "operations": {
+          "path": "operations-8d9149851a3ee620",
+          "sha256": "8087390f98fcece81529a48363eeda2f44c049075c2481aaa0b95d7cb411a400"
+        },
+        "prime": {
+          "path": "fgf-bench-prime",
+          "sha256": "1db22270e89b458a28f6cfa436cbe94f6bf544d9d99bd273dd5e7f2fea3090bd"
+        },
+        "surfaces": {
+          "path": "surfaces-72e5f9219f277c69",
+          "sha256": "50e1d81f309118fa0059358048a2ab45b866dc207b2917d18e0bb931d78f1630"
+        }
+      },
+      "check_digests": {
+        "gf16-check": "671887ec7bf2f94d734b8d1f2e7029d8899fb1fe44cb0c0b28e85dc6d85e1546",
+        "gf16-pres-check": "614fc2d343625e273a806e98482c1be672692e7321fce1bf2afe5ae0999195c9",
+        "ops:scalar": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v2": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v3": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v3_gfni_crypto": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "ops:v4x": "c6fe62e881eeffcefb1f83d462e8da3c0b67a7af7b8628a0281ce97a1be12d1b",
+        "surfaces": "da774b519a891aed990bcb4573a174261770dfdcd32b6eafa0d050da052cfd35"
+      },
+      "gcc_version": "gcc (GCC) 16.2.1 20260810",
+      "gf16_presentations_runs": 3,
+      "go_version": "go version go1.27.1-X:nodwarf5 linux/amd64",
+      "governor": "performance",
+      "kernel": "Linux 7.2.7-arch1-1",
+      "libisal_version": "2.32.0",
+      "manifest_sha256": "5f586258ff1e7ed145991021781204c792bb1b0ac89c15a953546ac585497dd4",
+      "native_tier": "v4x",
+      "pinned_core": "3",
+      "raw_log_digests": {
+        "gf16-check": "671887ec7bf2f94d734b8d1f2e7029d8899fb1fe44cb0c0b28e85dc6d85e1546",
+        "gf16-pres-check": "614fc2d343625e273a806e98482c1be672692e7321fce1bf2afe5ae0999195c9",
+        "gf16-pres-r0": "66ee37d342a1643a0b9668a1376155e7a1f217ad3dc3a1d2a775aac63f085ea4",
+        "gf16-pres-r1": "1bb3ac2b610828a0340e836445f6d2a48cbb857605f0d0984540aa795eea812e",
+        "gf16-pres-r2": "e5945c00426612dda8f7d109da6f7137924411e22e1a49cd5e6e13882cf2b1e5",
+        "gf16-r0": "21711b9a5907f2d58a08e30b65a4a1c64b41fe45286ba403c35ee7dd55ffc794",
+        "gf16-r1": "13257fa104efd3a07f05db0c8e64a9abeba45ecb5d131664a6c1c02f4e377c77",
+        "gf16-r2": "c599371bf67ebcbc1d64201e8f44706c49b4691507bdbf0ab4a50e7a2633ac4f",
+        "gf16-r3": "05d747eb880e73ef3bbc94fbabb3cf83ae055dc4134831e69d0a3738d62cefeb",
+        "gf16-r4": "ca3e0287099a556b8ff671207f1ccf6b120b687baee66c7954bffd1b8203d811",
+        "gf8-r0": "e27dcbe8ad5a61a9c3b64df78243d6cd99a93f9c3502abb890ce2ea4f0c1ca25",
+        "gf8-r1": "6bdfaa4daeee66f8d9fb310e8298c9ba6fef11bf17ae704d02e6792c3e07de4e",
+        "gf8-r2": "4672a7f3d037d9baddd1df6af2228ef9295d7a3dfaad690cccfc2a1a6af395ab",
+        "gf8-r3": "682b7068ed202de94301dfd4f38753f4534384718be18f62466f51e41e88d7b7",
+        "gf8-r4": "2f11a0f4edccac597c14b9bf7de5f672eb6bd872bcbbdfd50bc2f32d1fb8bacd",
+        "ops-check-scalar": "abb25c8ef512b0f9ed2aadf7ea70d5a54af9f262de24edf120d6295b00fe9f0c",
+        "ops-check-v2": "1dda0b50baed7b87b8ed24493f30291f7b066f451593ba5bfcad8ac72562d858",
+        "ops-check-v3": "33db51464c0c3737fdc7fab067f6c2e9c07dd8cac2fcbc32b279dcea2c5d67a9",
+        "ops-check-v3_gfni_crypto": "1cf979f8808aca4e3cf14e76fc6e4422fcec61efaa885ceb922528736d0c3b43",
+        "ops-check-v4x": "b65edefdfb28723b4ebad37a7b622d3d999e48aaefcdca75499c6225322309ad",
+        "ops-inventory-auto": "f92f5403d21a0e42bc898181e60a925e7c4d8c8fc381c7bd24ef635445c88942",
+        "ops-inventory-scalar": "c133f8a2fe806e15563b01df5be69a7da5d5a387d5b40d2678d422e3569e63f3",
+        "ops-inventory-v2": "159595c2f81bb1ce89996f2f788bf8ab05c908c303f038cb621dec4b6fe6f4fb",
+        "ops-inventory-v3": "117582a255b5b28c684b78f31fa786e434f8b3633c3a4d028dcd1a9655725f56",
+        "ops-inventory-v3_gfni_crypto": "dd6942812d2c04374c6098bd371df1919463b3c12a430644c69eb384bdca58be",
+        "ops-inventory-v4x": "f92f5403d21a0e42bc898181e60a925e7c4d8c8fc381c7bd24ef635445c88942",
+        "ops-native-r0": "1c998083049040f6c3047ec2eb829379cddaff4c34afca59ec080c27a96c1c56",
+        "ops-native-r1": "de42c396eebadac59ed5727b4506fb7230a34e5a02f0ec49d1e33798adbdc9d3",
+        "ops-native-r2": "0a65d79d9bcbae8a2d931a4a014a513525e53ddab358aafa75ff1650714be9f1",
+        "ops-native-r3": "1514cb10a90b7572378ae28f257e95c8392a64614230584a4bffc4b8fed7fdfc",
+        "ops-native-r4": "a24b72e2cef723893964aceadf1e44655d3caa8fd599d6614b73e0fdb3f93db5",
+        "prime-r0": "57fdcecbd5dc4ae5e16383e802587e64eb7076a3e4c5094bd4303c9fc8f798a3",
+        "prime-r1": "82a21ed72977027bbcae888596689670de5d65c479f9791954c47e35f63c81ef",
+        "prime-r2": "f9aba939dfd0c0829387cbb638f924f5d4250420ab925ab00fb671c3d09bd808",
+        "prime-r3": "98d83a81c0f63f8d629774e9be389deaf0492fb7e6116473b6b7cb3b20825699",
+        "prime-r4": "2d4fbd8af7d2e17e00847320c486d5b7b63723df1bb36265b1124aaf04174fd2",
+        "surfaces-check": "2629edb41f07c411e478f3d92e7e4b726207ccc26bb725f1d154f6b8014c5be3",
+        "surfaces-inventory": "775b6e5f530950bcc53ed1bb41e21a703f05aa748ff0f90e570dd05a5e458959",
+        "surfaces-native-r0": "05676f8ae8aa37a2dff98c2366192ae9dcafdf50138cf0c9a266535f7680af32",
+        "surfaces-native-r1": "d4ea830b1d7154ed9a182788d8ecc0f0b138f50f1afa71722d05bd3b78b9a0b8",
+        "surfaces-native-r2": "2ef3c2b79369af6c7c65343405d93909d1e61b865874630bb82882b04368c58e",
+        "surfaces-native-r3": "a460b45863023f9960dfb18ca6a02f2565d97c28cbc907bdd4097bb75eb827d7",
+        "surfaces-native-r4": "686a2ebb33b49951b4d84d0841fbe1ea80b263002a12f88f160a20672a2f5f05",
+        "tiers-c0-scalar": "6a138e0652ae10a76f23779b45ad7d5fed042d3929c2a69c08b9627c1a1dd5e9",
+        "tiers-c0-v2": "e5c4ff07ab82c29848d59a39c4ff9b9ce0e4b4c0f734cefd0eaeadd555a775d0",
+        "tiers-c0-v3": "f2be6d8edc431553097a826a55b96ab35b500daa17573f1a8cc697bcfb44b9da",
+        "tiers-c0-v3_gfni_crypto": "2ab86821e05ec55f9baccc6e37093f4bebb2dd52985a503571e469d24df0c8c7",
+        "tiers-c0-v4x": "563762ba155fec22818da6c8b7ec4681b5ee025d1010d7b3da5baffe6652d616",
+        "tiers-c1-scalar": "5e868f70971aecb1ba158ab5b0317b8903f9e0111e1740bb348b4176d0a0a023",
+        "tiers-c1-v2": "ae617fc7aaa9ef3ab09776e3468d4f2677868507278a9d46dfa16da872ed0007",
+        "tiers-c1-v3": "c1d855be7411b20fcf631ad9fb501f24a6be6f870775052ffb82f46dca9bb0bf",
+        "tiers-c1-v3_gfni_crypto": "7cc71054e26d57f68854b8ce852d2201b341ad781d9597e95398d330d0c84399",
+        "tiers-c1-v4x": "509bfec2d9c0321719fb8535560c336ad209dacd79e6b89cd2b5f4027dd008fc",
+        "tiers-c2-scalar": "19411ae65e9189f1aef13015f0198d3e5d1246b9c4e8f2840c01bf57ed9cee38",
+        "tiers-c2-v2": "3e144d7e4385ec64773c5092cadf7e027ad13313695b8382eac0abae1b388a77",
+        "tiers-c2-v3": "c9b1134c367212f19ef522ea5471566fddfc925754e55a4d5ff6a2c923436743",
+        "tiers-c2-v3_gfni_crypto": "05e8fb5b1df9dd74f4611b327da42bcd47e1f86ee24b20c1dbcd37c765ad4b43",
+        "tiers-c2-v4x": "570ef0f10ce8e39b5849707101ce68ece895ce397d641d59a0a57bbb861c0851",
+        "tiers-c3-scalar": "ad9915bc9f240e4372c0581d7b6af7b8ade9c998764f921f88d00d1ad64452b3",
+        "tiers-c3-v2": "77a762e6899b8f8d6ae5a7cffa46b2488d95d7c964a68ef92e6c724b9e474362",
+        "tiers-c3-v3": "3b76f7afce716ba68bc5c09a2c31a63fece01c5510e0cf8d48a7fef89adf83f3",
+        "tiers-c3-v3_gfni_crypto": "c1a66147aae79c0f4de6252cb3e7e40c6111f000b72c2a17ea8d9932e85f23a9",
+        "tiers-c3-v4x": "923ae547efabd8d8d9c66d903e9e8127eef6a36bc80f996c4c0a9a5893da38b6",
+        "tiers-c4-scalar": "340e3a6160f0d8afd740100e029619482f8556318691b7b8ba720088a2475dde",
+        "tiers-c4-v2": "b8e875ced2924f9e78454ad8ffa57e689b65f97edfb920d324c858929e7de802",
+        "tiers-c4-v3": "cbad8fd60ee600a33b6b9777bb74708c0722e516c66256084691d9345695e051",
+        "tiers-c4-v3_gfni_crypto": "ffa73b26831acd456ed22ef84e09a5f9c737e1dd5ad4a7ddb89b83dcff17dd71",
+        "tiers-c4-v4x": "0e391e32af6898df9362de9de9977b2ac8eb7b966267268ebcb079062b4152c1"
+      },
+      "runs": 5,
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "tiers": [
+        "v4x",
+        "v3_gfni_crypto",
+        "v3",
+        "v2",
+        "scalar"
+      ]
+    }
+  },
+  "instability_rule": {
+    "min_jitter_ns": 0.25,
+    "note": "descriptive (max - min) / median across 5 processes; not a confidence interval",
+    "spread_threshold": 0.05
+  },
+  "library_sha": "a95f10fe089d2ed89e4009f4fb481372b3a82d64",
+  "release": "4.5.1",
+  "schema": "fgf-campaign/1",
+  "win_rule": {
+    "control_band": [
+      0.97,
+      1.03
+    ],
+    "ratio_threshold": 1.05
+  }
+}

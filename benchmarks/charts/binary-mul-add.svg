@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12">
+<title>Binary Fields: mul_add (4 KiB, aligned, unprepared)</title>
+<desc>Willow Cove vs Golden Cove · GiB/s (higher is better) · fgf v4.5.1</desc>
+<rect width="960" height="540" fill="#ffffff"/>
+<text x="16" y="26" font-size="15" font-weight="600" fill="#111827">Binary Fields: mul_add (4 KiB, aligned, unprepared)</text>
+<text x="16" y="44" font-size="11" fill="#4b5563">Willow Cove vs Golden Cove · GiB/s (higher is better) · fgf v4.5.1</text>
+<rect x="16.0" y="56" width="10" height="10" fill="#2563eb" rx="2"/>
+<text x="30.0" y="65" font-size="11" fill="#374151">Willow Cove</text>
+<rect x="120.8" y="56" width="10" height="10" fill="#d97706" rx="2"/>
+<text x="134.8" y="65" font-size="11" fill="#374151">Golden Cove</text>
+<rect x="230" y="82.0" width="658.0" height="41.0" fill="#f8fafc"/>
+<rect x="230" y="164.0" width="658.0" height="41.0" fill="#f8fafc"/>
+<rect x="230" y="246.0" width="658.0" height="41.0" fill="#f8fafc"/>
+<rect x="230" y="328.0" width="658.0" height="41.0" fill="#f8fafc"/>
+<rect x="230" y="410.0" width="658.0" height="41.0" fill="#f8fafc"/>
+<line x1="230.0" y1="82" x2="230.0" y2="492" stroke="#e5e7eb" stroke-width="1"/>
+<text x="230.0" y="510" text-anchor="middle" font-size="11" fill="#4b5563">0</text>
+<line x1="449.3" y1="82" x2="449.3" y2="492" stroke="#e5e7eb" stroke-width="1"/>
+<text x="449.3" y="510" text-anchor="middle" font-size="11" fill="#4b5563">50</text>
+<line x1="668.7" y1="82" x2="668.7" y2="492" stroke="#e5e7eb" stroke-width="1"/>
+<text x="668.7" y="510" text-anchor="middle" font-size="11" fill="#4b5563">100</text>
+<line x1="888.0" y1="82" x2="888.0" y2="492" stroke="#e5e7eb" stroke-width="1"/>
+<text x="888.0" y="510" text-anchor="middle" font-size="11" fill="#4b5563">150</text>
+<text x="559.0" y="530" text-anchor="middle" font-size="11" fill="#374151">GiB/s</text>
+<text x="220" y="106.5" text-anchor="end" font-size="11" fill="#111827">GF(2^8) AES (0x11B)</text>
+<rect x="230" y="87.7" width="434.9" height="13.3" fill="#2563eb" rx="1"/>
+<text x="668.9" y="98.4" font-size="10" fill="#374151">99.1</text>
+<rect x="230" y="102.5" width="438.9" height="13.3" fill="#d97706" rx="1"/>
+<text x="672.9" y="113.1" font-size="10" fill="#374151">100</text>
+<text x="220" y="147.5" text-anchor="end" font-size="11" fill="#111827">GF(2^8) RS (0x11D)</text>
+<rect x="230" y="128.7" width="433.0" height="13.3" fill="#2563eb" rx="1"/>
+<text x="667.0" y="139.4" font-size="10" fill="#374151">98.7</text>
+<rect x="230" y="143.5" width="444.3" height="13.3" fill="#d97706" rx="1"/>
+<text x="678.3" y="154.1" font-size="10" fill="#374151">101</text>
+<text x="220" y="188.5" text-anchor="end" font-size="11" fill="#111827">GF(2^16) Rijndael</text>
+<rect x="230" y="169.7" width="263.2" height="13.3" fill="#2563eb" rx="1"/>
+<text x="497.2" y="180.4" font-size="10" fill="#374151">60.0</text>
+<rect x="230" y="184.5" width="265.3" height="13.3" fill="#d97706" rx="1"/>
+<text x="499.3" y="195.1" font-size="10" fill="#374151">60.5</text>
+<text x="220" y="229.5" text-anchor="end" font-size="11" fill="#111827">GF(2^16) Fan-Paar</text>
+<rect x="230" y="210.7" width="44.8" height="13.3" fill="#2563eb" rx="1"/>
+<text x="278.8" y="221.4" font-size="10" fill="#374151">10.2</text>
+<rect x="230" y="225.5" width="70.6" height="13.3" fill="#d97706" rx="1"/>
+<text x="304.6" y="236.1" font-size="10" fill="#374151">16.1</text>
+<text x="220" y="270.5" text-anchor="end" font-size="11" fill="#111827">GF(2^16) packed over RS</text>
+<rect x="230" y="251.7" width="1.0" height="13.3" fill="#2563eb" rx="1"/>
+<text x="235.0" y="262.4" font-size="10" fill="#374151">0.207</text>
+<rect x="230" y="266.5" width="1.8" height="13.3" fill="#d97706" rx="1"/>
+<text x="235.8" y="277.1" font-size="10" fill="#374151">0.421</text>
+<text x="220" y="311.5" text-anchor="end" font-size="11" fill="#111827">GF(2^16) custom over AES</text>
+<rect x="230" y="292.7" width="1.0" height="13.3" fill="#2563eb" rx="1"/>
+<text x="235.0" y="303.4" font-size="10" fill="#374151">0.227</text>
+<rect x="230" y="307.5" width="2.0" height="13.3" fill="#d97706" rx="1"/>
+<text x="236.0" y="318.1" font-size="10" fill="#374151">0.462</text>
+<text x="220" y="352.5" text-anchor="end" font-size="11" fill="#111827">GF(2^32) Rijndael</text>
+<rect x="230" y="333.7" width="79.5" height="13.3" fill="#2563eb" rx="1"/>
+<text x="313.5" y="344.4" font-size="10" fill="#374151">18.1</text>
+<rect x="230" y="348.5" width="136.1" height="13.3" fill="#d97706" rx="1"/>
+<text x="370.1" y="359.1" font-size="10" fill="#374151">31.0</text>
+<text x="220" y="393.5" text-anchor="end" font-size="11" fill="#111827">GF(2^32) Fan-Paar</text>
+<rect x="230" y="374.7" width="17.1" height="13.3" fill="#2563eb" rx="1"/>
+<text x="251.1" y="385.4" font-size="10" fill="#374151">3.90</text>
+<rect x="230" y="389.5" width="26.9" height="13.3" fill="#d97706" rx="1"/>
+<text x="260.9" y="400.1" font-size="10" fill="#374151">6.13</text>
+<text x="220" y="434.5" text-anchor="end" font-size="11" fill="#111827">GF(2^64) Rijndael</text>
+<rect x="230" y="415.7" width="37.8" height="13.3" fill="#2563eb" rx="1"/>
+<text x="271.8" y="426.4" font-size="10" fill="#374151">8.62</text>
+<rect x="230" y="430.5" width="62.6" height="13.3" fill="#d97706" rx="1"/>
+<text x="296.6" y="441.1" font-size="10" fill="#374151">14.3</text>
+<text x="220" y="475.5" text-anchor="end" font-size="11" fill="#111827">GF(2^64) Fan-Paar</text>
+<rect x="230" y="456.7" width="4.4" height="13.3" fill="#2563eb" rx="1"/>
+<text x="238.4" y="467.4" font-size="10" fill="#374151">1.00</text>
+<rect x="230" y="471.5" width="6.3" height="13.3" fill="#d97706" rx="1"/>
+<text x="240.3" y="482.1" font-size="10" fill="#374151">1.45</text>
+<line x1="230" y1="82" x2="230" y2="492" stroke="#374151" stroke-width="1"/>
+</svg>
