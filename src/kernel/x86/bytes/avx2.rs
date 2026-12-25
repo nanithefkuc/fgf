@@ -374,7 +374,6 @@ pub fn xor_broadcast_avx2(_token: archmage::X64V3Token, dst: &mut [u8], value_by
     scalar::xor_broadcast_bytes(dst_tail, value_bytes);
 }
 
-
 /// Carry-save adder over three 256-bit lanes: `a + b + c == 2 * hi + lo`.
 #[inline]
 #[archmage::attune(v3, import_intrinsics)]

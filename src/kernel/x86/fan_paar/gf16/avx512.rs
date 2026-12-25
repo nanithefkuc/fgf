@@ -62,7 +62,7 @@ pub fn mul_add_avx512(token: archmage::X64V4xToken, dst: &mut [u8], coeff: u16, 
         return;
     }
     if coeff == 1 {
-        crate::kernel::x86::bytes::xor_avx512(token.v4(), dst, src);
+        crate::kernel::x86::bytes::xor_avx512_validated(token.v4(), dst, src);
         return;
     }
     if dst.len() < 64 {

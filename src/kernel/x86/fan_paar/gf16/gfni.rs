@@ -19,7 +19,6 @@
 use super::super::super::gf16::{broadcast_words, check_elements};
 use crate::field::{Elem, Field};
 use crate::kernel::Matrix;
-use crate::kernel::proven_checks::check_terms;
 use crate::kernel::tables::TowerCoeff;
 
 #[cfg(target_arch = "x86_64")]
@@ -179,7 +178,7 @@ pub(super) const FP_ALPHA_AES: u8 = FP_AES_ISO.alpha_aes;
 /// `VGF2P8MULB` with `alpha_aes = phi(0x10)`.
 #[inline]
 #[must_use]
-pub const fn fp_tower_coeff(raw: u16) -> TowerCoeff {
+pub(crate) const fn fp_tower_coeff(raw: u16) -> TowerCoeff {
     let [c0, c1] = raw.to_le_bytes();
     let a0 = apply_affine(FP_TO_AES_FWD, c0);
     let a1 = apply_affine(FP_TO_AES_FWD, c1);
@@ -384,7 +383,7 @@ pub fn mul_add_gfni(token: archmage::X64V3GfniCryptoToken, dst: &mut [u8], coeff
         return;
     }
     if coeff == 1 {
-        crate::kernel::x86::bytes::xor_avx2(token.v3(), dst, src);
+        crate::kernel::x86::bytes::xor_avx2_validated(token.v3(), dst, src);
         return;
     }
     mul_add_gfni_compact(dst, fp_tower_coeff(coeff), src);
@@ -901,37 +900,6 @@ fn matrix_group_gfni<const N: usize, const OVERWRITE: bool, M: Matrix<TowerCoeff
             }
         }
     }
-}
-
-/// Apply every `(coeffs, src)` term to `nrows` contiguous `FanPaar16` rows.
-///
-/// # Panics
-/// Panics unless `rows` holds at least `nrows * row_len` even bytes, every
-/// term supplies `nrows` coefficients, and every source is `row_len` bytes.
-#[archmage::attune(wrap, import_intrinsics)]
-pub fn mul_add_matrix_gfni<E>(
-    token: archmage::X64V3GfniCryptoToken,
-    rows: &mut [u8],
-    row_len: usize,
-    nrows: usize,
-    terms: &[(&[E], &[u8])],
-) where
-    for<'a> [(&'a [E], &'a [u8])]: Matrix<TowerCoeff>,
-{
-    check_elements("fan_paar::gf16::mul_add_matrix_gfni", row_len);
-    let used = nrows
-        .checked_mul(row_len)
-        .expect("fan_paar::gf16::mul_add_matrix_gfni: row geometry overflows");
-    assert!(
-        rows.len() >= used,
-        "fan_paar::gf16::mul_add_matrix_gfni: rows is {} bytes but {nrows} rows of {row_len} bytes need {used}",
-        rows.len(),
-    );
-    check_terms("fan_paar::gf16::mul_add_matrix_gfni", row_len, nrows, terms);
-    if row_len == 0 || nrows == 0 || terms.is_empty() {
-        return;
-    }
-    mul_add_matrix_gfni_with(token, rows, row_len, nrows, terms);
 }
 
 /// Accumulate a `Matrix<TowerCoeff>` provider into contiguous `FanPaar16` rows.
