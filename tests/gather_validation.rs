@@ -208,3 +208,125 @@ fn sub_gather_offsets_rejects_late_offsets_without_mutating() {
         ops::sub_gather_offsets::<Goldilocks>(got, &[0, 8, 65_536], &region);
     });
 }
+
+/// The branchless max-offset validation still reports the earliest failing
+/// offset index (including when `dst.len() > region.len()`).
+#[test]
+fn unit_gather_offsets_report_first_failing_index_and_empty_is_noop() {
+    let region = noise(256, 0x76);
+    let dst = noise(32, 0x77);
+    let mut untouched = dst.clone();
+    ops::add_gather_offsets::<Gf8>(&mut untouched, &[], &[]);
+    ops::sub_gather_offsets::<Gf8>(&mut untouched, &[], &[]);
+    assert_eq!(untouched, dst);
+
+    for (name, live, offsets, expected_index) in [
+        (
+            "add_gather_offsets",
+            32usize,
+            &[0u32, 224, 225, 4_096][..],
+            2usize,
+        ),
+        ("add_gather_offsets", 300, &[0u32, 10][..], 0),
+        ("sub_gather_offsets", 32, &[0u32, 500, 900][..], 1),
+    ] {
+        let mut got = noise(live, 0x78);
+        let before = got.clone();
+        let err = catch_unwind(AssertUnwindSafe(|| {
+            if name == "add_gather_offsets" {
+                ops::add_gather_offsets::<Gf8>(&mut got, offsets, &region);
+            } else {
+                ops::sub_gather_offsets::<Gf8>(&mut got, offsets, &region);
+            }
+        }))
+        .expect_err("invalid offsets must panic");
+        assert_eq!(got, before, "{name} must not mutate before panicking");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .expect("string panic payload");
+        assert!(
+            msg.contains(&format!("{name}: offset {expected_index} (")),
+            "unexpected panic message: {msg}"
+        );
+    }
+}
+
+/// Public slice/offset unit gathers match sequential `add_assign`/`sub_assign`
+/// across all fixed-tile lengths and unaligned views on both char-2 and prime
+/// fields.
+#[test]
+fn public_unit_gathers_match_sequential_ops() {
+    const LENS: &[usize] = &[
+        0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513,
+        1024,
+    ];
+    for &len in LENS {
+        let region = noise(len + 160, 0x81 + len as u64);
+        let offsets = [3u32, 19, 64, 159];
+        let srcs: Vec<&[u8]> = offsets
+            .iter()
+            .map(|&off| &region[off as usize..off as usize + len])
+            .collect();
+        let base = noise(len, 0x82);
+        let mut want = base.clone();
+        for &src in &srcs {
+            ops::add_assign::<Gf8>(&mut want, src);
+        }
+        let mut got_add = base.clone();
+        let mut got_sub = base.clone();
+        let mut got_add_off = base.clone();
+        let mut got_sub_off = base.clone();
+        ops::add_gather::<Gf8>(&mut got_add, &srcs);
+        ops::sub_gather::<Gf8>(&mut got_sub, &srcs);
+        ops::add_gather_offsets::<Gf8>(&mut got_add_off, &offsets, &region);
+        ops::sub_gather_offsets::<Gf8>(&mut got_sub_off, &offsets, &region);
+        assert_eq!(got_add, want, "Gf8 add_gather len {len}");
+        assert_eq!(got_sub, want, "Gf8 sub_gather len {len}");
+        assert_eq!(got_add_off, want, "Gf8 add_gather_offsets len {len}");
+        assert_eq!(got_sub_off, want, "Gf8 sub_gather_offsets len {len}");
+
+        // Exercise ops::mul_add raw-element dispatch on both AES and RS.
+        type Rs = FiniteField<2, 8, Polynomial<{ fgf::binary::RS }>>;
+        let mut mul_got = base.clone();
+        let mut mul_want = base.clone();
+        let c = Elem::<Gf8>::from_raw(0x53);
+        let p = ops::Coeff::<Gf8>::new(c);
+        ops::mul_add::<Gf8>(&mut mul_got, c, srcs[0]);
+        ops::mul_add_with::<Gf8>(&mut mul_want, &p, srcs[0]);
+        assert_eq!(mul_got, mul_want, "AES mul_add len {len}");
+        let mut rs_got = base.clone();
+        let mut rs_want = base.clone();
+        let rc = Elem::<Rs>::from_raw(0x53);
+        let rp = ops::Coeff::<Rs>::new(rc);
+        ops::mul_add::<Rs>(&mut rs_got, rc, srcs[0]);
+        ops::mul_add_with::<Rs>(&mut rs_want, &rp, srcs[0]);
+        assert_eq!(rs_got, rs_want, "RS mul_add len {len}");
+    }
+
+    // Prime field sanity for add_gather/sub_gather/sub_gather_offsets.
+    let len = 64usize;
+    let region = noise(len + 64, 0x91);
+    let offsets = [0u32, 8, 24, 64];
+    let srcs: Vec<&[u8]> = offsets
+        .iter()
+        .map(|&off| &region[off as usize..off as usize + len])
+        .collect();
+    let base = noise(len, 0x92);
+    let mut want_add = base.clone();
+    let mut want_sub = base.clone();
+    for &src in &srcs {
+        ops::add_assign::<Goldilocks>(&mut want_add, src);
+        ops::sub_assign::<Goldilocks>(&mut want_sub, src);
+    }
+    let mut got_add = base.clone();
+    let mut got_sub = base.clone();
+    let mut got_sub_off = base.clone();
+    ops::add_gather::<Goldilocks>(&mut got_add, &srcs);
+    ops::sub_gather::<Goldilocks>(&mut got_sub, &srcs);
+    ops::sub_gather_offsets::<Goldilocks>(&mut got_sub_off, &offsets, &region);
+    assert_eq!(got_add, want_add);
+    assert_eq!(got_sub, want_sub);
+    assert_eq!(got_sub_off, want_sub);
+}

@@ -154,7 +154,7 @@ pub fn mul_add<F: FieldBuffer>(dst: &mut [u8], coeff: Elem<F>, src: &[u8]) {
         F::add_assign(RawDispatch, dst, src);
         return;
     }
-    F::mul_add(RawDispatch, dst, &F::prepare(RawDispatch, coeff), src);
+    F::mul_add_elem(RawDispatch, dst, coeff, src);
 }
 
 /// `dst += coeff * src`, reusing an already-prepared coefficient.

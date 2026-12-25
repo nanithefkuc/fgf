@@ -1,5 +1,6 @@
 //! AVX2 byte kernels over 32-byte lanes.
 
+use crate::kernel::bytes::{xor_gather_offsets_scalar, xor_gather_slices_scalar};
 use crate::kernel::routing::HALF_LANE_PEEL_MIN;
 use crate::kernel::scalar;
 
@@ -9,8 +10,16 @@ use crate::kernel::scalar;
 /// Panics if the slices differ in length.
 #[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
-pub fn xor_avx2(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
+pub fn xor_avx2(token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
     assert_eq!(dst.len(), src.len());
+    xor_avx2_validated(token, dst, src);
+}
+
+/// `dst ^= src` using 32-byte AVX2 lanes for equal-length slices.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn xor_avx2_validated(_token: archmage::X64V3Token, dst: &mut [u8], src: &[u8]) {
+    debug_assert_eq!(dst.len(), src.len());
     // A destination 16 bytes into a 32-byte lane splits every store across
     // cache lines; one 16-byte head aligns the whole remaining body. The
     // floor is HALF_LANE_PEEL_MIN. The aligned path passes its slices
@@ -85,7 +94,9 @@ pub fn xor_gather_avx2(
 }
 
 /// The caller has validated every source window against the full destination.
-/// Private so direct kernel consumers cannot skip validation.
+/// Fixed compile-time tiles keep every accumulator live in YMM/XMM registers
+/// without spilling a `[__m256i; 8]` array to the stack.
+#[allow(clippy::used_underscore_binding)]
 #[archmage::attune(wrap, import_intrinsics)]
 pub(crate) fn xor_gather_avx2_validated(
     _token: archmage::X64V3Token,
@@ -93,50 +104,220 @@ pub(crate) fn xor_gather_avx2_validated(
     dst: &mut [u8],
     offsets: &[u32],
 ) {
-    if offsets.is_empty() {
+    if dst.is_empty() || offsets.is_empty() {
         return;
     }
-    for (tile_index, tile) in dst.chunks_mut(256).enumerate() {
-        let base = tile_index * 256;
-        let (lanes, tail) = tile.as_chunks_mut::<32>();
-        let mut accum = [_mm256_setzero_si256(); 8];
-        for (acc, lane) in accum.iter_mut().zip(lanes.iter()) {
-            *acc = _mm256_loadu_si256(lane);
-        }
+    let (tiles, mut rest) = dst.as_chunks_mut::<256>();
+    let mut base = 0;
+    for tile in tiles {
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        let mut a1 = _mm256_loadu_si256(&d[1]);
+        let mut a2 = _mm256_loadu_si256(&d[2]);
+        let mut a3 = _mm256_loadu_si256(&d[3]);
+        let mut a4 = _mm256_loadu_si256(&d[4]);
+        let mut a5 = _mm256_loadu_si256(&d[5]);
+        let mut a6 = _mm256_loadu_si256(&d[6]);
+        let mut a7 = _mm256_loadu_si256(&d[7]);
         for &start in offsets {
-            let start = start as usize + base;
-            let (sources, _) = region[start..start + lanes.len() * 32].as_chunks::<32>();
-            for (acc, source) in accum.iter_mut().zip(sources) {
-                *acc = _mm256_xor_si256(*acc, _mm256_loadu_si256(source));
-            }
+            let off = start as usize + base;
+            let (s, _) = region[off..off + 256].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+            a1 = _mm256_xor_si256(a1, _mm256_loadu_si256(&s[1]));
+            a2 = _mm256_xor_si256(a2, _mm256_loadu_si256(&s[2]));
+            a3 = _mm256_xor_si256(a3, _mm256_loadu_si256(&s[3]));
+            a4 = _mm256_xor_si256(a4, _mm256_loadu_si256(&s[4]));
+            a5 = _mm256_xor_si256(a5, _mm256_loadu_si256(&s[5]));
+            a6 = _mm256_xor_si256(a6, _mm256_loadu_si256(&s[6]));
+            a7 = _mm256_xor_si256(a7, _mm256_loadu_si256(&s[7]));
         }
-        for (lane, acc) in lanes.iter_mut().zip(accum) {
-            _mm256_storeu_si256(lane, acc);
+        _mm256_storeu_si256(&mut d[0], a0);
+        _mm256_storeu_si256(&mut d[1], a1);
+        _mm256_storeu_si256(&mut d[2], a2);
+        _mm256_storeu_si256(&mut d[3], a3);
+        _mm256_storeu_si256(&mut d[4], a4);
+        _mm256_storeu_si256(&mut d[5], a5);
+        _mm256_storeu_si256(&mut d[6], a6);
+        _mm256_storeu_si256(&mut d[7], a7);
+        base += 256;
+    }
+    if rest.len() >= 128 {
+        let (tile, after) = rest.split_at_mut(128);
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        let mut a1 = _mm256_loadu_si256(&d[1]);
+        let mut a2 = _mm256_loadu_si256(&d[2]);
+        let mut a3 = _mm256_loadu_si256(&d[3]);
+        for &start in offsets {
+            let off = start as usize + base;
+            let (s, _) = region[off..off + 128].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+            a1 = _mm256_xor_si256(a1, _mm256_loadu_si256(&s[1]));
+            a2 = _mm256_xor_si256(a2, _mm256_loadu_si256(&s[2]));
+            a3 = _mm256_xor_si256(a3, _mm256_loadu_si256(&s[3]));
         }
-        let tail_start = base + lanes.len() * 32;
-        xor_gather_tail(region, tail, offsets, tail_start);
+        _mm256_storeu_si256(&mut d[0], a0);
+        _mm256_storeu_si256(&mut d[1], a1);
+        _mm256_storeu_si256(&mut d[2], a2);
+        _mm256_storeu_si256(&mut d[3], a3);
+        base += 128;
+        rest = after;
+    }
+    if rest.len() >= 64 {
+        let (tile, after) = rest.split_at_mut(64);
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        let mut a1 = _mm256_loadu_si256(&d[1]);
+        for &start in offsets {
+            let off = start as usize + base;
+            let (s, _) = region[off..off + 64].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+            a1 = _mm256_xor_si256(a1, _mm256_loadu_si256(&s[1]));
+        }
+        _mm256_storeu_si256(&mut d[0], a0);
+        _mm256_storeu_si256(&mut d[1], a1);
+        base += 64;
+        rest = after;
+    }
+    if rest.len() >= 32 {
+        let (tile, after) = rest.split_at_mut(32);
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        for &start in offsets {
+            let off = start as usize + base;
+            let (s, _) = region[off..off + 32].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+        }
+        _mm256_storeu_si256(&mut d[0], a0);
+        base += 32;
+        rest = after;
+    }
+    if rest.len() >= 16 {
+        let (tile, after) = rest.split_at_mut(16);
+        let (d, _) = tile.as_chunks_mut::<16>();
+        let mut a0 = _mm_loadu_si128(&d[0]);
+        for &start in offsets {
+            let off = start as usize + base;
+            let (s, _) = region[off..off + 16].as_chunks::<16>();
+            a0 = _mm_xor_si128(a0, _mm_loadu_si128(&s[0]));
+        }
+        _mm_storeu_si128(&mut d[0], a0);
+        base += 16;
+        rest = after;
+    }
+    if !rest.is_empty() {
+        xor_gather_offsets_scalar(region, rest, offsets, base);
     }
 }
 
-/// Fold short remainders a machine word at a time without per-source calls.
-#[inline]
-fn xor_gather_tail(region: &[u8], dst: &mut [u8], offsets: &[u32], base: usize) {
-    let (words, tail) = dst.as_chunks_mut::<8>();
-    for (index, word) in words.iter_mut().enumerate() {
-        let mut accum = u64::from_le_bytes(*word);
-        for &start in offsets {
-            let start = start as usize + base + index * 8;
-            accum ^= u64::from_le_bytes(*region[start..].first_chunk::<8>().unwrap());
-        }
-        *word = accum.to_le_bytes();
+/// Slice-addressed counterpart of [`xor_gather_avx2_validated`].
+///
+/// The caller has validated every source slice matches `dst.len()`.
+#[allow(clippy::used_underscore_binding)]
+#[archmage::attune(wrap, import_intrinsics)]
+pub(crate) fn xor_gather_slices_avx2_validated(
+    _token: archmage::X64V3Token,
+    dst: &mut [u8],
+    srcs: &[&[u8]],
+) {
+    if dst.is_empty() || srcs.is_empty() {
+        return;
     }
-    let base = base + words.len() * 8;
-    for (index, byte) in tail.iter_mut().enumerate() {
-        let mut accum = *byte;
-        for &start in offsets {
-            accum ^= region[start as usize + base + index];
+    let (tiles, mut rest) = dst.as_chunks_mut::<256>();
+    let mut base = 0;
+    for tile in tiles {
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        let mut a1 = _mm256_loadu_si256(&d[1]);
+        let mut a2 = _mm256_loadu_si256(&d[2]);
+        let mut a3 = _mm256_loadu_si256(&d[3]);
+        let mut a4 = _mm256_loadu_si256(&d[4]);
+        let mut a5 = _mm256_loadu_si256(&d[5]);
+        let mut a6 = _mm256_loadu_si256(&d[6]);
+        let mut a7 = _mm256_loadu_si256(&d[7]);
+        for &src in srcs {
+            let (s, _) = src[base..base + 256].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+            a1 = _mm256_xor_si256(a1, _mm256_loadu_si256(&s[1]));
+            a2 = _mm256_xor_si256(a2, _mm256_loadu_si256(&s[2]));
+            a3 = _mm256_xor_si256(a3, _mm256_loadu_si256(&s[3]));
+            a4 = _mm256_xor_si256(a4, _mm256_loadu_si256(&s[4]));
+            a5 = _mm256_xor_si256(a5, _mm256_loadu_si256(&s[5]));
+            a6 = _mm256_xor_si256(a6, _mm256_loadu_si256(&s[6]));
+            a7 = _mm256_xor_si256(a7, _mm256_loadu_si256(&s[7]));
         }
-        *byte = accum;
+        _mm256_storeu_si256(&mut d[0], a0);
+        _mm256_storeu_si256(&mut d[1], a1);
+        _mm256_storeu_si256(&mut d[2], a2);
+        _mm256_storeu_si256(&mut d[3], a3);
+        _mm256_storeu_si256(&mut d[4], a4);
+        _mm256_storeu_si256(&mut d[5], a5);
+        _mm256_storeu_si256(&mut d[6], a6);
+        _mm256_storeu_si256(&mut d[7], a7);
+        base += 256;
+    }
+    if rest.len() >= 128 {
+        let (tile, after) = rest.split_at_mut(128);
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        let mut a1 = _mm256_loadu_si256(&d[1]);
+        let mut a2 = _mm256_loadu_si256(&d[2]);
+        let mut a3 = _mm256_loadu_si256(&d[3]);
+        for &src in srcs {
+            let (s, _) = src[base..base + 128].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+            a1 = _mm256_xor_si256(a1, _mm256_loadu_si256(&s[1]));
+            a2 = _mm256_xor_si256(a2, _mm256_loadu_si256(&s[2]));
+            a3 = _mm256_xor_si256(a3, _mm256_loadu_si256(&s[3]));
+        }
+        _mm256_storeu_si256(&mut d[0], a0);
+        _mm256_storeu_si256(&mut d[1], a1);
+        _mm256_storeu_si256(&mut d[2], a2);
+        _mm256_storeu_si256(&mut d[3], a3);
+        base += 128;
+        rest = after;
+    }
+    if rest.len() >= 64 {
+        let (tile, after) = rest.split_at_mut(64);
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        let mut a1 = _mm256_loadu_si256(&d[1]);
+        for &src in srcs {
+            let (s, _) = src[base..base + 64].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+            a1 = _mm256_xor_si256(a1, _mm256_loadu_si256(&s[1]));
+        }
+        _mm256_storeu_si256(&mut d[0], a0);
+        _mm256_storeu_si256(&mut d[1], a1);
+        base += 64;
+        rest = after;
+    }
+    if rest.len() >= 32 {
+        let (tile, after) = rest.split_at_mut(32);
+        let (d, _) = tile.as_chunks_mut::<32>();
+        let mut a0 = _mm256_loadu_si256(&d[0]);
+        for &src in srcs {
+            let (s, _) = src[base..base + 32].as_chunks::<32>();
+            a0 = _mm256_xor_si256(a0, _mm256_loadu_si256(&s[0]));
+        }
+        _mm256_storeu_si256(&mut d[0], a0);
+        base += 32;
+        rest = after;
+    }
+    if rest.len() >= 16 {
+        let (tile, after) = rest.split_at_mut(16);
+        let (d, _) = tile.as_chunks_mut::<16>();
+        let mut a0 = _mm_loadu_si128(&d[0]);
+        for &src in srcs {
+            let (s, _) = src[base..base + 16].as_chunks::<16>();
+            a0 = _mm_xor_si128(a0, _mm_loadu_si128(&s[0]));
+        }
+        _mm_storeu_si128(&mut d[0], a0);
+        base += 16;
+        rest = after;
+    }
+    if !rest.is_empty() {
+        xor_gather_slices_scalar(rest, srcs, base);
     }
 }
 

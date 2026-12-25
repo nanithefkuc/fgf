@@ -212,6 +212,37 @@ pub(crate) trait StorageDispatch<B: Field, const D: usize>: StorageRepr<B, D> {
         offsets: &[u32],
     );
 
+    /// `KernelDispatch::add_gather_slices`.
+    #[inline]
+    fn add_gather_slices<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        srcs: &[&[u8]],
+    ) {
+        crate::kernel::fallback::add_gather_slices::<F>(dst, srcs);
+    }
+
+    /// `KernelDispatch::sub_gather_slices`.
+    #[inline]
+    fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        dst: &mut [u8],
+        srcs: &[&[u8]],
+    ) {
+        crate::kernel::fallback::sub_gather_slices::<F>(dst, srcs);
+    }
+
+    /// `KernelDispatch::sub_gather_offsets`.
+    #[inline]
+    fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+        _proof: RawDispatch,
+        region: &[u8],
+        dst: &mut [u8],
+        offsets: &[u32],
+    ) {
+        crate::kernel::fallback::sub_gather_offsets::<F>(region, dst, offsets);
+    }
+
     /// `KernelDispatch::sub_assign`.
     fn sub_assign<F: StorageRow<B, D, Self>>(proof: RawDispatch, dst: &mut [u8], src: &[u8]);
 

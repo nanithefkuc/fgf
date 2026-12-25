@@ -23,6 +23,135 @@ fn xor_gather_rejects_a_source_past_the_region() {
     crate::kernel::xor_gather(&region, &mut dst, &[8, 9]);
 }
 
+#[test]
+#[should_panic(expected = "fgf::xor: length mismatch")]
+fn public_xor_rejects_length_mismatch() {
+    let mut dst = [0u8; 8];
+    let src = [0u8; 7];
+    crate::kernel::bytes::xor(&mut dst, &src);
+}
+
+#[test]
+fn xor_gather_offsets_and_slices_cover_all_tile_boundaries() {
+    const LENS: &[usize] = &[
+        0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513,
+        1024,
+    ];
+    for &len in LENS {
+        let region = noise(len + 320, 0x7a1 + len as u64);
+        for offsets in [
+            vec![],
+            vec![0u32],
+            vec![1, 17, 63, 129, 255, 319],
+            vec![13, 13, 13],
+        ] {
+            let mut got_off = noise(len, 0x7b2);
+            let mut got_slice = got_off.clone();
+            let mut want = got_off.clone();
+            let mut srcs = Vec::with_capacity(offsets.len());
+            for &start in &offsets {
+                let s = &region[start as usize..start as usize + len];
+                scalar::xor(&mut want, s);
+                srcs.push(s);
+            }
+            crate::kernel::bytes::xor_gather_validated(&region, &mut got_off, &offsets);
+            crate::kernel::bytes::xor_gather_slices_validated(&mut got_slice, &srcs);
+            assert_eq!(got_off, want, "offsets len {len} offsets {offsets:?}");
+            assert_eq!(got_slice, want, "slices len {len} offsets {offsets:?}");
+
+            // Also verify the scalar fold directly across every tail width.
+            let mut got_sc_off = noise(len, 0x7b2);
+            let mut got_sc_slice = got_sc_off.clone();
+            if !offsets.is_empty() {
+                crate::kernel::bytes::xor_gather_offsets_scalar(
+                    &region,
+                    &mut got_sc_off,
+                    &offsets,
+                    0,
+                );
+                crate::kernel::bytes::xor_gather_slices_scalar(&mut got_sc_slice, &srcs, 0);
+                assert_eq!(got_sc_off, want, "scalar offsets len {len}");
+                assert_eq!(got_sc_slice, want, "scalar slices len {len}");
+            }
+        }
+        // Unaligned destination slice against unaligned sources.
+        let mut dst_buf = noise(len + 17, 0x7c3);
+        let src_a = noise(len + 3, 0x7c4);
+        let src_b = noise(len + 11, 0x7c5);
+        let dst = &mut dst_buf[17..17 + len];
+        let sa = &src_a[3..3 + len];
+        let sb = &src_b[11..11 + len];
+        let mut want = dst.to_vec();
+        scalar::xor(&mut want, sa);
+        scalar::xor(&mut want, sb);
+        crate::kernel::bytes::xor_gather_slices_validated(dst, &[sa, sb]);
+        assert_eq!(dst, want.as_slice(), "unaligned slices len {len}");
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn sse2_xor_gather_matches_scalar() {
+    const LENS: &[usize] = &[
+        0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513,
+        1024,
+    ];
+    let Some(token) = tier_gate::summon::<X64V1Token>() else {
+        return;
+    };
+    for &len in LENS {
+        let region = noise(len + 193, 0x8a1 + len as u64);
+        for offsets in [vec![], vec![0u32], vec![3, 17, 65, 192], vec![5, 5, 5]] {
+            let mut got_off = noise(len, 0x8b2);
+            let mut got_slice = got_off.clone();
+            let mut want = got_off.clone();
+            let srcs: Vec<&[u8]> = offsets
+                .iter()
+                .map(|&s| &region[s as usize..s as usize + len])
+                .collect();
+            for &src in &srcs {
+                scalar::xor(&mut want, src);
+            }
+            x86::bytes::xor_gather_sse2_validated(token, &region, &mut got_off, &offsets);
+            x86::bytes::xor_gather_slices_sse2_validated(token, &mut got_slice, &srcs);
+            assert_eq!(got_off, want, "sse2 offsets len {len}");
+            assert_eq!(got_slice, want, "sse2 slices len {len}");
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
+#[test]
+fn x86_public_xor_entries_reject_length_mismatch() {
+    let mut dst = [0u8; 32];
+    let src = [0u8; 31];
+    if let Some(v3) = tier_gate::summon::<X64V3Token>() {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                x86::bytes::xor_avx2(v3, &mut dst, &src);
+            }))
+            .is_err()
+        );
+    }
+    if let Some(v1) = tier_gate::summon::<X64V1Token>() {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                x86::bytes::xor_sse2(v1, &mut dst, &src);
+            }))
+            .is_err()
+        );
+    }
+    #[cfg(feature = "simd512")]
+    if let Some(v4x) = tier_gate::summon::<X64V4xToken>() {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                x86::bytes::xor_avx512(v4x.v4(), &mut dst, &src);
+            }))
+            .is_err()
+        );
+    }
+}
+
 #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[test]
 fn vector_xor_matches_scalar_xor() {

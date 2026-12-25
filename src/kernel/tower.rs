@@ -115,7 +115,7 @@ macro_rules! wide_tower_dispatch {
 
             #[inline]
             fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             #[inline]
@@ -129,8 +129,36 @@ macro_rules! wide_tower_dispatch {
             }
 
             #[inline]
+            fn add_gather_slices<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                dst: &mut [u8],
+                srcs: &[&[u8]],
+            ) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                dst: &mut [u8],
+                srcs: &[&[u8]],
+            ) {
+                crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+            }
+
+            #[inline]
+            fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+                _proof: RawDispatch,
+                region: &[u8],
+                dst: &mut [u8],
+                offsets: &[u32],
+            ) {
+                crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+            }
+
+            #[inline]
             fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-                crate::kernel::xor(dst, src);
+                crate::kernel::bytes::xor_validated(dst, src);
             }
 
             fn mul_add<F: StorageRow<B, D, Self>>(
@@ -950,7 +978,7 @@ pub mod gf16 {
 
         #[inline]
         fn add_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-            crate::kernel::xor(dst, src);
+            crate::kernel::bytes::xor_validated(dst, src);
         }
 
         #[inline]
@@ -964,8 +992,36 @@ pub mod gf16 {
         }
 
         #[inline]
+        fn add_gather_slices<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            srcs: &[&[u8]],
+        ) {
+            crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+        }
+
+        #[inline]
+        fn sub_gather_slices<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            dst: &mut [u8],
+            srcs: &[&[u8]],
+        ) {
+            crate::kernel::bytes::xor_gather_slices_validated(dst, srcs);
+        }
+
+        #[inline]
+        fn sub_gather_offsets<F: StorageRow<B, D, Self>>(
+            _proof: RawDispatch,
+            region: &[u8],
+            dst: &mut [u8],
+            offsets: &[u32],
+        ) {
+            crate::kernel::bytes::xor_gather_validated(region, dst, offsets);
+        }
+
+        #[inline]
         fn sub_assign<F: StorageRow<B, D, Self>>(_proof: RawDispatch, dst: &mut [u8], src: &[u8]) {
-            crate::kernel::xor(dst, src);
+            crate::kernel::bytes::xor_validated(dst, src);
         }
 
         fn mul_add<F: StorageRow<B, D, Self>>(

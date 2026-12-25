@@ -79,10 +79,14 @@ fn xor_avx512_all_alignments_and_lengths_match_scalar() {
 
 #[test]
 fn xor_gather_avx512_matches_scalar() {
+    const LENS: &[usize] = &[
+        0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513,
+        1024, 4097,
+    ];
     tier_gate::run_entry(
         x86::bytes::xor_gather_avx512,
         |token: X64V4xToken, entry| {
-            for live in [0usize, 1, 31, 32, 63, 64, 65, 127, 255, 256, 257, 513, 4097] {
+            for &live in LENS {
                 let region = noise(live + 412, 0x2d1);
                 for offsets in [
                     vec![],
@@ -92,12 +96,23 @@ fn xor_gather_avx512_matches_scalar() {
                     vec![7, 7, 7],
                 ] {
                     let mut got = noise(live, 0x2d2);
+                    let mut got_slices = got.clone();
                     let mut want = got.clone();
-                    for &start in &offsets {
-                        scalar::xor(&mut want, &region[start as usize..start as usize + live]);
+                    let srcs: Vec<&[u8]> = offsets
+                        .iter()
+                        .map(|&start| &region[start as usize..start as usize + live])
+                        .collect();
+                    for &src in &srcs {
+                        scalar::xor(&mut want, src);
                     }
                     entry(token.v4(), &region, &mut got, &offsets);
-                    assert_eq!(got, want, "live {live}, offsets {offsets:?}");
+                    x86::bytes::xor_gather_slices_avx512_validated(
+                        token.v4(),
+                        &mut got_slices,
+                        &srcs,
+                    );
+                    assert_eq!(got, want, "offsets live {live}, offsets {offsets:?}");
+                    assert_eq!(got_slices, want, "slices live {live}, offsets {offsets:?}");
                 }
                 let mut got = noise(live, 0x2d2);
                 let before = got.clone();

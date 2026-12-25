@@ -29,7 +29,10 @@ pub use recip::{
     div_elementwise_assign_avx512, div_elementwise_into_avx512, inv_assign_avx512, inv_into_avx512,
 };
 pub use scatter::mul_add_scatter_avx512;
-pub use single::{mul_add_avx512, mul_assign_avx512, mul_into_avx512};
+#[cfg(any(test, feature = "internals"))]
+pub use single::mul_add_avx512;
+pub(crate) use single::mul_add_avx512_raw;
+pub use single::{mul_assign_avx512, mul_into_avx512};
 
 use super::PeelBody;
 use crate::kernel::gf8::Prepared;
@@ -64,7 +67,7 @@ pub(super) fn bmul_avx512(x: __m512i, factor: __m512i) -> __m512i {
 /// token-bearing entry.
 #[archmage::attune(v4x, import_intrinsics)]
 pub(super) fn brem_avx512(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
-    single::mul_add_avx512_impl::<PeelBody>(dst, coeff, src);
+    single::mul_add_avx512_impl::<PeelBody>(dst, coeff.affine, src);
 }
 
 /// The sub-lane remainder below one 64-byte lane: stack-staged GFNI without
@@ -75,7 +78,7 @@ pub(super) fn brem_avx512_half(dst: &mut [u8], coeff: Prepared, src: &[u8]) {
     if dst.len() < 64 {
         single::mul_add_small_avx512(dst, coeff, src);
     } else {
-        single::mul_add_avx512_impl::<PeelBody>(dst, coeff, src);
+        single::mul_add_avx512_impl::<PeelBody>(dst, coeff.affine, src);
     }
 }
 

@@ -18,6 +18,41 @@ use super::single::mul_into_with;
 #[cfg(feature = "alloc")]
 use super::single::mul_sub_with;
 
+/// Validates every offset in a single branchless `max` reduction pass, only
+/// walking sequentially to report the exact failing index on a `#[cold]` panic
+/// path.
+#[inline]
+fn check_gather_offsets(op: &str, offsets: &[u32], live: usize, region_len: usize) {
+    if offsets.is_empty() {
+        return;
+    }
+    let max_offset = offsets.iter().copied().fold(0u32, u32::max) as usize;
+    if region_len
+        .checked_sub(live)
+        .is_none_or(|max_start| max_offset > max_start)
+    {
+        fail_gather_offset(op, offsets, live, region_len);
+    }
+}
+
+/// Reports the first overflowing or out-of-bounds gather offset with the exact
+/// legacy message.
+#[cold]
+#[inline(never)]
+fn fail_gather_offset(op: &str, offsets: &[u32], live: usize, region_len: usize) -> ! {
+    for (index, &start) in offsets.iter().enumerate() {
+        let start = start as usize;
+        let end = start
+            .checked_add(live)
+            .unwrap_or_else(|| panic!("{op}: offset + length overflows"));
+        assert!(
+            end <= region_len,
+            "{op}: offset {index} ({start}) + {live} exceeds region of {region_len} bytes",
+        );
+    }
+    unreachable!("invalid gather offset was detected");
+}
+
 /// Folds many sources into one row, every coefficient implicitly one:
 /// `dst += sum(srcs[i])` (field addition; byte XOR only in characteristic
 /// two).
@@ -56,9 +91,7 @@ pub fn add_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
             dst.len(),
         );
     }
-    for &src in srcs {
-        F::add_assign(RawDispatch, dst, src);
-    }
+    F::add_gather_slices(RawDispatch, dst, srcs);
 }
 
 /// Folds byte-offset sources out of one backing region into one row, every
@@ -92,18 +125,10 @@ pub fn add_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
 #[inline]
 pub fn add_gather_offsets<F: FieldBuffer>(dst: &mut [u8], offsets: &[u32], region: &[u8]) {
     check_width::<F>("add_gather_offsets", "dst", dst.len());
-    let live = dst.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("add_gather_offsets: offset + length overflows");
-        assert!(
-            end <= region.len(),
-            "add_gather_offsets: offset {index} ({start}) + {live} exceeds region of {} bytes",
-            region.len(),
-        );
+    if offsets.is_empty() {
+        return;
     }
+    check_gather_offsets("add_gather_offsets", offsets, dst.len(), region.len());
     F::add_gather_offsets(RawDispatch, region, dst, offsets);
 }
 
@@ -147,9 +172,7 @@ pub fn sub_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
             dst.len(),
         );
     }
-    for &src in srcs {
-        F::sub_assign(RawDispatch, dst, src);
-    }
+    F::sub_gather_slices(RawDispatch, dst, srcs);
 }
 
 /// Folds byte-offset sources out of one backing region into one row by
@@ -184,25 +207,11 @@ pub fn sub_gather<F: FieldBuffer>(dst: &mut [u8], srcs: &[&[u8]]) {
 #[inline]
 pub fn sub_gather_offsets<F: FieldBuffer>(dst: &mut [u8], offsets: &[u32], region: &[u8]) {
     check_width::<F>("sub_gather_offsets", "dst", dst.len());
-    let live = dst.len();
-    for (index, &start) in offsets.iter().enumerate() {
-        let start = start as usize;
-        let end = start
-            .checked_add(live)
-            .expect("sub_gather_offsets: offset + length overflows");
-        assert!(
-            end <= region.len(),
-            "sub_gather_offsets: offset {index} ({start}) + {live} exceeds region of {} bytes",
-            region.len(),
-        );
+    if offsets.is_empty() {
+        return;
     }
-    for &start in offsets {
-        F::sub_assign(
-            RawDispatch,
-            dst,
-            &region[start as usize..start as usize + live],
-        );
-    }
+    check_gather_offsets("sub_gather_offsets", offsets, dst.len(), region.len());
+    F::sub_gather_offsets(RawDispatch, region, dst, offsets);
 }
 
 /// Folds byte-offset sources out of one backing region into one row with an

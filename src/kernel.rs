@@ -1417,19 +1417,21 @@ impl SmallBinaryStrategy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gf8Strategy {
     /// 64-byte AVX-512 byte-field kernels.
+    // Sparse discriminants prevent jump-table lowering on the hot row-dispatch
+    // path, mirroring `PrimeStrategy`.
     #[cfg(all(feature = "simd512", target_arch = "x86_64"))]
-    Avx512,
+    Avx512 = 8,
     /// GFNI byte-multiply kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Gfni,
+    Gfni = 4,
     /// 32-byte nibble-shuffle kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Avx2,
+    Avx2 = 2,
     /// 16-byte nibble-shuffle kernels.
     #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-    Ssse3,
+    Ssse3 = 6,
     /// The portable nibble-table bodies.
-    Scalar,
+    Scalar = 0,
 }
 
 impl Gf8Strategy {
